@@ -7,11 +7,14 @@
 
 pub mod archive;
 pub mod collect;
+pub mod create;
 pub mod format;
 pub mod install;
 pub mod paths;
 pub mod registry;
 pub mod restore;
+pub mod schedule;
+pub mod secret;
 
 use serde::Serialize;
 
