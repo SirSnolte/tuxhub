@@ -1,0 +1,186 @@
+// No console window when the window or the service starts on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+use std::io;
+use std::path::{Path, PathBuf};
+use tuxhub_systems::backup::{self, Roots};
+use tuxhub_systems::platform::{self, InstanceLock};
+use tuxhub_systems::{client, daemon, integration, window};
+
+/// Monitors and controls the whole PC: programs, hardware and automations.
+/// Without a command, the window opens.
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the background service in the foreground
+    Daemon,
+    /// Show whether the service runs
+    Status,
+    /// Back up or restore the settings, programs, automations and scripts
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
+    /// Install for the current user from the extracted release folder
+    Install {
+        /// Install even if tuxhub already manages an installation
+        #[arg(long)]
+        force: bool,
+    },
+    /// Remove the installation, the launcher and the login start
+    Uninstall {
+        /// Also remove the settings, automations, scripts and history
+        #[arg(long)]
+        purge: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackupAction {
+    /// Write the chosen groups into a new or empty private folder
+    Export {
+        dir: PathBuf,
+        /// Comma-separated groups: settings, programs, automations, scripts,
+        /// history (default: all but history)
+        #[arg(long, value_delimiter = ',')]
+        groups: Option<Vec<String>>,
+    },
+    /// Replace the chosen groups with those of a backup folder
+    Import {
+        dir: PathBuf,
+        /// Comma-separated groups (default: all but history)
+        #[arg(long, value_delimiter = ',')]
+        groups: Option<Vec<String>>,
+    },
+}
+
+fn main() {
+    attach_console();
+    let cli = Cli::parse();
+    let result = match cli.command {
+        None => window::run(),
+        Some(cmd) => run(cmd),
+    };
+    if let Err(e) = result {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// A program of the Windows subsystem has no console of its own; commands
+/// print to the console they were started from.
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    if std::env::args_os().len() > 1 {
+        // SAFETY: no preconditions; fails harmlessly without a parent console.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
+#[cfg(unix)]
+fn attach_console() {}
+
+fn run(cmd: Command) -> io::Result<()> {
+    match cmd {
+        Command::Daemon => {
+            if !daemon::run()? {
+                eprintln!("The service is already running.");
+            }
+            Ok(())
+        }
+        Command::Status => {
+            let s = client::request("status", Value::Null)?;
+            println!(
+                "Systems {} is running on {}.",
+                s["version"].as_str().unwrap_or("?"),
+                s["os"].as_str().unwrap_or("?")
+            );
+            Ok(())
+        }
+        Command::Backup { action } => backup_command(action),
+        Command::Install { force } => {
+            let dir = integration::install(force)?;
+            println!("Installed to {}.", dir.display());
+            println!("Systems is in the application menu and starts at login.");
+            Ok(())
+        }
+        Command::Uninstall { purge } => {
+            for path in integration::uninstall(purge)? {
+                println!("Removed {}", path.display());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Runs a backup request through the running service, so its clients show
+/// the new state at once, or directly while holding the service lock.
+fn backup_command(action: BackupAction) -> io::Result<()> {
+    let (method, dir, groups) = match action {
+        BackupAction::Export { dir, groups } => ("backup.export", dir, groups),
+        BackupAction::Import { dir, groups } => ("backup.import", dir, groups),
+    };
+    let dir = std::path::absolute(&dir)?;
+    if method == "backup.export" && !dir.exists() {
+        platform::create_private_dir(&dir)?;
+    }
+    let params = json!({ "dir": dir, "groups": groups });
+    let result = match client::connect() {
+        Ok(stream) => client::request_on(&stream, method, params)?,
+        Err(_) => direct(method, &params)?,
+    };
+    print_backup(method, &dir, &result);
+    Ok(())
+}
+
+fn direct(method: &str, params: &Value) -> io::Result<Value> {
+    let Some(_lock) = InstanceLock::try_acquire()? else {
+        return Err(io::Error::other(
+            "the service is starting or stopping; try again in a moment",
+        ));
+    };
+    let roots = Roots::current()?;
+    let result = if method == "backup.export" {
+        backup::export(&roots, params)
+    } else {
+        backup::import(&roots, params)
+    };
+    result.map_err(|f| io::Error::other(f.message))
+}
+
+fn print_backup(method: &str, dir: &Path, result: &Value) {
+    let ids = |key: &str| -> Vec<String> {
+        result[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.get("id").or(Some(g)).and_then(Value::as_str))
+            .map(str::to_string)
+            .collect()
+    };
+    if method == "backup.export" {
+        for g in result["groups"].as_array().into_iter().flatten() {
+            println!(
+                "{:<12} {} files, {} bytes",
+                g["id"].as_str().unwrap_or_default(),
+                g["files"],
+                g["bytes"]
+            );
+        }
+        println!("Exported to {}.", dir.display());
+    } else {
+        println!("Restored: {}", ids("applied").join(", "));
+        for w in ids("warnings") {
+            println!("Warning: {w}");
+        }
+    }
+}

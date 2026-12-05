@@ -1,0 +1,547 @@
+//! Windows: named pipe, named mutex, registry.
+//!
+//! The pipe uses overlapped I/O, so one thread can wait for the next line
+//! while another one writes a notification on the same connection.
+
+use std::ffi::{OsStr, c_void};
+use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
+    ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ,
+    GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::{
+    GetLengthSid, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    GetFileAttributesW, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT, WriteFile,
+};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    WaitNamedPipeW,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, CreateMutexW, DETACHED_PROCESS,
+    GetCurrentProcess, INFINITE, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    WaitForSingleObject,
+};
+
+const PIPE_NAME: &str = r"\\.\pipe\tuxhub-systems";
+const MUTEX_NAME: &str = r"Local\tuxhub-systems";
+const BUFFER: u32 = 64 * 1024;
+
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(Some(0)).collect()
+}
+
+fn last_error() -> io::Error {
+    io::Error::last_os_error()
+}
+
+/// Name of the live pipe.
+pub fn endpoint() -> io::Result<String> {
+    Ok(PIPE_NAME.to_string())
+}
+
+// ------------------------------------------------------------------ Stream
+
+struct Inner {
+    handle: OwnedHandle,
+    /// Set once the other side has closed the connection.
+    closed: std::sync::atomic::AtomicBool,
+    read_timeout: Mutex<Option<Duration>>,
+    write_timeout: Mutex<Option<Duration>>,
+}
+
+/// One connection of the live pipe.
+#[derive(Clone)]
+pub struct Stream(Arc<Inner>);
+
+impl Stream {
+    fn new(handle: HANDLE) -> Self {
+        // SAFETY: the caller passes a valid handle that it no longer uses.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        Self(Arc::new(Inner {
+            handle,
+            closed: std::sync::atomic::AtomicBool::new(false),
+            read_timeout: Mutex::new(None),
+            write_timeout: Mutex::new(None),
+        }))
+    }
+
+    fn closed(&self) -> bool {
+        self.0.closed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0.handle.as_raw_handle()
+    }
+
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+
+    pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
+        *self.0.read_timeout.lock().unwrap() = t;
+        Ok(())
+    }
+
+    pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
+        *self.0.write_timeout.lock().unwrap() = t;
+        Ok(())
+    }
+
+    /// Cancels the pending reads and writes of this connection.
+    pub fn shutdown(&self, _how: std::net::Shutdown) -> io::Result<()> {
+        // SAFETY: the handle is valid while `self` lives.
+        unsafe { CancelIoEx(self.raw(), std::ptr::null()) };
+        Ok(())
+    }
+
+    /// Runs one overlapped read or write and waits for it, at most `timeout`.
+    fn transfer(&self, buf: *mut u8, len: usize, write: bool) -> io::Result<usize> {
+        let timeout = if write {
+            *self.0.write_timeout.lock().unwrap()
+        } else {
+            *self.0.read_timeout.lock().unwrap()
+        };
+        let len = len.min(u32::MAX as usize) as u32;
+        // SAFETY: the event and the OVERLAPPED structure live until the
+        // operation has completed or was cancelled and waited for; `buf`
+        // points to `len` bytes owned by the caller for that time.
+        unsafe {
+            let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+            if event.is_null() {
+                return Err(last_error());
+            }
+            let mut ov: OVERLAPPED = std::mem::zeroed();
+            ov.hEvent = event;
+            let mut n = 0u32;
+            let started = if write {
+                WriteFile(self.raw(), buf, len, &mut n, &mut ov)
+            } else {
+                ReadFile(self.raw(), buf, len, &mut n, &mut ov)
+            };
+            let result = if started == 0 && GetLastError() != ERROR_IO_PENDING {
+                Err(last_error())
+            } else {
+                let ms = timeout.map_or(INFINITE, |t| t.as_millis().clamp(1, 0xFFFF_FFFE) as u32);
+                let timed_out = WaitForSingleObject(event, ms) == WAIT_TIMEOUT;
+                if timed_out {
+                    CancelIoEx(self.raw(), &ov);
+                }
+                if GetOverlappedResult(self.raw(), &ov, &mut n, 1) != 0 {
+                    Ok(n as usize)
+                } else if timed_out {
+                    Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"))
+                } else {
+                    Err(last_error())
+                }
+            };
+            CloseHandle(event);
+            match result {
+                // The other side has closed the connection.
+                Err(e)
+                    if !write
+                        && matches!(
+                            e.raw_os_error().map(|c| c as u32),
+                            Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED | ERROR_NO_DATA)
+                        ) =>
+                {
+                    self.0
+                        .closed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    Ok(0)
+                }
+                other => other,
+            }
+        }
+    }
+}
+
+impl Read for &Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // The end of a pipe is an error (ERROR_BROKEN_PIPE, mapped to 0
+        // above); an empty successful read only means that no data came yet.
+        let started = std::time::Instant::now();
+        loop {
+            match self.transfer(buf.as_mut_ptr(), buf.len(), false)? {
+                0 if !self.closed() => {
+                    if let Some(t) = *self.0.read_timeout.lock().unwrap()
+                        && started.elapsed() >= t
+                    {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                n => return Ok(n),
+            }
+        }
+    }
+}
+
+impl Write for &Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.transfer(buf.as_ptr().cast_mut(), buf.len(), true)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self).read(buf)
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+// --------------------------------------------------------------- Accounts
+
+/// The security identifier of the account `process` runs as.
+unsafe fn account_of(process: HANDLE) -> Option<Vec<u8>> {
+    // SAFETY: the caller passes a valid process handle; the token handle is
+    // closed below and the SID is copied out of the buffer before it is freed.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        // u64 elements keep the buffer aligned for the pointers in TOKEN_USER.
+        let mut buf = vec![0u64; 64];
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * 8) as u32,
+            &mut len,
+        ) != 0;
+        CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let sid = user.User.Sid;
+        let n = GetLengthSid(sid) as usize;
+        Some(std::slice::from_raw_parts(sid as *const u8, n).to_vec())
+    }
+}
+
+/// The own account as SID string, such as `S-1-5-21-…`.
+fn own_sid_string() -> io::Result<String> {
+    // SAFETY: the SID buffer lives during the call; the string returned by
+    // ConvertSidToStringSidW is copied and then freed.
+    unsafe {
+        let sid = account_of(GetCurrentProcess())
+            .ok_or_else(|| io::Error::other("cannot read the own account"))?;
+        let mut out: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(sid.as_ptr() as *mut c_void, &mut out) == 0 {
+            return Err(last_error());
+        }
+        let len = (0..).take_while(|&i| *out.add(i) != 0).count();
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(out, len));
+        LocalFree(out.cast());
+        Ok(text)
+    }
+}
+
+/// Whether the server of a connected pipe runs as the own account. Any
+/// account can create a pipe of any name, so another one could pose as
+/// the service.
+fn server_is_own_account(pipe: HANDLE) -> bool {
+    // SAFETY: the pipe handle is valid; the process handle is closed here.
+    unsafe {
+        let mut pid = 0u32;
+        if GetNamedPipeServerProcessId(pipe, &mut pid) == 0 {
+            return false;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let own = account_of(GetCurrentProcess());
+        let same = own.is_some() && own == account_of(process);
+        CloseHandle(process);
+        same
+    }
+}
+
+// ---------------------------------------------------------------- Listener
+
+/// Security descriptor that grants access to the own account only.
+struct OwnAccountOnly(PSECURITY_DESCRIPTOR);
+
+impl OwnAccountOnly {
+    fn new() -> io::Result<Self> {
+        // Protected DACL with a single entry: full access for the own account.
+        let sddl = wide(format!("D:P(A;;GA;;;{})", own_sid_string()?));
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `sddl` is a NUL-terminated string; `sd` is freed in Drop.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(Self(sd))
+    }
+}
+
+impl Drop for OwnAccountOnly {
+    fn drop(&mut self) {
+        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+// SAFETY: the descriptor is only read after it was created.
+unsafe impl Send for OwnAccountOnly {}
+unsafe impl Sync for OwnAccountOnly {}
+
+/// The server side of the live pipe. One instance always waits for the next
+/// client while others are connected.
+pub struct Listener {
+    security: OwnAccountOnly,
+    waiting: Mutex<Option<Stream>>,
+}
+
+fn create_instance(security: &OwnAccountOnly, first: bool) -> io::Result<Stream> {
+    let name = wide(PIPE_NAME);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: security.0,
+        bInheritHandle: 0,
+    };
+    let mut mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+    if first {
+        // Fails if anybody else, also another account, already owns the name.
+        mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
+    // SAFETY: all pointers are valid for the call.
+    let handle = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            BUFFER,
+            BUFFER,
+            0,
+            &attributes,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        let e = last_error();
+        return Err(if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+            io::Error::new(io::ErrorKind::AddrInUse, format!("{PIPE_NAME} is in use"))
+        } else {
+            e
+        });
+    }
+    Ok(Stream::new(handle))
+}
+
+pub fn listen() -> io::Result<Listener> {
+    let security = OwnAccountOnly::new()?;
+    let first = create_instance(&security, true)?;
+    Ok(Listener {
+        security,
+        waiting: Mutex::new(Some(first)),
+    })
+}
+
+/// Waits for the next client.
+pub fn accept(listener: &Listener) -> io::Result<Stream> {
+    let pipe = match listener.waiting.lock().unwrap().take() {
+        Some(p) => p,
+        None => create_instance(&listener.security, false)?,
+    };
+    // SAFETY: the event and OVERLAPPED structure live until the wait ends.
+    unsafe {
+        let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
+        if event.is_null() {
+            return Err(last_error());
+        }
+        let mut ov: OVERLAPPED = std::mem::zeroed();
+        ov.hEvent = event;
+        let connected = if ConnectNamedPipe(pipe.raw(), &mut ov) != 0 {
+            Ok(())
+        } else {
+            match GetLastError() {
+                ERROR_PIPE_CONNECTED => Ok(()),
+                ERROR_IO_PENDING => {
+                    let mut n = 0u32;
+                    if GetOverlappedResult(pipe.raw(), &ov, &mut n, 1) != 0 {
+                        Ok(())
+                    } else {
+                        Err(last_error())
+                    }
+                }
+                _ => Err(last_error()),
+            }
+        };
+        CloseHandle(event);
+        connected?;
+    }
+    // The next instance waits before this one is handed out.
+    *listener.waiting.lock().unwrap() = Some(create_instance(&listener.security, false)?);
+    Ok(pipe)
+}
+
+/// Pipes disappear with the process.
+pub fn unlisten() {}
+
+/// Connects to the live pipe of the service of the own account.
+pub fn connect() -> io::Result<Stream> {
+    let name = wide(PIPE_NAME);
+    for _ in 0..20 {
+        // SAFETY: `name` is NUL-terminated.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            let stream = Stream::new(handle);
+            if !server_is_own_account(stream.raw()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{PIPE_NAME} belongs to another account"),
+                ));
+            }
+            return Ok(stream);
+        }
+        let e = last_error();
+        if e.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) {
+            return Err(e);
+        }
+        // SAFETY: `name` is NUL-terminated.
+        unsafe { WaitNamedPipeW(name.as_ptr(), 250) };
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "the service is busy",
+    ))
+}
+
+// ------------------------------------------------------------ Single lock
+
+/// The named mutex that makes sure only one service runs per user session.
+pub struct InstanceLock(#[allow(dead_code)] OwnedHandle);
+
+impl InstanceLock {
+    /// `None` if another process holds the lock.
+    pub fn try_acquire() -> io::Result<Option<Self>> {
+        let name = wide(MUTEX_NAME);
+        // SAFETY: `name` is NUL-terminated; the handle is owned below.
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if handle.is_null() {
+                return Err(last_error());
+            }
+            let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            let handle = OwnedHandle::from_raw_handle(handle);
+            Ok((!exists).then_some(Self(handle)))
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Others
+
+/// Starts a process without a console that outlives the caller.
+pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
+    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+        .spawn()
+}
+
+/// Opens an `https://` link in the browser.
+pub fn open_url(url: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    if !url.starts_with("https://") {
+        return;
+    }
+    let (op, file) = (wide("open"), wide(url));
+    // SAFETY: both strings are NUL-terminated.
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
+/// Language of the user, "de" or "en".
+pub fn desktop_locale() -> &'static str {
+    let name = windows_registry::CURRENT_USER
+        .open(r"Control Panel\International")
+        .and_then(|k| k.get_string("LocaleName"))
+        .unwrap_or_default();
+    super::language_of(&name)
+}
+
+/// Dark or light mode of the apps, from the personalization settings.
+pub fn prefers_dark() -> Option<bool> {
+    windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|k| k.get_u32("AppsUseLightTheme"))
+        .ok()
+        .map(|light| light == 0)
+}
+
+/// Whether `dir` is a real folder, not a link to somewhere else. Folders
+/// under the profile of the user are private by default on Windows.
+pub fn check_private_dir(dir: &Path) -> bool {
+    let name = wide(dir.as_os_str());
+    // SAFETY: `name` is NUL-terminated.
+    let attributes = unsafe { GetFileAttributesW(name.as_ptr()) };
+    dir.is_dir() && attributes != u32::MAX && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+pub fn create_private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir(dir)
+}
