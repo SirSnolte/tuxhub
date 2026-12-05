@@ -11,6 +11,7 @@ pub mod format;
 pub mod install;
 pub mod paths;
 pub mod registry;
+pub mod restore;
 
 use serde::Serialize;
 
