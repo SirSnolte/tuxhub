@@ -1,0 +1,165 @@
+/* Layout of Systems. Colors, controls and base styles come from Web Awesome
+   and theme.css; only what is specific to this interface is here. */
+
+/* The content scrolls instead of the document: WebKitGTK draws a stray
+   pixel at the top left of an embedded page whose document scrolls. */
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+}
+body {
+  background: transparent;
+}
+/* The standalone window has no surrounding tuxhub page. */
+:root[data-standalone] body {
+  background: var(--wa-color-surface-lowered);
+}
+
+.app {
+  display: flex;
+  height: 100%;
+}
+
+/* Sidebar with the four areas; always visible, icons only when narrow. */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wa-space-3xs);
+  flex: none;
+  width: 200px;
+  padding: var(--wa-space-s);
+  border-inline-end: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+  overflow-y: auto;
+}
+.sidebar a {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+  min-height: 44px;
+  padding-inline: var(--wa-space-s);
+  border-radius: var(--wa-border-radius-m);
+  color: var(--wa-color-text-normal);
+  font-weight: var(--wa-font-weight-semibold);
+  text-decoration: none;
+}
+.sidebar a:hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.sidebar a[aria-current="page"] {
+  background: var(--wa-color-brand-fill-quiet);
+  color: var(--wa-color-brand-on-quiet);
+}
+.sidebar a.secondary {
+  margin-top: auto;
+}
+.sidebar wa-icon {
+  flex: none;
+  font-size: 1.25em;
+}
+
+.content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--wa-space-s) var(--tuxhub-page-margin);
+  background: var(--wa-color-surface-lowered);
+  border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+:root:not([data-standalone]) .topbar {
+  background: var(--wa-color-surface-default);
+}
+#search {
+  max-width: 480px;
+}
+
+main {
+  max-width: 960px;
+  padding: var(--tuxhub-page-margin);
+  gap: var(--tuxhub-card-gap);
+}
+section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tuxhub-card-gap);
+}
+section[hidden] {
+  display: none;
+}
+h1 {
+  font-size: var(--wa-font-size-xl);
+}
+
+.empty-state {
+  text-align: center;
+}
+.empty-state p {
+  max-width: 52ch;
+}
+.empty-icon {
+  font-size: 2.5rem;
+  color: var(--wa-color-brand-on-quiet);
+}
+
+/* Search results */
+.list {
+  border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+}
+.list:empty {
+  display: none;
+}
+.list a {
+  display: flex;
+  flex-direction: column;
+  padding: var(--wa-space-s) var(--wa-space-m);
+  color: inherit;
+  text-decoration: none;
+}
+.list a + a {
+  border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+.list a:hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+
+.error {
+  color: var(--wa-color-danger-on-quiet);
+}
+.error:empty {
+  display: none;
+}
+.footer {
+  font-size: var(--wa-font-size-xs);
+}
+
+@media (max-width: 720px) {
+  .sidebar {
+    width: auto;
+    padding: var(--wa-space-xs);
+  }
+  .sidebar a {
+    justify-content: center;
+    min-width: 44px;
+    padding-inline: 0;
+  }
+  /* Labels stay for screen readers and as tooltips (title). */
+  .sidebar a span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  main,
+  .topbar {
+    padding-inline: var(--wa-space-m);
+  }
+}

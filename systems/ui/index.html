@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en" class="wa-cloak">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Systems</title>
+    <link rel="stylesheet" href="vendor/webawesome.css" />
+    <link rel="stylesheet" href="theme.css" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="vendor/webawesome.js"></script>
+    <script src="/__tuxhub/bridge.js"></script>
+  </head>
+  <body>
+    <div class="app">
+      <nav class="sidebar" data-i18n-aria-label="nav.label">
+        <a href="#overview" data-page="overview">
+          <wa-icon src="icons/gauge.svg" aria-hidden="true"></wa-icon>
+          <span data-i18n="nav.overview"></span>
+        </a>
+        <a href="#programs" data-page="programs">
+          <wa-icon src="icons/layout-grid.svg" aria-hidden="true"></wa-icon>
+          <span data-i18n="nav.programs"></span>
+        </a>
+        <a href="#hardware" data-page="hardware">
+          <wa-icon src="icons/cpu.svg" aria-hidden="true"></wa-icon>
+          <span data-i18n="nav.hardware"></span>
+        </a>
+        <a href="#automations" data-page="automations">
+          <wa-icon src="icons/workflow.svg" aria-hidden="true"></wa-icon>
+          <span data-i18n="nav.automations"></span>
+        </a>
+        <a href="#settings" data-page="settings" class="secondary">
+          <wa-icon src="icons/settings.svg" aria-hidden="true"></wa-icon>
+          <span data-i18n="nav.settings"></span>
+        </a>
+      </nav>
+
+      <div class="content">
+        <header class="topbar">
+          <wa-input id="search" type="search" with-clear data-i18n-placeholder="search.placeholder" data-i18n-aria-label="search.label">
+            <wa-icon slot="start" src="icons/search.svg" aria-hidden="true"></wa-icon>
+          </wa-input>
+        </header>
+
+        <main class="wa-stack">
+          <wa-callout variant="warning" class="hidden" id="offline" aria-live="polite">
+            <span data-i18n="offline"></span>
+          </wa-callout>
+          <p class="error" id="error" role="alert"></p>
+
+          <section data-section="results" hidden>
+            <h1 data-i18n="search.title"></h1>
+            <div class="list" id="results"></div>
+            <p class="muted" id="results-empty"></p>
+          </section>
+
+          <section data-section="overview" hidden>
+            <h1 data-i18n="nav.overview"></h1>
+            <wa-card class="empty-state">
+              <div class="wa-stack wa-align-items-center">
+                <wa-icon class="empty-icon" src="icons/activity.svg" aria-hidden="true"></wa-icon>
+                <h2 data-i18n="overview.empty.title"></h2>
+                <p class="muted" data-i18n="overview.empty.text"></p>
+                <div class="wa-cluster wa-justify-content-center">
+                  <wa-button variant="brand" href="#programs">
+                    <wa-icon slot="start" src="icons/plus.svg" aria-hidden="true"></wa-icon>
+                    <span data-i18n="overview.empty.add"></span>
+                  </wa-button>
+                  <wa-button appearance="outlined" href="#hardware" data-i18n="overview.empty.hardware"></wa-button>
+                </div>
+              </div>
+            </wa-card>
+          </section>
+
+          <section data-section="programs" hidden>
+            <h1 data-i18n="nav.programs"></h1>
+            <wa-card class="empty-state">
+              <div class="wa-stack wa-align-items-center">
+                <wa-icon class="empty-icon" src="icons/layout-grid.svg" aria-hidden="true"></wa-icon>
+                <h2 data-i18n="programs.empty.title"></h2>
+                <p class="muted" data-i18n="programs.empty.text"></p>
+                <wa-button variant="brand" disabled>
+                  <wa-icon slot="start" src="icons/plus.svg" aria-hidden="true"></wa-icon>
+                  <span data-i18n="programs.add"></span>
+                </wa-button>
+                <p class="muted small" data-i18n="soon"></p>
+              </div>
+            </wa-card>
+          </section>
+
+          <section data-section="hardware" hidden>
+            <h1 data-i18n="nav.hardware"></h1>
+            <wa-card class="empty-state">
+              <div class="wa-stack wa-align-items-center">
+                <wa-icon class="empty-icon" src="icons/hard-drive.svg" aria-hidden="true"></wa-icon>
+                <h2 data-i18n="hardware.empty.title"></h2>
+                <p class="muted" data-i18n="hardware.empty.text"></p>
+                <p class="muted small" data-i18n="soon"></p>
+              </div>
+            </wa-card>
+          </section>
+
+          <section data-section="automations" hidden>
+            <h1 data-i18n="nav.automations"></h1>
+            <wa-card class="empty-state">
+              <div class="wa-stack wa-align-items-center">
+                <wa-icon class="empty-icon" src="icons/workflow.svg" aria-hidden="true"></wa-icon>
+                <h2 data-i18n="automations.empty.title"></h2>
+                <p class="muted" data-i18n="automations.empty.text"></p>
+                <p class="muted small" data-i18n="soon"></p>
+              </div>
+            </wa-card>
+          </section>
+
+          <section data-section="settings" hidden>
+            <h1 data-i18n="nav.settings"></h1>
+            <wa-card>
+              <wa-input class="setting" type="number" without-spin-buttons id="sample_interval_ms" min="500" max="10000" step="100">
+                <span slot="label" data-i18n="settings.interval"></span>
+                <span slot="hint" data-i18n="settings.interval.help"></span>
+                <span slot="end" class="muted">ms</span>
+              </wa-input>
+              <wa-input class="setting" type="number" without-spin-buttons id="history_days" min="1" max="365" step="1">
+                <span slot="label" data-i18n="settings.history"></span>
+                <span slot="hint" data-i18n="settings.history.help"></span>
+                <span slot="end" class="muted" data-i18n="settings.days"></span>
+              </wa-input>
+              <wa-switch class="setting" id="start_at_login">
+                <span data-i18n="settings.login"></span>
+                <span slot="hint" data-i18n="settings.login.help"></span>
+              </wa-switch>
+            </wa-card>
+          </section>
+
+          <p class="muted footer" id="footer"></p>
+        </main>
+      </div>
+    </div>
+    <script src="app.js"></script>
+  </body>
+</html>
