@@ -20,6 +20,9 @@ pub enum Root {
     Data,
     Home,
     Flatpak,
+    /// tuxhub's own configuration folder; for the hub's files only, never in
+    /// the registry.
+    Hub,
 }
 
 impl Root {
@@ -30,11 +33,12 @@ impl Root {
             Self::Data => "data",
             Self::Home => "home",
             Self::Flatpak => "flatpak",
+            Self::Hub => "hub",
         }
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
-        [Self::Config, Self::Data, Self::Home, Self::Flatpak]
+        [Self::Config, Self::Data, Self::Home, Self::Flatpak, Self::Hub]
             .into_iter()
             .find(|r| r.name() == s)
     }
@@ -53,7 +57,7 @@ impl RootPath {
     pub fn parse(pattern: &str) -> Option<Self> {
         let rest = pattern.strip_prefix('{')?;
         let (name, rest) = rest.split_once('}')?;
-        let root = Root::from_name(name)?;
+        let root = Root::from_name(name).filter(|r| *r != Root::Hub)?;
         let rel = match rest {
             "" => "",
             r => r.strip_prefix('/')?,
@@ -95,6 +99,8 @@ pub struct Roots {
     pub home: PathBuf,
     /// `~/.var/app`; Linux only.
     pub flatpak: Option<PathBuf>,
+    /// tuxhub's configuration folder.
+    pub hub: Option<PathBuf>,
 }
 
 impl Roots {
@@ -111,6 +117,7 @@ impl Roots {
                 data: abs("LOCALAPPDATA")?,
                 home: abs("USERPROFILE")?,
                 flatpak: None,
+                hub: None,
             })
         } else {
             let home = abs("HOME")?;
@@ -118,6 +125,7 @@ impl Roots {
                 config: abs("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
                 data: abs("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")),
                 flatpak: Some(home.join(".var/app")),
+                hub: None,
                 home,
             })
         }
@@ -133,6 +141,7 @@ impl Roots {
                 let id = flatpak_id.filter(|id| super::format::valid_package(id))?;
                 Some(self.flatpak.as_ref()?.join(id))
             }
+            Root::Hub => self.hub.clone(),
         }
     }
 
@@ -182,9 +191,18 @@ pub struct Found {
     pub bytes: u64,
 }
 
-/// Every regular file below `start` that is not excluded. Symbolic links are
-/// skipped, never followed. A missing `start` is an empty list.
-pub fn walk(start: &Path, excludes: &[String]) -> Result<Vec<Found>> {
+/// Every regular file below `start` that is not excluded. `prefix` is the
+/// path of `start` below its root; excludes are matched against
+/// `prefix/<file>`. Symbolic links are skipped, never followed. A missing
+/// `start` is an empty list.
+pub fn walk(start: &Path, prefix: &str, excludes: &[String]) -> Result<Vec<Found>> {
+    let full = |rel: &str| {
+        if prefix.is_empty() {
+            rel.to_string()
+        } else {
+            format!("{prefix}/{rel}")
+        }
+    };
     let mut out = vec![];
     let meta = match std::fs::symlink_metadata(start) {
         Ok(m) => m,
@@ -225,7 +243,7 @@ pub fn walk(start: &Path, excludes: &[String]) -> Result<Vec<Found>> {
             } else {
                 format!("{prefix}/{name}")
             };
-            if excluded(&rel, excludes) {
+            if excluded(&full(&rel), excludes) {
                 continue;
             }
             let ty = entry.file_type().map_err(BackupError::io)?;
@@ -322,6 +340,7 @@ mod tests {
             data: dir.join("dat"),
             home: dir.join("home"),
             flatpak: Some(dir.join("home/.var/app")),
+            hub: Some(dir.join("cfg/tuxhub")),
         }
     }
 
@@ -356,6 +375,7 @@ mod tests {
             "{nope}/a",
             "{config}/a\\..\\b",
             "{config}/C:/x",
+            "{hub}/hub.json",
             "{config}//a",
             "config/a",
             "{flatpak}/./a",
@@ -398,10 +418,14 @@ mod tests {
         std::fs::write(start.join("cache/c"), b"3").unwrap();
         std::os::unix::fs::symlink("/etc", start.join("etc-link")).unwrap();
         std::os::unix::fs::symlink("/etc/hostname", start.join("file-link")).unwrap();
-        let found = walk(&start, &["cache".into()]).unwrap();
+        let found = walk(&start, "", &["cache".into()]).unwrap();
         let rels: Vec<_> = found.iter().map(|f| (f.rel.as_str(), f.bytes)).collect();
         assert_eq!(rels, [("a.json", 1), ("sub/b.json", 2)]);
-        assert!(walk(&dir.join("missing"), &[]).unwrap().is_empty());
+        assert!(walk(&dir.join("missing"), "", &[]).unwrap().is_empty());
+        // Excludes count from the root: `app/cache` with the prefix `app`.
+        let found = walk(&start, "app", &["app/sub".into()]).unwrap();
+        assert!(found.iter().all(|f| !f.rel.starts_with("sub")));
+        assert!(found.iter().any(|f| f.rel == "cache/c"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -636,10 +636,16 @@ fn valid_method(m: &str) -> bool {
 /// Methods tuxhub sends itself; a tool page may not send them through the
 /// bridge.
 const RESERVED: [&str; 5] = ["hello", "quit", "schema", "get", "set"];
+/// Families of methods only tuxhub sends: the backup (`backup.*`) and what
+/// it tells tools about itself (`hub.*`).
+const RESERVED_PREFIXES: [&str; 2] = ["backup.", "hub."];
 
 /// Checks a method the interface of a tool sends through the bridge.
 pub fn bridge_method(m: &str) -> Result<(), LiveError> {
-    if !valid_method(m) || RESERVED.contains(&m) {
+    if !valid_method(m)
+        || RESERVED.contains(&m)
+        || RESERVED_PREFIXES.iter().any(|p| m.starts_with(p))
+    {
         return Err(LiveError::new(
             "refused",
             format!(
@@ -1190,6 +1196,18 @@ impl Live {
     /// Sends any request and returns the answer as it is; for the tool's own
     /// interface and for actions that are not in the schema.
     pub async fn call(&self, id: &str, method: &str, params: Value) -> Result<Value, LiveError> {
+        self.call_timeout(id, method, params, self.timeout).await
+    }
+
+    /// Like [`Live::call`], with its own time to answer (a backup takes
+    /// longer than a setting).
+    pub async fn call_timeout(
+        &self,
+        id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, LiveError> {
         // The line must fit into what the application has to read.
         let size = json!({ "id": u64::MAX, "method": method, "params": &params })
             .to_string()
@@ -1201,7 +1219,7 @@ impl Live {
             ));
         }
         let conn = self.speaking(id, None).await?;
-        conn.request(method, params, self.timeout).await
+        conn.request(method, params, timeout).await
     }
 
     /// Asks the application to quit. `true` when it closed the connection and
@@ -2407,6 +2425,10 @@ mod conn_tests {
             "schema",
             "get",
             "set",
+            "backup.describe",
+            "backup.export",
+            "backup.import",
+            "hub.apps",
             "",
             "Status",
             "a b",
