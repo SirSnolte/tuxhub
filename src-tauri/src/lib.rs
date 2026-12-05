@@ -1,4 +1,5 @@
 mod appstream;
+mod backup;
 mod embed;
 mod github;
 mod live;
