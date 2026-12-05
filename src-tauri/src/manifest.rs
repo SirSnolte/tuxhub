@@ -56,6 +56,29 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
+    /// How tuxhub backs up the tool (`[backup]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupSection>,
+    /// What the tool wants from tuxhub (`[hub]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubSection>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BackupSection {
+    /// `live`: the tool exports and imports itself (`backup.*`); `paths`:
+    /// tuxhub copies the files the backup registry lists. Other values are
+    /// from a newer tuxhub and count as no backup support.
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HubSection {
+    /// Send the apps of the sidebar (`hub.apps`) after `hello` and on every
+    /// change.
+    #[serde(default)]
+    pub apps: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -182,6 +205,16 @@ impl Manifest {
         }
     }
 
+    /// The tool backs itself up over its live interface.
+    pub fn backup_live(&self) -> bool {
+        self.is_live() && self.backup.as_ref().is_some_and(|b| b.mode == "live")
+    }
+
+    /// The tool asks for the apps of the sidebar.
+    pub fn wants_apps(&self) -> bool {
+        self.is_live() && self.hub.as_ref().is_some_and(|h| h.apps)
+    }
+
     pub fn default_settings(&self) -> Map<String, Value> {
         self.settings
             .iter()
@@ -252,6 +285,25 @@ mod tests {
                 .unwrap()
                 .is_live()
         );
+    }
+
+    #[test]
+    fn backup_and_hub_sections() {
+        let m: Manifest = toml::from_str(
+            "[live]\ncommand = \"bin/t\"\n[backup]\nmode = \"live\"\n[hub]\napps = true",
+        )
+        .unwrap();
+        assert!(m.backup_live());
+        assert!(m.wants_apps());
+        // Without a live interface neither works.
+        let m: Manifest = toml::from_str("[backup]\nmode = \"live\"\n[hub]\napps = true").unwrap();
+        assert!(!m.backup_live());
+        assert!(!m.wants_apps());
+        // A mode of a newer tuxhub is no error, only no live backup.
+        let m: Manifest = toml::from_str("live = true\n[backup]\nmode = \"stream\"").unwrap();
+        assert!(!m.backup_live());
+        assert!(!Manifest::default().backup_live());
+        assert!(!Manifest::default().wants_apps());
     }
 
     /// Edge case 14: the start command stays inside the tool folder.

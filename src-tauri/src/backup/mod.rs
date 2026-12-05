@@ -7,6 +7,8 @@
 
 pub mod archive;
 pub mod format;
+pub mod paths;
+pub mod registry;
 
 use serde::Serialize;
 

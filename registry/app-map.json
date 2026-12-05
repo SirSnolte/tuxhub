@@ -1,0 +1,28 @@
+{
+  "apps": [
+    { "name": "Discord", "flatpak": "com.discordapp.Discord", "winget": "Discord.Discord" },
+    { "name": "Steam", "flatpak": "com.valvesoftware.Steam", "desktop_id": "steam.desktop", "package": "steam", "winget": "Valve.Steam" },
+    { "name": "Spotify", "flatpak": "com.spotify.Client", "winget": "Spotify.Spotify" },
+    { "name": "Firefox", "flatpak": "org.mozilla.firefox", "package": "firefox", "winget": "Mozilla.Firefox" },
+    { "name": "Thunderbird", "flatpak": "org.mozilla.Thunderbird", "package": "thunderbird", "winget": "Mozilla.Thunderbird" },
+    { "name": "Google Chrome", "flatpak": "com.google.Chrome", "winget": "Google.Chrome" },
+    { "name": "Brave", "flatpak": "com.brave.Browser", "winget": "Brave.Brave" },
+    { "name": "LibreWolf", "flatpak": "io.gitlab.librewolf-community", "winget": "LibreWolf.LibreWolf" },
+    { "name": "Obsidian", "flatpak": "md.obsidian.Obsidian", "winget": "Obsidian.Obsidian" },
+    { "name": "Element", "flatpak": "im.riot.Riot", "winget": "Element.Element" },
+    { "name": "Heroic Games Launcher", "flatpak": "com.heroicgameslauncher.hgl", "winget": "HeroicGamesLauncher.HeroicGamesLauncher" },
+    { "name": "Prism Launcher", "flatpak": "org.prismlauncher.PrismLauncher", "winget": "PrismLauncher.PrismLauncher" },
+    { "name": "OrcaSlicer", "flatpak": "io.github.softfever.OrcaSlicer", "winget": "SoftFever.OrcaSlicer" },
+    { "name": "GitHub Desktop", "flatpak": "io.github.shiftey.Desktop", "winget": "GitHub.GitHubDesktop" },
+    { "name": "OBS Studio", "flatpak": "com.obsproject.Studio", "winget": "OBSProject.OBSStudio" },
+    { "name": "VLC", "flatpak": "org.videolan.VLC", "winget": "VideoLAN.VLC" },
+    { "name": "GIMP", "flatpak": "org.gimp.GIMP", "winget": "GIMP.GIMP" },
+    { "name": "Inkscape", "flatpak": "org.inkscape.Inkscape", "winget": "Inkscape.Inkscape" },
+    { "name": "Blender", "flatpak": "org.blender.Blender", "winget": "BlenderFoundation.Blender" },
+    { "name": "Audacity", "flatpak": "org.audacityteam.Audacity", "winget": "Audacity.Audacity" },
+    { "name": "Signal", "flatpak": "org.signal.Signal", "winget": "OpenWhisperSystems.Signal" },
+    { "name": "Telegram", "flatpak": "org.telegram.desktop", "winget": "Telegram.TelegramDesktop" },
+    { "name": "Zoom", "flatpak": "us.zoom.Zoom", "winget": "Zoom.Zoom" },
+    { "name": "DOSBox Staging", "flatpak": "io.github.dosbox-staging", "package": "dosbox-staging", "desktop_id": "org.dosbox-staging.dosbox-staging.desktop", "winget": "DOSBoxStaging.DOSBoxStaging" }
+  ]
+}

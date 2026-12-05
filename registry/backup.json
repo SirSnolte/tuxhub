@@ -1,0 +1,52 @@
+{
+  "apps": [
+    {
+      "match": { "tool": "fliq" },
+      "groups": [
+        {
+          "id": "settings",
+          "label": { "en": "Clock, layouts and settings", "de": "Uhr, Layouts und Einstellungen" },
+          "method": "socket-settings",
+          "portable": true,
+          "skip_keys": ["weatherReport", "sunDays"]
+        }
+      ]
+    },
+    {
+      "match": { "flatpak": "com.core447.StreamController" },
+      "groups": [
+        {
+          "id": "pages",
+          "label": { "en": "Pages, settings and wallpapers", "de": "Seiten, Einstellungen und Hintergründe" },
+          "paths": ["{flatpak}/data", "{flatpak}/config"],
+          "exclude": ["data/cache", "data/logs", "data/icons", "data/plugins", "data/Store"]
+        },
+        {
+          "id": "plugins",
+          "label": { "en": "Installed plugins", "de": "Installierte Plugins" },
+          "paths": ["{flatpak}/data/plugins"]
+        }
+      ]
+    },
+    {
+      "match": { "flatpak": "io.github.radiolamp.mangojuice" },
+      "groups": [
+        {
+          "id": "config",
+          "label": { "en": "MangoHud settings", "de": "MangoHud-Einstellungen" },
+          "paths": ["{config}/MangoHud", "{flatpak}/config/MangoHud"]
+        }
+      ]
+    },
+    {
+      "match": { "package": "dosbox-staging", "desktop_id": "org.dosbox-staging.dosbox-staging.desktop", "flatpak": "io.github.dosbox-staging" },
+      "groups": [
+        {
+          "id": "config",
+          "label": { "en": "Settings and shaders", "de": "Einstellungen und Shader" },
+          "paths": ["{config}/dosbox"]
+        }
+      ]
+    }
+  ]
+}
