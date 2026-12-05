@@ -8,6 +8,7 @@
 pub mod archive;
 pub mod collect;
 pub mod format;
+pub mod install;
 pub mod paths;
 pub mod registry;
 
