@@ -734,7 +734,9 @@ fn copy_records<L>(ctx: &Ctx<'_, L>, gdir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Where a file the hub writes belongs.
+/// Where a file the hub writes belongs (checked by a test, so no file is
+/// forgotten).
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubFile {
     /// Item key pattern (`hub` or `<tool>`) and group.
@@ -744,6 +746,7 @@ pub enum HubFile {
 }
 
 /// Files below tuxhub's configuration folder.
+#[cfg(test)]
 pub fn classify_config(rel: &str) -> Option<HubFile> {
     use HubFile::*;
     Some(match rel {
@@ -766,10 +769,14 @@ pub fn classify_config(rel: &str) -> Option<HubFile> {
 }
 
 /// Files below tuxhub's data folder.
+#[cfg(test)]
 pub fn classify_data(rel: &str) -> Option<HubFile> {
     use HubFile::*;
     if rel.starts_with("embed/") {
         return Some(Local("sessions of apps shown inside tuxhub"));
+    }
+    if rel.starts_with("backups/") {
+        return Some(Local("backups taken before a restore when no folder is set"));
     }
     let rest = rel.strip_prefix("tools/")?;
     let (id, file) = rest.split_once('/')?;
@@ -788,13 +795,16 @@ pub(crate) mod tests {
     use crate::tools::Entry;
     use std::sync::Mutex;
 
+    /// Path and content of files a fake tool writes.
+    pub(crate) type Files = Vec<(String, Vec<u8>)>;
+
     /// Tools that answer from a table; `export` writes `<group>/data.json`.
     #[derive(Default)]
     pub(crate) struct FakeLink {
         pub answers: Mutex<BTreeMap<(String, String), Result<Value>>>,
         pub calls: Mutex<Vec<(String, String, Value)>>,
         /// Files a tool writes on export, relative to `dir`.
-        pub writes: Mutex<BTreeMap<String, Vec<(String, Vec<u8>)>>>,
+        pub writes: Mutex<BTreeMap<String, Files>>,
     }
 
     impl FakeLink {

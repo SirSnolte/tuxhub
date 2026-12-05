@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -274,8 +275,9 @@ pub fn allowed(preview: &Preview, selection: &Selection) -> Selection {
 
 /// What the restore needs from tuxhub.
 pub trait Host: Sync {
-    /// Installs workshop entry `id`, or updates it to its newest version.
-    fn workshop_install(&self, id: &str) -> impl Future<Output = Result<()>> + Send;
+    /// Installs workshop entry `id`, or updates it to its newest version
+    /// when the installed one is older than `want` (the backup's version).
+    fn workshop_install(&self, id: &str, want: Option<&str>) -> impl Future<Output = Result<()>> + Send;
     /// Sends `method` to tool `id` over its live interface.
     fn call(
         &self,
@@ -353,7 +355,7 @@ pub struct Job {
     pub selection: Selection,
     pub plans: BTreeMap<String, Plan>,
     pub tasks: Vec<Task>,
-    pub cancel: AtomicBool,
+    pub cancel: Arc<AtomicBool>,
     /// Items whose settings the user skips because the app runs.
     pub skip_settings: BTreeSet<String>,
 }
@@ -407,7 +409,7 @@ impl Job {
             selection,
             plans,
             tasks,
-            cancel: AtomicBool::new(false),
+            cancel: Arc::new(AtomicBool::new(false)),
             skip_settings: BTreeSet::new(),
         }
     }
@@ -535,9 +537,10 @@ fn needs_closed_app(item: &Item, groups: &BTreeSet<String>) -> bool {
 async fn run_install<H: Host>(job: &mut Job, i: usize, host: &H, installer: &Installer) {
     let key = job.tasks[i].key.clone();
     let plan = job.plans.get(&key).cloned().unwrap_or(Plan::Unknown);
+    let want = job.session.manifest.item(&key).and_then(|i| i.version.clone());
     set(host, &mut job.tasks[i], State::Installing);
     let outcome = match &plan {
-        Plan::Workshop { id } => match host.workshop_install(id).await {
+        Plan::Workshop { id } => match host.workshop_install(id, want.as_deref()).await {
             Ok(()) => Outcome::Installed,
             Err(e) => Outcome::Failed { message: e.message },
         },
@@ -841,7 +844,7 @@ mod tests {
     async fn make(name: &str, os: &str) -> Made {
         let dir = temp(name);
         let roots = roots(&dir.join("a"));
-        let installed = vec![
+        let installed = [
             installed(
                 "push-to-mute",
                 Source::GithubRelease {
@@ -980,7 +983,7 @@ mod tests {
     }
 
     impl Host for FakeHost {
-        fn workshop_install(&self, id: &str) -> impl Future<Output = Result<()>> + Send {
+        fn workshop_install(&self, id: &str, _want: Option<&str>) -> impl Future<Output = Result<()>> + Send {
             self.installs.lock().unwrap().push(id.into());
             let fail = self.fail_install.lock().unwrap().contains(id);
             async move {

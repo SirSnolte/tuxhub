@@ -408,6 +408,7 @@ pub fn split_item_path(path: &str) -> Option<(&str, &str, &str)> {
 }
 
 /// `sha256:<hex>` of `bytes`.
+#[cfg(test)]
 pub fn checksum(bytes: &[u8]) -> String {
     use sha2::Digest;
     format!("sha256:{:x}", sha2::Sha256::digest(bytes))

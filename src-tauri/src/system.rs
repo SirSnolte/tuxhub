@@ -151,7 +151,7 @@ fn valid_desktop_id(id: &str) -> bool {
 
 /// Whether the system language is German. Used for the few texts shown
 /// outside the web view (tray menu, desktop entries).
-fn german() -> bool {
+pub(crate) fn german() -> bool {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))

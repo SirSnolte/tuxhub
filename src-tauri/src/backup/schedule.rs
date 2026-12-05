@@ -331,7 +331,7 @@ pub fn thin(names: &[String], now: NaiveDateTime) -> Vec<String> {
         }
     }
     // Newest first: the first of each day, week and month is its latest.
-    auto.sort_by(|a, b| b.0.cmp(&a.0));
+    auto.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut keep: BTreeSet<&String> = BTreeSet::new();
     let mut take = |key: &dyn Fn(&NaiveDateTime) -> (i32, u32), count: usize| {
         let mut seen = BTreeSet::new();
@@ -600,7 +600,7 @@ mod tests {
         let early = file_name(at("2026-12-06 08:00"), "pc", FileKind::Auto);
         std::fs::write(dir.join(&early), b"x").unwrap();
         let gone = thin_folder(&dir, now).unwrap();
-        assert_eq!(gone, [early.clone()]);
+        assert_eq!(gone, std::slice::from_ref(&early));
         assert!(!dir.join(&early).exists());
         assert!(dir.join(&manual).exists());
         // The old one is the newest of its month: one of the six monthly.

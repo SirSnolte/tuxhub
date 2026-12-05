@@ -332,6 +332,7 @@ pub fn inside_without_links(base: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::backup::archive::tests::temp;
 
     fn roots(dir: &Path) -> Roots {

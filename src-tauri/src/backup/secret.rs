@@ -15,7 +15,6 @@ pub trait SecretStore: Send + Sync {
     /// `backup.no-keyring` when there is no keyring.
     fn get(&self) -> Result<Option<String>>;
     fn set(&self, password: &str) -> Result<()>;
-    fn delete(&self) -> Result<()>;
 }
 
 fn keyring_error(e: keyring::Error) -> BackupError {
@@ -52,12 +51,6 @@ impl SecretStore for Keyring {
         Self::entry()?.set_password(password).map_err(keyring_error)
     }
 
-    fn delete(&self) -> Result<()> {
-        match Self::entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(keyring_error(e)),
-        }
-    }
 }
 
 /// Checks a new password: both entries match and it is long enough.
@@ -77,8 +70,8 @@ pub fn check_new(password: &str, repeated: &str) -> Result<()> {
     Ok(())
 }
 
-/// A store in memory, for tests and for a computer without keyring while
-/// tuxhub runs.
+/// A store in memory, for tests.
+#[cfg(test)]
 #[derive(Default)]
 pub struct Memory {
     value: std::sync::Mutex<Option<String>>,
@@ -86,6 +79,7 @@ pub struct Memory {
     pub missing: bool,
 }
 
+#[cfg(test)]
 impl SecretStore for Memory {
     fn get(&self) -> Result<Option<String>> {
         if self.missing {
@@ -108,10 +102,6 @@ impl SecretStore for Memory {
         Ok(())
     }
 
-    fn delete(&self) -> Result<()> {
-        *self.value.lock().unwrap() = None;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -144,7 +134,5 @@ mod tests {
         assert_eq!(m.get().unwrap(), None);
         m.set("a long password").unwrap();
         assert_eq!(m.get().unwrap().as_deref(), Some("a long password"));
-        m.delete().unwrap();
-        assert_eq!(m.get().unwrap(), None);
     }
 }

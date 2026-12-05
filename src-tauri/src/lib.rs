@@ -69,11 +69,19 @@ pub struct Hub {
     sidebar_lock: std::sync::Mutex<()>,
     /// The folder of the entries the desktop starts at login.
     autostart_dir: PathBuf,
+    /// Backup and restore.
+    backup: backup::commands::BackupState,
 }
 
 impl Hub {
     #[cfg(test)]
     pub(crate) fn for_test(tools_dir: PathBuf, settings_dir: PathBuf) -> Self {
+        let backup = backup::commands::BackupState::new(
+            settings_dir.clone(),
+            settings_dir.join("cache"),
+            settings_dir.join("data"),
+            false,
+        );
         Self {
             hub_settings_path: settings_dir.join("hub.json"),
             autostart_dir: settings_dir.join("autostart"),
@@ -91,6 +99,7 @@ impl Hub {
             local_apps: Default::default(),
             local_updates: Default::default(),
             sidebar_lock: Default::default(),
+            backup,
         }
     }
 
@@ -2148,6 +2157,8 @@ pub fn run() {
             std::fs::create_dir_all(&tools_dir)?;
             std::fs::create_dir_all(&settings_dir)?;
             let hub_settings_path = config_dir.join("hub.json");
+            // Before the version file exists, this installation never ran.
+            let first_run = !config_dir.join("version").exists();
             let settings = system::HubSettings::load(&hub_settings_path);
             let updated_from = system::record_version(
                 &config_dir.join("version"),
@@ -2189,7 +2200,15 @@ pub fn run() {
                 local_updates: Default::default(),
                 sidebar_lock: Default::default(),
                 autostart_dir: local_apps::autostart_dir(),
+                backup: backup::commands::BackupState::new(
+                    config_dir.clone(),
+                    app.path().app_cache_dir()?,
+                    app.path().app_data_dir()?,
+                    first_run,
+                ),
             });
+            app.state::<Hub>().backup.cleanup();
+            backup::commands::spawn_scheduler(app.handle().clone());
 
             if let Err(e) = system::setup_tray(app.handle()) {
                 eprintln!("tray icon not available: {e}");
@@ -2278,6 +2297,24 @@ pub fn run() {
             live_set,
             live_action,
             live_call,
+            backup::commands::backup_plan_create,
+            backup::commands::backup_create,
+            backup::commands::backup_check_file,
+            backup::commands::backup_open,
+            backup::commands::backup_close,
+            backup::commands::backup_find,
+            backup::commands::backup_restore,
+            backup::commands::backup_restore_retry,
+            backup::commands::backup_restore_cancel,
+            backup::commands::backup_restore_tasks,
+            backup::commands::backup_status,
+            backup::commands::backup_settings_get,
+            backup::commands::backup_settings_set,
+            backup::commands::backup_password_set,
+            backup::commands::backup_folder_add,
+            backup::commands::backup_folder_remove,
+            backup::commands::backup_first_run,
+            backup::commands::backup_first_run_done,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -2366,6 +2403,65 @@ mod platform_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Every file the hub writes into its folders belongs to a backup group,
+    /// or is listed as local with a reason: nothing is forgotten. The files
+    /// are made by the hub's own writers.
+    #[test]
+    fn every_hub_file_belongs_to_a_backup_group() {
+        use backup::collect::{HUB_SETTINGS_FILES, HubFile, SIDEBAR_FILE, classify_config, classify_data};
+        let base = std::env::temp_dir().join(format!("tuxhub-hubfiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (config, data) = (base.join("config"), base.join("data"));
+        let tools_dir = data.join("tools");
+        std::fs::create_dir_all(config.join("settings")).unwrap();
+        std::fs::create_dir_all(&tools_dir).unwrap();
+        let hub = Hub::for_test(tools_dir.clone(), config.join("settings"));
+
+        system::HubSettings::default().save(&config.join("hub.json")).unwrap();
+        sidebar::save(&sidebar::path(&config), &sidebar::Sidebar { order: vec!["fliq".into()], ..Default::default() }).unwrap();
+        system::record_version(&config.join("version"), "0.15.0");
+        // The backup state of the running hub keeps its files in the config folder.
+        let state = backup::commands::BackupState::new(config.clone(), base.join("cache"), data.clone(), false);
+        backup::schedule::BackupSettings::default().save(&state.settings_path()).unwrap();
+        backup::schedule::Status::default().save(&state.status_path()).unwrap();
+        // Settings tuxhub keeps for a level 2 tool, and runtime hotkeys.
+        std::fs::write(hub.settings_path("gif-color-changer"), "{}").unwrap();
+        assert!(save_dyn_shortcuts(&hub, "autoclicker", &json!([{"id":"m1","label":"Macro","shortcut":"F8"}])));
+        let entry: Entry = serde_json::from_value(json!({"id":"fliq","name":"Fliq","source":{"type":"github-release","asset":"x"}})).unwrap();
+        std::fs::create_dir_all(tools_dir.join("fliq")).unwrap();
+        tools::save(&tools_dir, &tools::Installed::new(entry)).unwrap();
+        // Program files of an installation, an embedded session, a local backup.
+        std::fs::create_dir_all(tools_dir.join("fliq/files/bin")).unwrap();
+        std::fs::write(tools_dir.join("fliq/files/bin/fliq"), "").unwrap();
+        std::fs::create_dir_all(data.join("embed/fliq")).unwrap();
+        std::fs::write(data.join("embed/fliq/session"), "").unwrap();
+        std::fs::create_dir_all(data.join("backups")).unwrap();
+        std::fs::write(data.join("backups/x.tuxhub-backup"), "").unwrap();
+
+        let walk = |root: &Path| -> Vec<String> {
+            backup::paths::walk(root, "", &[]).unwrap().into_iter().map(|f| f.rel).collect()
+        };
+        let mut seen = 0;
+        for rel in walk(&config) {
+            let class = classify_config(&rel).unwrap_or_else(|| panic!("{rel} belongs to no backup group"));
+            if let HubFile::Group(item, group) = &class {
+                match (item.as_str(), *group) {
+                    ("hub", "settings") => assert!(HUB_SETTINGS_FILES.contains(&rel.as_str()), "{rel}"),
+                    ("hub", "sidebar") => assert_eq!(rel, SIDEBAR_FILE),
+                    (_, "hub-settings") => assert!(rel.starts_with("settings/")),
+                    other => panic!("unexpected group {other:?}"),
+                }
+            }
+            seen += 1;
+        }
+        for rel in walk(&data) {
+            classify_data(&rel).unwrap_or_else(|| panic!("{rel} belongs to no backup group"));
+            seen += 1;
+        }
+        assert!(seen >= 11, "{seen}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     /// App icons are served as inert images: no other origin may read them,
     /// and an SVG can run nothing.
