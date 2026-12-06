@@ -4,6 +4,7 @@
 
 use crate::collect::procs::{self, Proc, Totals, Tracker};
 use crate::collect::{self, Collector, Item, Metrics, Snapshot, Spec};
+use crate::engine::{Event, World, model::ProgramEvent};
 use crate::history::{self, History};
 use crate::live::{Failure, on_field};
 use crate::programs::{Detection, Program};
@@ -45,6 +46,11 @@ pub struct Monitor {
     totals: Vec<Totals>,
     /// Open run of each running program: id in the history.
     runs: BTreeMap<String, i64>,
+    /// Programs seen before: one that runs when it is first seen did not
+    /// just start.
+    seen: BTreeSet<String>,
+    /// Starts and ends since the automations last looked.
+    changes: Vec<Event>,
 }
 
 impl Monitor {
@@ -91,6 +97,8 @@ impl Monitor {
             procs: Vec::new(),
             totals: Vec::new(),
             runs: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            changes: Vec::new(),
         }
     }
 
@@ -133,8 +141,21 @@ impl Monitor {
                 );
             }
             let subject = format!("prog:{}", p.id);
+            let known = !self.seen.insert(p.id.clone());
+            let change = |event| Event::Program {
+                program: p.id.clone(),
+                event,
+                pid: t
+                    .pids
+                    .iter()
+                    .min_by_key(|(_, start)| *start)
+                    .map(|(pid, _)| *pid),
+            };
             match (running, self.runs.get(&p.id).copied()) {
                 (true, None) => {
+                    if known {
+                        self.changes.push(change(ProgramEvent::Started));
+                    }
                     if let Some(id) = self.history.run_started(&p.id, snap.ts_ms, &t.pids) {
                         self.runs.insert(p.id.clone(), id);
                     }
@@ -148,6 +169,7 @@ impl Monitor {
                     clients.notify("programs-changed", json!({}));
                 }
                 (false, Some(id)) => {
+                    self.changes.push(change(ProgramEvent::Exited));
                     self.runs.remove(&p.id);
                     self.history.run_ended(id, snap.ts_ms);
                     let e = self.history.event(
@@ -170,10 +192,29 @@ impl Monitor {
             .filter(|(k, _)| !ids.contains(k.as_str()))
             .map(|(k, v)| (k.clone(), *v))
             .collect();
+        self.seen.retain(|s| ids.contains(s.as_str()));
         for (k, id) in gone {
             self.runs.remove(&k);
             self.history.run_ended(id, snap.ts_ms);
         }
+    }
+
+    /// Program starts and ends since the last call.
+    pub fn take_changes(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Stores an event and sends it to the clients.
+    pub fn log(&mut self, kind: &str, subject: &str, data: Value, clients: &Clients) {
+        let e = self
+            .history
+            .event(collect::now_ms(), kind, Some(subject), data);
+        clients.notify("event", e);
+    }
+
+    /// The newest event of a subject.
+    pub fn last_event(&self, subject: &str) -> Option<Value> {
+        self.history.events(1, Some(subject)).pop()
     }
 
     /// State of a program: `running`, `stopped` or `not-found` (no longer
@@ -566,5 +607,26 @@ impl Monitor {
             ));
         }
         Ok(json!({ "points": self.history.query(subject, metric, from, to) }))
+    }
+}
+
+impl World for Monitor {
+    fn now_ms(&self) -> i64 {
+        collect::now_ms()
+    }
+
+    fn local(&self) -> crate::engine::LocalTime {
+        crate::platform::local_time()
+    }
+
+    fn running(&self, program: &str) -> bool {
+        self.programs
+            .iter()
+            .zip(&self.totals)
+            .any(|(p, t)| p.id == program && !t.pids.is_empty())
+    }
+
+    fn value(&self, subject: &str, metric: &str) -> Option<f64> {
+        self.last.get(subject, metric)
     }
 }

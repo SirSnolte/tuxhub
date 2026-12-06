@@ -494,6 +494,21 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
         .spawn()
 }
 
+/// The local time.
+pub fn local_time() -> crate::engine::LocalTime {
+    // SAFETY: plain data, written by the call.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+        t
+    };
+    crate::engine::LocalTime {
+        weekday: t.wDayOfWeek as u8,
+        minute: u32::from(t.wHour) * 60 + u32::from(t.wMinute),
+        day: i32::from(t.wYear) * 372 + i32::from(t.wMonth) * 31 + i32::from(t.wDay),
+    }
+}
+
 /// Asks a process to end, as when its windows are closed.
 pub fn terminate(pid: u32) {
     let _ = Command::new("taskkill")

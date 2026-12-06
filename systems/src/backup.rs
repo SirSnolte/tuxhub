@@ -402,6 +402,9 @@ fn check_group(g: Group, dir: &Path) -> Result<(Staged, String), Failure> {
             {
                 return Err(invalid(g));
             }
+            if g == Group::Automations && !crate::engine::model::from_document(&doc).1.is_empty() {
+                return Err(invalid(g));
+            }
             Staged::Bytes(doc.to_bytes())
         }
         Group::Scripts => Staged::Scripts(check_scripts(&content).ok_or_else(|| invalid(g))?),

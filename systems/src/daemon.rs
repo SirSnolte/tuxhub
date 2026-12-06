@@ -11,11 +11,16 @@
 use crate::backup::{self, Roots};
 use crate::collect::apps;
 use crate::config::{self, Document, Settings};
+use crate::engine::{
+    self, Engine, Fire,
+    model::{self, Action, Automation},
+};
 use crate::integration;
 use crate::live::{self, Failure};
 use crate::monitor::Monitor;
 use crate::platform::{self, InstanceLock, Listener, Stream};
 use crate::programs::{self, Program};
+use crate::runner::{self, Report, Runner};
 use crate::service::{Clients, Writer, read_line};
 use serde_json::{Value, json};
 use std::io::{self, BufReader, Write};
@@ -48,6 +53,8 @@ enum Msg {
         params: Value,
         reply: Sender<Result<Value, Failure>>,
     },
+    /// From a running automation.
+    Report(Report),
     Terminate,
 }
 
@@ -69,6 +76,12 @@ pub fn run() -> io::Result<bool> {
     }
 
     let roots = Roots::current()?;
+    let send: runner::Send = {
+        let tx = Mutex::new(tx.clone());
+        Arc::new(move |r| {
+            let _ = tx.lock().unwrap().send(Msg::Report(r));
+        })
+    };
     let clients = Clients::default();
     {
         let clients = clients.clone();
@@ -77,7 +90,7 @@ pub fn run() -> io::Result<bool> {
             .spawn(move || accept(listener, clients, tx))?;
     }
 
-    let mut service = Service::new(roots, clients);
+    let mut service = Service::new(roots, clients, send);
     if let Err(e) = integration::refresh(&service.settings) {
         eprintln!("desktop integration: {e}");
     }
@@ -237,19 +250,28 @@ struct Service {
     roots: Roots,
     settings: Settings,
     programs: Vec<Program>,
-    automations: Document,
+    automations: Vec<Automation>,
+    /// Entries of the file that are not valid, with the reason: off, but kept.
+    broken: Vec<(serde_json::Map<String, Value>, String)>,
+    engine: Engine,
+    runner: Runner,
+    send: runner::Send,
     clients: Clients,
     exe: Exe,
     monitor: Monitor,
 }
 
 impl Service {
-    fn new(roots: Roots, clients: Clients) -> Self {
+    fn new(roots: Roots, clients: Clients, send: runner::Send) -> Self {
         let mut service = Self {
             monitor: Monitor::new(&roots.data),
             settings: Settings::default(),
             programs: Vec::new(),
-            automations: Document::default(),
+            automations: Vec::new(),
+            broken: Vec::new(),
+            engine: Engine::default(),
+            runner: Runner::default(),
+            send,
             roots,
             clients,
             exe: Exe::new(),
@@ -264,12 +286,22 @@ impl Service {
         self.programs =
             programs::from_document(&Document::load(&config::programs_file(&self.roots.config)));
         self.monitor.set_programs(&self.programs);
-        self.automations = Document::load(&config::automations_file(&self.roots.config));
+        let doc = Document::load(&config::automations_file(&self.roots.config));
+        let (good, bad) = model::from_document(&doc);
+        self.automations = good;
+        self.broken = bad
+            .into_iter()
+            .filter_map(|(id, why)| Some((doc.items.iter().find(|i| i["id"] == id)?.clone(), why)))
+            .collect();
+        for a in &self.automations {
+            self.engine.reset(&a.id);
+        }
     }
 
     /// Processes messages until the service ends. Returns true if the
     /// executable was replaced and the service should restart itself.
     fn run(&mut self, rx: Receiver<Msg>) -> bool {
+        let mut events = vec![engine::Event::Login];
         loop {
             let next = (self.exe.checked + EXE_CHECK_INTERVAL).min(self.monitor.next_due());
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -282,6 +314,7 @@ impl Service {
                 }) => {
                     let _ = reply.send(self.request(client, &method, params));
                 }
+                Ok(Msg::Report(r)) => self.report(r),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             self.monitor.tick(
@@ -289,6 +322,12 @@ impl Service {
                 self.settings.history_days,
                 &self.clients,
             );
+            events.extend(self.monitor.take_changes());
+            let fires = self.engine.tick(&self.automations, &events, &self.monitor);
+            events.clear();
+            for f in fires {
+                self.fire(f);
+            }
             if Instant::now() >= self.exe.checked + EXE_CHECK_INTERVAL {
                 self.exe.checked = Instant::now();
                 if self.exe.replaced() {
@@ -335,8 +374,8 @@ impl Service {
     fn overview(&self) -> Value {
         let mut out = self.monitor.overview();
         out["programs"] = json!(self.programs.len());
-        out["automations"] = json!(self.automations.items.len());
-        out["first_run"] = json!(self.programs.is_empty() && self.automations.items.is_empty());
+        out["automations"] = json!(self.automations.len() + self.broken.len());
+        out["first_run"] = json!(self.programs.is_empty() && self.automations.is_empty());
         out
     }
 
@@ -360,6 +399,245 @@ impl Service {
             eprintln!("desktop integration: {e}");
         }
         Ok(result)
+    }
+
+    /// Starts a run unless the automation's mode or the loop protection
+    /// prevents it. Returns whether it started (or waits for its turn).
+    fn fire(&mut self, fire: Fire) -> bool {
+        let Some(a) = self.automations.iter().find(|a| a.id == fire.automation) else {
+            return false;
+        };
+        let was_stopped = self.engine.is_stopped(&a.id);
+        if !self.runner.accepts(a) {
+            return false;
+        }
+        if !self.engine.allow(&a.id, crate::collect::now_ms()) {
+            if !was_stopped {
+                let data = json!({ "name": a.name });
+                self.monitor.log(
+                    "loop-stopped",
+                    &format!("auto:{}", a.id),
+                    data,
+                    &self.clients,
+                );
+                self.clients.notify("automations-changed", json!({}));
+            }
+            return false;
+        }
+        let folder = crate::act::folder(&self.roots.config, &a.id);
+        self.runner.start(a, fire, folder, &self.send);
+        self.clients.notify("automations-changed", json!({}));
+        true
+    }
+
+    /// Handles what a running automation reports.
+    fn report(&mut self, r: Report) {
+        match r {
+            Report::Event {
+                automation,
+                kind,
+                data,
+            } => {
+                self.monitor
+                    .log(kind, &format!("auto:{automation}"), data, &self.clients);
+            }
+            Report::Program { start, id, reply } => {
+                let method = if start {
+                    "systems.programs.start"
+                } else {
+                    "systems.programs.stop"
+                };
+                let result = self.program_request(method, &json!({ "id": id }));
+                let _ = reply.send(result.map(|_| ()).map_err(|f| f.message));
+            }
+            Report::Done { automation, run } => {
+                if let Some((a, fire)) = self.runner.done(&automation, run) {
+                    let folder = crate::act::folder(&self.roots.config, &a.id);
+                    self.runner.start(&a, fire, folder, &self.send);
+                }
+                self.clients.notify("automations-changed", json!({}));
+            }
+        }
+    }
+
+    /// Saves the automations (invalid entries stay in the file) and tells
+    /// everyone.
+    fn save_automations(&mut self) -> Result<(), Failure> {
+        let good = self
+            .automations
+            .iter()
+            .filter_map(|a| json!(a).as_object().cloned());
+        let items = good
+            .chain(self.broken.iter().map(|(i, _)| i.clone()))
+            .collect();
+        Document { items }
+            .save(&config::automations_file(&self.roots.config))
+            .map_err(|e| format!("could not save the automations: {e}"))?;
+        self.clients.notify("automations-changed", json!({}));
+        Ok(())
+    }
+
+    /// `ok`, `disabled`, `loop-stopped` or `missing-file`.
+    fn automation_state(&self, a: &Automation) -> &'static str {
+        let folder = crate::act::folder(&self.roots.config, &a.id);
+        let missing =
+            |x: &Action| matches!(x, Action::RunFile { file, .. } if !folder.join(file).is_file());
+        if !a.enabled {
+            "disabled"
+        } else if self.engine.is_stopped(&a.id) {
+            "loop-stopped"
+        } else if a.when.actions.iter().any(missing) {
+            "missing-file"
+        } else {
+            "ok"
+        }
+    }
+
+    /// Answers the methods of automations and their files.
+    fn automation_request(&mut self, method: &str, params: &Value) -> Result<Value, Failure> {
+        let id = |key: &str| {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|i| config::valid_id(i))
+                .map(str::to_string)
+                .ok_or_else(|| live::on_field(key, "invalid or missing id"))
+        };
+        let unknown = || live::on_field("id", "unknown automation");
+        match method {
+            "systems.automations.list" => {
+                let mut list: Vec<Value> = self
+                    .automations
+                    .iter()
+                    .map(|a| {
+                        let mut v = json!(a);
+                        v["state"] = json!(self.automation_state(a));
+                        v["running"] = json!(self.runner.is_running(&a.id));
+                        v["last"] = json!(self.monitor.last_event(&format!("auto:{}", a.id)));
+                        v
+                    })
+                    .collect();
+                for (item, why) in &self.broken {
+                    let mut v = json!(item);
+                    v["state"] = json!("invalid");
+                    v["reason"] = json!(why);
+                    list.push(v);
+                }
+                Ok(json!({ "automations": list }))
+            }
+            "systems.automations.save" => {
+                let a = Automation::parse(params.get("automation").unwrap_or(&Value::Null))?;
+                self.engine.reset(&a.id);
+                self.broken.retain(|(i, _)| i["id"] != a.id);
+                match self.automations.iter().position(|x| x.id == a.id) {
+                    Some(i) => self.automations[i] = a.clone(),
+                    None if self.automations.len() >= model::MAX_AUTOMATIONS => {
+                        return Err("at most 500 automations are supported".into());
+                    }
+                    None => self.automations.push(a.clone()),
+                }
+                if !a.enabled {
+                    self.runner.cancel(&a.id);
+                }
+                self.save_automations()?;
+                Ok(json!({ "automation": a, "state": self.automation_state(&a) }))
+            }
+            "systems.automations.delete" => {
+                let id = id("id")?;
+                let before = self.automations.len() + self.broken.len();
+                self.automations.retain(|a| a.id != id);
+                self.broken.retain(|(i, _)| i["id"] != id);
+                if self.automations.len() + self.broken.len() == before {
+                    return Err(unknown());
+                }
+                self.runner.cancel(&id);
+                self.engine.reset(&id);
+                self.save_automations()?;
+                let _ = std::fs::remove_dir_all(crate::act::folder(&self.roots.config, &id));
+                Ok(json!(true))
+            }
+            "systems.automations.run" => {
+                let id = id("id")?;
+                let a = self
+                    .automations
+                    .iter()
+                    .find(|a| a.id == id)
+                    .ok_or_else(unknown)?;
+                if self.engine.is_stopped(&a.id) {
+                    return Err("stopped because it ran too often; save it to use it again".into());
+                }
+                let fire = Fire {
+                    automation: id,
+                    event: "manual".into(),
+                    program: None,
+                    pid: None,
+                };
+                Ok(json!({ "started": self.fire(fire) }))
+            }
+            "systems.automations.reorder" => {
+                let ids: Vec<String> = serde_json::from_value(params["ids"].clone())
+                    .map_err(|_| live::on_field("ids", "expected a list of ids"))?;
+                // Automations that are not named keep their order at the end.
+                self.automations
+                    .sort_by_key(|a| ids.iter().position(|i| *i == a.id).unwrap_or(usize::MAX));
+                self.save_automations()?;
+                Ok(json!(true))
+            }
+            "systems.files.add" => {
+                let folder = crate::act::folder(&self.roots.config, &id("automation_id")?);
+                let paths: Vec<std::path::PathBuf> =
+                    serde_json::from_value(params["paths"].clone())
+                        .ok()
+                        .filter(|p: &Vec<_>| (1..=20).contains(&p.len()))
+                        .ok_or_else(|| live::on_field("paths", "expected 1 to 20 paths"))?;
+                let (mut files, mut started) = (Vec::new(), Vec::new());
+                for path in paths {
+                    let ext = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or_default();
+                    if matches!(ext, "desktop" | "lnk") {
+                        // Edge case 8: a launcher becomes "start program".
+                        let r = self.program_request(
+                            "systems.programs.add_file",
+                            &json!({ "path": path }),
+                        )?;
+                        started.push(r["program"]["id"].clone());
+                        continue;
+                    }
+                    let name = crate::act::add_file(&folder, &path)
+                        .map_err(|e| live::on_field("paths", e))?;
+                    let size = std::fs::metadata(folder.join(&name)).map_or(0, |m| m.len());
+                    files.push(json!({ "name": name, "size": size }));
+                }
+                Ok(json!({ "files": files, "programs": started }))
+            }
+            "systems.files.test" => {
+                let id = id("automation_id")?;
+                let a = Automation::parse(&json!({
+                    "id": id, "name": "Test run", "enabled": true, "mode": "parallel",
+                    "when": { "triggers": [{ "type": "manual" }],
+                              "actions": [{ "type": "run_file", "file": params["file"], "timeout_s": 60 }] },
+                }))?;
+                let started = self.runner.accepts(&a);
+                if started {
+                    let fire = Fire {
+                        automation: id.clone(),
+                        event: "test".into(),
+                        program: None,
+                        pid: None,
+                    };
+                    self.runner.start(
+                        &a,
+                        fire,
+                        crate::act::folder(&self.roots.config, &id),
+                        &self.send,
+                    );
+                }
+                Ok(json!({ "started": started }))
+            }
+            other => Err(format!("unknown method {other:?}").into()),
+        }
     }
 
     /// Saves the programs after a change and tells everyone.
@@ -497,6 +775,9 @@ impl Service {
             return result;
         }
         let locale = || params.get("locale").and_then(Value::as_str).unwrap_or("en");
+        if method.starts_with("systems.automations.") || method.starts_with("systems.files.") {
+            return self.automation_request(method, &params);
+        }
         match method {
             "hello" => live::hello(&params),
             "schema" => Ok(live::schema(locale())),

@@ -112,6 +112,22 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     cmd.spawn()
 }
 
+/// The local time.
+pub fn local_time() -> crate::engine::LocalTime {
+    // SAFETY: both structures are plain data, written by the calls.
+    let t = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut t);
+        t
+    };
+    crate::engine::LocalTime {
+        weekday: t.tm_wday as u8,
+        minute: (t.tm_hour * 60 + t.tm_min) as u32,
+        day: t.tm_year * 366 + t.tm_yday,
+    }
+}
+
 /// Asks a process to end (SIGTERM).
 pub fn terminate(pid: u32) {
     if let Ok(pid) = i32::try_from(pid) {

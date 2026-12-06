@@ -30,7 +30,7 @@ fn fill(env: &Env) {
     .unwrap();
     std::fs::write(
         cfg.join("automations.json"),
-        r#"{"format":1,"items":[{"id":"rule-1","enabled":true}]}"#,
+        r#"{"format":1,"items":[{"id":"rule-1","name":"Rule","enabled":true,"mode":"single","when":{"triggers":[{"type":"manual"}],"conditions":[],"actions":[{"type":"run_file","file":"before.sh","timeout_s":300}]}}]}"#,
     )
     .unwrap();
     std::fs::write(cfg.join("scripts/rule-1/before.sh"), "#!/bin/sh\necho hi\n").unwrap();

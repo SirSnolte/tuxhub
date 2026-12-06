@@ -12,6 +12,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
+notify-rust = "4.19"
 rusqlite = { version = "0.43", features = ["bundled"] }
 sysinfo = { version = "0.40", default-features = false, features = ["component", "disk", "gpu", "network", "system", "user"] }
 tao = "0.37"
