@@ -20,6 +20,8 @@ const PARTS = {
     program: { make: () => ({ program: firstProgram(), event: "started" }), fields: ["program", "event"] },
     schedule: { make: () => ({ time: "08:00", days: [] }), fields: ["time", "days"] },
     threshold: { make: () => ({ subject: "cpu", metric: "usage", above: 90, for_s: 30 }), fields: ["limit", "for_s"] },
+    network: { make: () => ({ connected: true }), fields: ["connected"] },
+    connection: { make: () => ({ program: firstProgram() }), fields: ["program"] },
     login: { make: () => ({}), fields: [] },
     manual: { make: () => ({}), fields: [] },
   },
@@ -28,18 +30,42 @@ const PARTS = {
     time: { make: () => ({ from: "22:00", to: "06:00" }), fields: ["from", "to"] },
     weekday: { make: () => ({ days: [1, 2, 3, 4, 5] }), fields: ["days"] },
     value: { make: () => ({ subject: "cpu", metric: "usage", above: 90 }), fields: ["limit"] },
+    battery: { make: () => ({}), fields: [] },
+    online: { make: () => ({}), fields: [] },
     any: { make: () => ({ of: [] }), fields: ["of"] },
     not: { make: () => ({ of: [] }), fields: ["of"] },
   },
   actions: {
-    run_file: { make: () => ({ file: "", timeout_s: 300 }), fields: ["file", "timeout_s"] },
+    run_file: { make: () => ({ file: "", timeout_s: 300 }), fields: ["file", "timeout_s", "required"] },
     notify: { make: () => ({ title: "Systems", text: "" }), fields: ["title", "text"] },
     start_program: { make: () => ({ program: firstProgram() }), fields: ["program"] },
     stop_program: { make: () => ({ program: firstProgram() }), fields: ["program"] },
     wait: { make: () => ({ seconds: 5 }), fields: ["seconds"] },
     log: { make: () => ({ text: "" }), fields: ["text"] },
   },
+  keep: {
+    network: { make: () => ({ program: firstProgram(), mode: "block" }), fields: ["program", "net"], helper: true },
+    block_start: { make: () => ({ program: firstProgram() }), fields: ["program"] },
+    time_limit: { make: () => ({ program: firstProgram(), minutes: 120, per_run: false }), fields: ["program", "minutes", "per_run"] },
+    ram_limit: { make: () => ({ program: firstProgram(), bytes: 4 * GIB }), fields: ["program", "bytes"] },
+    cpu_limit: { make: () => ({ program: firstProgram(), percent: 50 }), fields: ["program", "percent"] },
+    cpu_cores: { make: () => ({ program: firstProgram(), cores: [0] }), fields: ["program", "cores"] },
+    priority: { make: () => ({ program: firstProgram(), level: "below_normal" }), fields: ["program", "level"] },
+    single_instance: { make: () => ({ program: firstProgram() }), fields: ["program"] },
+    keep_awake: { make: () => ({}), fields: [] },
+    power_profile: { make: () => ({ profile: "performance" }), fields: ["profile"] },
+    do_not_disturb: { make: () => ({}), fields: [], linux: true },
+    tool: { make: () => ({ tool: "push-to-mute" }), fields: ["tool"], linux: true },
+    capture_output: { make: () => ({ program: firstProgram() }), fields: ["program"] },
+    pin: { make: () => ({ program: firstProgram() }), fields: ["program"] },
+    ping: { make: () => ({ host: "" }), fields: ["host"] },
+  },
 };
+
+// Parts this system offers.
+function partTypes(part) {
+  return Object.keys(PARTS[part]).filter((k) => status.os !== "windows" || !(PARTS[part][k].linux || PARTS[part][k].helper));
+}
 
 function firstProgram() {
   return prog.list?.[0]?.id ?? "";
@@ -57,6 +83,30 @@ const PROPERTIES = [
   { id: "notify-exit", for: ["program"], make: (s) => when(exited(s), [{ type: "notify", title: s.name, text: t("property.notify-exit.message") }]) },
   { id: "run-after-start", for: ["program"], make: (s) => when(started(s), [{ type: "run_file", file: "", timeout_s: 300 }]) },
   { id: "run-on-exit", for: ["program"], make: (s) => when(exited(s), [{ type: "run_file", file: "", timeout_s: 300 }]) },
+  { id: "run-before-start", for: ["program"], linux: true, make: (s) => when([{ type: "program", program: s.ref, event: "before_start" }], [{ type: "run_file", file: "", timeout_s: 30 }]) },
+  { id: "run-on-crash", for: ["program"], make: (s) => when([{ type: "program", program: s.ref, event: "crashed" }], [{ type: "run_file", file: "", timeout_s: 300 }]) },
+  { id: "restart-crash", for: ["program"], make: (s) => when([{ type: "program", program: s.ref, event: "crashed" }], [{ type: "wait", seconds: 3 }, { type: "start_program", program: s.ref }]) },
+  { id: "start-login", for: ["program"], make: (s) => when([{ type: "login" }], [{ type: "start_program", program: s.ref }]) },
+  { id: "close-idle", for: ["program"], make: (s) => when([{ type: "threshold", subject: s.values, metric: "cpu", below: 0.5, for_s: 1800 }], [{ type: "stop_program", program: s.ref }]) },
+  { id: "connection-alert", for: ["program"], make: (s) => when([{ type: "connection", program: s.ref }], [{ type: "notify", title: s.name, text: t("triggers.connection") }]) },
+  { id: "block-internet", for: ["program"], helper: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "block" }]) },
+  { id: "home-network", for: ["program"], helper: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "lan" }]) },
+  { id: "data-usage", for: ["program"], helper: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "count" }]) },
+  { id: "time-limit", for: ["program"], make: (s) => hold([{ type: "time_limit", program: s.ref, minutes: 120, per_run: false }]) },
+  { id: "allowed-hours", for: ["program"], make: (s) => hold([{ type: "block_start", program: s.ref }], [{ type: "not", of: [{ type: "time", from: "08:00", to: "22:00" }] }]) },
+  { id: "block-start", for: ["program"], make: (s) => hold([{ type: "block_start", program: s.ref }]) },
+  { id: "ram-limit", for: ["program"], make: (s) => hold([{ type: "ram_limit", program: s.ref, bytes: 4 * GIB }]) },
+  { id: "cpu-limit", for: ["program"], make: (s) => hold([{ type: "cpu_limit", program: s.ref, percent: 50 }]) },
+  { id: "cpu-cores", for: ["program"], make: (s) => hold([{ type: "cpu_cores", program: s.ref, cores: [0, 1] }]) },
+  { id: "priority", for: ["program"], make: (s) => hold([{ type: "priority", program: s.ref, level: "below_normal" }]) },
+  { id: "single-instance", for: ["program"], make: (s) => hold([{ type: "single_instance", program: s.ref }]) },
+  { id: "keep-awake", for: ["program"], make: (s) => hold([{ type: "keep_awake" }], running(s)) },
+  { id: "power-profile", for: ["program", "cpu", "battery"], make: (s) => hold([{ type: "power_profile", profile: "performance" }], s.kind === "program" ? running(s) : []) },
+  { id: "do-not-disturb", for: ["program"], linux: true, make: (s) => hold([{ type: "do_not_disturb" }], running(s)) },
+  { id: "tool", for: ["program"], linux: true, make: (s) => hold([{ type: "tool", tool: "push-to-mute" }], running(s)) },
+  { id: "capture-output", for: ["program"], linux: true, make: (s) => hold([{ type: "capture_output", program: s.ref }]) },
+  { id: "pin", for: ["program"], make: (s) => hold([{ type: "pin", program: s.ref }]) },
+  { id: "ping", for: ["network"], make: () => hold([{ type: "ping", host: "" }]) },
   { id: "companion", for: ["program"], make: (s) => when(started(s), [{ type: "start_program", program: otherProgram(s) }]) },
   { id: "close-others", for: ["program"], make: (s) => when(started(s), [{ type: "stop_program", program: otherProgram(s) }]) },
   { id: "usage-alert", for: ["program", "cpu", "gpu"], make: (s) => valueAlert(s, s.kind === "program" ? "cpu" : "usage", { above: s.kind === "program" ? 50 : 95 }, 60) },
@@ -66,6 +116,8 @@ const PROPERTIES = [
 ];
 
 const when = (triggers, actions) => ({ triggers, conditions: [], actions });
+const hold = (keep, conditions = []) => ({ hold: { conditions, keep } });
+const running = (s) => [{ type: "program_running", program: s.ref }];
 const started = (s) => [{ type: "program", program: s.ref, event: "started" }];
 const exited = (s) => [{ type: "program", program: s.ref, event: "exited" }];
 const otherProgram = (s) => prog.list?.find((p) => p.id !== s.ref)?.id ?? "";
@@ -74,14 +126,14 @@ const valueAlert = (s, metric, limit, for_s) =>
 
 // The card "Properties" of a page. `s`: { kind, ref, page, name, values, na }.
 function propertiesCard(s) {
-  const offered = PROPERTIES.filter((p) => p.for.includes(s.kind) && !(p.id === "temperature-alert" && s.na?.temp));
+  const offered = PROPERTIES.filter((p) => p.for.includes(s.kind) && !(status.os === "windows" && (p.linux || p.helper)) && !(p.id === "temperature-alert" && s.na?.temp));
   const mine = (auto.list ?? []).filter((a) => a.subject === s.page);
   if (!offered.length && !mine.length) return "";
   const gallery = el("div", { className: "list", hidden: true });
   for (const p of offered) {
     const row = el("a", { href: "#automations/new" }, el("strong", { textContent: t(`property.${p.id}`) }), el("span", { className: "muted small", textContent: t(`property.${p.id}.help`) }));
     row.addEventListener("click", () => {
-      auto.draft = { id: "", name: `${s.name}: ${t(`property.${p.id}`)}`, enabled: true, property: p.id, subject: s.page, mode: "single", when: p.make(s) };
+      auto.draft = { id: "", name: `${s.name}: ${t(`property.${p.id}`)}`, enabled: true, property: p.id, subject: s.page, mode: "single", ...rule(p.make(s)) };
     });
     gallery.append(row);
   }
@@ -100,6 +152,11 @@ function propertiesCard(s) {
   );
 }
 
+// The rule of a template as it is stored.
+function rule(r) {
+  return r.hold ? { while: r.hold } : { when: r };
+}
+
 // ------------------------------------------------------------------- List
 
 function automationRow(a) {
@@ -107,7 +164,8 @@ function automationRow(a) {
   toggle.setAttribute("aria-label", `${a.name}: ${t("automation.enabled")}`);
   toggle.addEventListener("change", () => saveAutomation({ ...plain(a), enabled: toggle.checked }));
   const problem = !["ok", "disabled"].includes(a.state);
-  const last = a.last ? `${eventText(a.last)} · ${fmtTime(a.last.ts)}` : t("automation.never");
+  const error = a.error === "needs-helper" ? t("na.helper") : a.error;
+  const last = error ? error : a.no_entry ? t("automation.noentry") : a.while ? t(a.active ? "automation.holds" : "automation.waits") : a.last ? `${eventText(a.last)} · ${fmtTime(a.last.ts)}` : t("automation.never");
   const text = el("span", { className: "row-text" }, el("strong", { textContent: a.name ?? a.id }), el("span", { className: "muted small", textContent: a.reason ?? last }));
   const link = a.state === "invalid" ? el("span", { className: "row auto-link" }, text) : el("a", { className: "row auto-link", href: `#automations/${a.id}` }, text);
   const remove = el("wa-button", { size: "s", appearance: "plain", title: t("automation.delete") }, el("wa-icon", { src: "icons/trash-2.svg", label: t("automation.delete") }));
@@ -117,26 +175,79 @@ function automationRow(a) {
     { className: "auto-row" },
     link,
     a.running ? el("wa-badge", { variant: "success", textContent: t("automation.running") }) : "",
+    a.active ? el("wa-badge", { variant: "success", textContent: t("automation.active") }) : "",
+    a.conflict ? el("wa-badge", { variant: "warning", title: t("automation.conflict.help"), textContent: t("automation.conflict") }) : "",
+    error ? el("wa-badge", { variant: "danger", textContent: t("automation.error") }) : "",
     problem ? el("wa-badge", { variant: "warning", textContent: t(`automation.state.${a.state}`) }) : "",
     a.state === "invalid" ? remove : toggle,
   );
 }
 
 // The automation as it is stored, without what the list adds.
-function plain({ state, running, last, reason, ...a }) {
+function plain({ state, running, last, reason, active, conflict, error, no_entry, ...a }) {
   return a;
 }
 
 function renderAutomationList() {
   if (!auto.list) return;
   $("automations-empty").hidden = auto.list.length > 0;
-  $("automations-list").replaceChildren(...auto.list.map(automationRow));
+  const rows = auto.list.map((a) => {
+    const row = automationRow(a);
+    if (a.state === "invalid" || auto.list.length < 2) return row;
+    // Order decides conflicts: drag, or the arrow keys on the handle.
+    const handle = el("wa-button", { size: "s", appearance: "plain", className: "handle", title: t("automation.move") }, el("wa-icon", { src: "icons/grip-vertical.svg", label: t("automation.move") }));
+    handle.addEventListener("keydown", (e) => {
+      const by = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+      if (!by) return;
+      e.preventDefault();
+      moveAutomation(a.id, auto.list.indexOf(a) + by);
+    });
+    handle.addEventListener("pointerdown", (e) => dragAutomation(e, row, a.id));
+    row.prepend(handle);
+    return row;
+  });
+  if (!auto.dragging) $("automations-list").replaceChildren(...rows);
+}
+
+async function moveAutomation(id, to) {
+  const ids = auto.list.filter((a) => a.state !== "invalid").map((a) => a.id);
+  const from = ids.indexOf(id);
+  if (to < 0 || to >= ids.length || to === from) return renderAutomationList();
+  ids.splice(to, 0, ...ids.splice(from, 1));
+  await tuxhub.call("systems.automations.reorder", { ids }).catch(showError);
+  await loadAutomationList();
+  document.querySelectorAll("#automations-list .handle")[to]?.focus();
+}
+
+// Moves a row with the pointer. (Native drag and drop is taken by the
+// window, which receives dropped files.)
+function dragAutomation(down, row, id) {
+  down.preventDefault();
+  auto.dragging = true;
+  row.classList.add("dragging");
+  const list = row.parentElement;
+  const move = (e) => {
+    const over = [...list.children].find((r) => r !== row && e.clientY >= r.getBoundingClientRect().top && e.clientY <= r.getBoundingClientRect().bottom);
+    if (!over) return;
+    const after = [...list.children].indexOf(over) > [...list.children].indexOf(row);
+    over[after ? "after" : "before"](row);
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    auto.dragging = false;
+    row.classList.remove("dragging");
+    moveAutomation(id, [...list.children].indexOf(row));
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up, { once: true });
+  window.addEventListener("pointercancel", up, { once: true });
 }
 
 async function saveAutomation(a) {
   try {
     const r = await tuxhub.call("systems.automations.save", { automation: a });
     showError(null);
+    if (a.enabled && a.while?.keep.some((k) => k.type === "network")) offerHelper();
     return r;
   } catch (e) {
     showError(e);
@@ -247,7 +358,36 @@ function fields(x, names, changed) {
         if (x.program && !programs.some(([id]) => id === x.program)) programs.push([x.program, x.program]);
         return [select(t("field.program"), programs, x.program, set("program"))];
       case "event":
-        return [select(t("field.event"), [["started", t("event.program-started")], ["exited", t("event.program-exited")]], x.event, set("event"))];
+        return [select(t("field.event"), ["before_start", "started", "exited", "crashed"].filter((e) => status.os !== "windows" || e !== "before_start").map((e) => [e, t(`when.${e}`)]), x.event, set("event"))];
+      case "connected":
+        return [select(t("field.event"), [["true", t("when.online")], ["false", t("when.offline")]], x.connected, (v) => ((x.connected = v === "true"), changed()))];
+      case "net":
+        return [select(t("field.net"), ["block", "lan", "count"].map((m) => [m, t(`net.${m}`)]), x.mode, set("mode"))];
+      case "level":
+        return [select(t("field.level"), ["low", "below_normal", "above_normal", "high"].map((l) => [l, t(`level.${l}`)]), x.level, set("level"))];
+      case "profile":
+        return [select(t("field.profile"), ["power-saver", "performance"].map((p) => [p, t(`profile.${p}`)]), x.profile, set("profile"))];
+      case "required":
+      case "per_run": {
+        if (name === "required" && !auto.edit.draft.when?.triggers.some((y) => y.event === "before_start")) return [];
+        const s = el("wa-switch", { checked: Boolean(x[name]), textContent: t(`field.${name}`) });
+        s.addEventListener("change", () => ((x[name] = s.checked), changed()));
+        return [s];
+      }
+      case "cores": {
+        const count = hw.overview?.items.find((i) => i.kind === "cpu")?.specs.find((s) => s.key === "threads")?.value ?? 1;
+        return [select(t("field.cores"), Array.from({ length: count }, (_, i) => [i, String(i)]), x.cores, (v) => ((x.cores = v.map(Number)), changed()), true)];
+      }
+      case "bytes": {
+        // Edge case 14: say so when the program already uses more.
+        const used = latest(`prog:${x.program}`, "ram");
+        const amount = input(t("field.amount"), "number", Math.round((x.bytes / GIB) * 100) / 100, (v) => ((x.bytes = Math.round(v * GIB)), changed()));
+        amount.append(el("span", { slot: "end", className: "muted", textContent: "GiB" }));
+        return used > x.bytes ? [amount, el("wa-callout", { variant: "warning", className: "wide", textContent: t("keep.ram_limit.over", { used: fmtBytes(used) }) })] : [amount];
+      }
+      case "minutes":
+      case "percent":
+        return [input(t(`field.${name}`), "number", x[name], set(name), { min: 1 })];
       case "days":
         return [select(t("field.days"), days, x.days, (v) => ((x.days = v.map(Number)), changed()), true)];
       case "time":
@@ -280,7 +420,7 @@ function partList(part, list, changed) {
     });
     return el("div", { className: "part" }, el("div", { className: "wa-split" }, el("strong", { textContent: t(`${part}.${x.type}`) }), remove), el("div", { className: "part-fields" }, ...fields(x, PARTS[part][x.type]?.fields ?? [], changed)));
   });
-  const add = select(t(`${part}.add`), Object.keys(PARTS[part]).map((k) => [k, t(`${part}.${k}`)]), "", (type) => {
+  const add = select(t(`${part}.add`), partTypes(part).map((k) => [k, t(`${part}.${k}`)]), "", (type) => {
     if (!type) return;
     list.push({ type, ...PARTS[part][type].make() });
     changed(true);
@@ -324,6 +464,19 @@ function renderEditor() {
   const remove = el("wa-button", { variant: "danger", appearance: "outlined", textContent: t("automation.delete") });
   remove.addEventListener("click", () => deleteAutomation(d.id));
   const card = (title, help, ...content) => el("wa-card", {}, el("div", { className: "wa-stack" }, el("div", {}, el("h2", { textContent: t(title) }), el("p", { className: "muted small", textContent: t(help) })), ...content));
+  const kind = d.while ? "while" : "when";
+  const kindPicker = radioGroup(t("automation.kind"), ["when", "while"].map((k) => [k, t(`automation.kind.${k}`)]), kind, (k) => {
+    if (k === "while") Object.assign(d, { when: undefined, while: { conditions: [], keep: [] } });
+    else Object.assign(d, { while: undefined, when: { triggers: [], conditions: [], actions: [] } });
+    changed(true);
+  });
+  const parts = d.while
+    ? [card("automation.while", "automation.while.help", partList("conditions", (d.while.conditions ??= []), changed)), card("automation.keep", "automation.keep.help", partList("keep", d.while.keep, changed))]
+    : [
+        card("automation.when", "automation.when.help", partList("triggers", d.when.triggers, changed)),
+        card("automation.if", "automation.if.help", partList("conditions", (d.when.conditions ??= []), changed)),
+        card("automation.then", "automation.then.help", partList("actions", d.when.actions, changed)),
+      ];
   box.replaceChildren(
     back,
     el("h1", { textContent: t(e.isNew ? "automation.new" : "automation.edit") }),
@@ -331,12 +484,11 @@ function renderEditor() {
       "automation.general",
       "automation.general.help",
       input(t("automation.name"), "text", d.name, (v) => ((d.name = v), changed())),
-      select(t("automation.mode"), ["single", "restart", "queued", "parallel"].map((m) => [m, t(`mode.${m}`)]), d.mode ?? "single", (v) => ((d.mode = v), changed())),
+      e.isNew ? kindPicker : "",
+      d.while ? "" : select(t("automation.mode"), ["single", "restart", "queued", "parallel"].map((m) => [m, t(`mode.${m}`)]), d.mode ?? "single", (v) => ((d.mode = v), changed())),
     ),
-    card("automation.when", "automation.when.help", partList("triggers", d.when.triggers, changed)),
-    card("automation.if", "automation.if.help", partList("conditions", (d.when.conditions ??= []), changed)),
-    card("automation.then", "automation.then.help", partList("actions", d.when.actions, changed)),
-    el("div", { className: "wa-cluster editor-actions" }, save, run, e.isNew ? "" : remove),
+    ...parts,
+    el("div", { className: "wa-cluster editor-actions" }, save, d.while ? "" : run, e.isNew ? "" : remove),
     el("div", { id: "automation-log" }),
   );
   renderAutomationLog();
@@ -352,6 +504,35 @@ async function renderAutomationLog() {
     el("li", {}, el("span", { className: "muted small", textContent: fmtTime(e.ts) }), el("span", {}, el("span", { textContent: eventText(e) }), e.data?.output ? el("pre", { className: "output", textContent: e.data.output }) : "")),
   );
   $("automation-log").replaceChildren(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.events") }), el("ul", { className: "events" }, ...rows))));
+}
+
+// ----------------------------------------------------------------- Helper
+
+// Explains the helper when a rule needs it; never asks for rights before.
+async function offerHelper() {
+  const s = await tuxhub.call("systems.helper.status").catch(() => null);
+  if (s && ["missing", "outdated"].includes(s.state)) $("helper-dialog").open = true;
+}
+
+$("helper-setup").addEventListener("click", () => {
+  $("helper-dialog").open = false;
+  tuxhub.call("systems.helper.setup").catch(showError);
+});
+tuxhub.on("helper-changed", (s) => {
+  showError(s.failed ? new Error(t("helper.failed", { error: s.failed })) : null);
+  renderHelper();
+  loadAutomationList().catch(() => {});
+});
+
+// The helper on the settings page: state, set up, remove.
+async function renderHelper() {
+  const s = await tuxhub.call("systems.helper.status").catch(() => null);
+  if (!s) return;
+  $("helper-state").textContent = t(`helper.state.${s.state}`);
+  const ready = s.state === "ready";
+  const b = el("wa-button", { appearance: "outlined", hidden: s.state === "unsupported", textContent: t(ready ? "helper.remove" : "helper.setup") });
+  b.addEventListener("click", () => (ready ? tuxhub.call("systems.helper.remove").catch(showError) : ($("helper-dialog").open = true)));
+  $("helper-button").replaceChildren(b);
 }
 
 // --------------------------------------------------------------- Loading
@@ -390,7 +571,7 @@ tuxhub.on("automations-changed", async () => {
 // Dropped files: into the first action without a file, or a new one.
 tuxhub.on("files-dropped", async ({ paths }) => {
   const e = auto.edit;
-  if (currentPage() !== "automations" || !e || !paths?.length) return;
+  if (currentPage() !== "automations" || !e?.draft.when || !paths?.length) return;
   try {
     const r = await tuxhub.call("systems.files.add", { automation_id: draftId(), paths });
     const actions = e.draft.when.actions;

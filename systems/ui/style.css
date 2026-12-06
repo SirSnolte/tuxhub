@@ -362,6 +362,17 @@ h1 {
 .auto-link .muted {
   overflow-wrap: anywhere;
 }
+.handle {
+  margin-inline: var(--wa-space-2xs) calc(-1 * var(--wa-space-s));
+  cursor: grab;
+  touch-action: none;
+}
+.auto-row.dragging {
+  background: var(--wa-color-brand-fill-quiet);
+}
+.part-fields .wide {
+  grid-column: 1 / -1;
+}
 .part {
   padding: var(--wa-space-s);
   border: var(--wa-border-width-s) solid var(--wa-color-surface-border);

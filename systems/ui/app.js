@@ -59,6 +59,7 @@ async function loadPage() {
     if (page === "hardware") await loadHardware(sub);
     if (page === "programs") await loadPrograms(sub);
     if (page === "automations") await loadAutomations(sub);
+    if (page === "settings") await renderHelper();
     if (page !== "hardware" && page !== "programs") closeGraph();
     await subscribeFor(page, sub);
   } catch (e) {

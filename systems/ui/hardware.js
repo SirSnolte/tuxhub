@@ -29,6 +29,8 @@ const METRIC_UNITS = {
   write: "rate",
   rx: "rate",
   tx: "rate",
+  latency: "ms",
+  data: "bytes",
 };
 
 const RANGES = [60, 3600, 86400, 604800];
@@ -241,6 +243,11 @@ function renderOverview() {
   $("drives").replaceChildren(...bars);
   $("events").replaceChildren(eventList(o.events));
   renderTop(o.top);
+  const pinned = (prog.list ?? []).filter((p) => o.pinned?.includes(p.id));
+  $("pinned-card").hidden = !pinned.length;
+  $("pinned").replaceChildren(...pinned.map(programRow));
+  $("rules-card").hidden = !o.rules?.length;
+  $("rules").replaceChildren(...(o.rules ?? []).map((r) => el("a", { href: `#automations/${r.id}` }, el("strong", { textContent: r.name }))));
   section.dataset.loaded = "";
 }
 
@@ -394,6 +401,15 @@ function renderDetail() {
       ),
     );
   }
+  // Latency to the hosts of ping properties of this adapter.
+  const hosts = (auto.list ?? []).filter((a) => a.enabled && a.subject === `hw:${item.id}`).flatMap((a) => a.while?.keep ?? []).filter((k) => k.type === "ping");
+  for (const k of hosts) {
+    const view = { item: { subject: `ping:${k.host}`, metrics: ["latency"] }, range: 3600 };
+    const c = graphCard(view);
+    c.querySelector("h2").textContent = `${t("metric.latency")}: ${k.host}`;
+    parts.push(c);
+    queueMicrotask(() => loadGraph(view, true));
+  }
   parts.push(propertiesCard({ kind: item.kind, ref: item.id, page: `hw:${item.id}`, name: itemName(item), values: item.subject, na: item.na }));
   if (d.events?.length) {
     parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.events") }), eventList(d.events))));
@@ -430,12 +446,12 @@ function graphCard(view) {
     item.metrics.length > 1
       ? radioGroup(t("metric.label"), item.metrics.map((m) => [m, t(`metric.${m}`)]), view.metric, (v) => {
           view.metric = v;
-          loadGraph(view);
+          loadGraph(view, activeGraph !== view);
         })
       : "";
   const rangePicker = radioGroup(t("range.label"), RANGES.map((r) => [r, t(`range.${r}`)]), view.range, (v) => {
     view.range = Number(v);
-    loadGraph(view);
+    loadGraph(view, activeGraph !== view);
   });
   view.graph = el("div", { className: "graph" });
   view.note = el("p", { className: "muted small" });
@@ -453,12 +469,13 @@ function graphCard(view) {
   );
 }
 
-async function loadGraph(view) {
+// `extra`: a second graph of the page, without live values.
+async function loadGraph(view, extra = false) {
   if (!view?.item?.subject || !view.graph) return;
   const metric = view.metric;
   view.chart?.destroy();
   view.chart = null;
-  activeGraph = view;
+  if (!extra) activeGraph = view;
   view.graph.replaceChildren();
   const reason = view.item.na?.[metric];
   if (reason) {
@@ -469,7 +486,7 @@ async function loadGraph(view) {
   const to = Date.now();
   try {
     const r = await tuxhub.call("systems.history.query", { subject: view.item.subject, metric, from: to - view.range * 1000, to });
-    if (activeGraph !== view || view.metric !== metric) return;
+    if ((!extra && activeGraph !== view) || view.metric !== metric) return;
     view.chart.setPoints(r.points);
     view.note.textContent = r.points.length ? "" : t(view.emptyNote ?? "hardware.nodata");
   } catch (e) {
@@ -521,6 +538,7 @@ async function subscribeFor(page, sub) {
 
 async function loadOverview() {
   hw.overview = await tuxhub.call("systems.overview");
+  if (hw.overview.pinned?.length) prog.list = (await tuxhub.call("systems.programs.list")).programs;
   renderOverview();
 }
 

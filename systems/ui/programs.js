@@ -3,7 +3,7 @@
 
 "use strict";
 
-const PROGRAM_METRICS = ["cpu", "ram", "gpu", "read", "write", "net"];
+const PROGRAM_METRICS = ["cpu", "ram", "gpu", "read", "write", "net", "data"];
 const RULE_KINDS = ["flatpak", "exe", "exe_name", "name", "desktop"];
 
 const prog = {
@@ -218,10 +218,13 @@ function renderProgram() {
     el("div", { className: "wa-stack wa-gap-3xs" }, el("h1", { textContent: p.name }), el("div", { className: "wa-cluster wa-gap-xs" }, stateBadge(p.state), el("span", { className: "muted small", textContent: t(`program.origin.${p.origin}`) }))),
     el("div", { className: "wa-cluster head-actions" }, start, stop),
   );
+  const counted = (auto.list ?? []).some((a) => a.enabled && !a.error && a.while?.keep.some((k) => k.type === "network" && k.program === p.id));
+  const noCount = status.os === "windows" ? "windows" : "property";
   d.item = {
     subject: p.subject,
     metrics: PROGRAM_METRICS,
-    na: { net: status.os === "windows" ? "windows" : "helper", ...(p.values.gpu == null && running ? {} : {}) },
+    // Only counted with the helper and a network property.
+    na: counted ? {} : { net: noCount, data: noCount },
   };
   d.emptyNote = running ? "hardware.nodata" : "program.notrunning";
   const parts = [programBack(), head];
@@ -268,6 +271,11 @@ function renderProgram() {
     g.ram += x.ram;
     g.foreign ||= !x.own;
     groups.set(x.name, g);
+  }
+  if ((auto.list ?? []).some((a) => a.enabled && a.while?.keep.some((k) => k.type === "capture_output" && k.program === p.id))) {
+    const out = el("pre", { className: "output" });
+    tuxhub.call("systems.programs.output", { id: p.id }).then((r) => (out.textContent = r.output || t("program.output.none"))).catch(showError);
+    parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("program.output") }), out)));
   }
   const processes = [...groups].map(([name, g]) => ({
     key: g.pids.length > 1 ? `${name} × ${g.pids.length}` : `${name} (PID ${g.pids[0]})`,

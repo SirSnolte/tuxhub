@@ -71,6 +71,18 @@
               </div>
             </wa-card>
             <div class="tiles" id="tiles"></div>
+            <wa-card id="pinned-card" hidden>
+              <div class="wa-stack">
+                <h2 data-i18n="overview.pinned"></h2>
+                <div class="list" id="pinned"></div>
+              </div>
+            </wa-card>
+            <wa-card id="rules-card" hidden>
+              <div class="wa-stack">
+                <h2 data-i18n="overview.rules"></h2>
+                <div class="list" id="rules"></div>
+              </div>
+            </wa-card>
             <wa-card>
               <div class="wa-stack">
                 <div class="wa-split">
@@ -178,6 +190,15 @@
                 <span slot="hint" data-i18n="settings.login.help"></span>
               </wa-switch>
             </wa-card>
+            <wa-card>
+              <div class="wa-split">
+                <div class="wa-stack wa-gap-2xs">
+                  <h2 data-i18n="helper.title"></h2>
+                  <p class="muted" id="helper-state"></p>
+                </div>
+                <div id="helper-button"></div>
+              </div>
+            </wa-card>
           </section>
 
           <p class="muted footer" id="footer"></p>
@@ -191,6 +212,11 @@
         </wa-input>
         <div class="list candidates" id="add-results"></div>
       </div>
+    </wa-dialog>
+    <wa-dialog id="helper-dialog" data-i18n-label="helper.title">
+      <p data-i18n="helper.text"></p>
+      <wa-button slot="footer" appearance="outlined" data-dialog="close" data-i18n="helper.later"></wa-button>
+      <wa-button slot="footer" variant="brand" id="helper-setup" data-i18n="helper.setup"></wa-button>
     </wa-dialog>
     <wa-dialog id="remove-dialog" data-i18n-label="program.remove">
       <p><span data-i18n="program.remove.text"></span> <strong id="remove-name"></strong></p>
