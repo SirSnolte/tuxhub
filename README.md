@@ -234,7 +234,11 @@ keep it in your password manager, it cannot be reset.
 - **What is in it:** the hub's settings and sidebar, the tools' own backups,
   the settings of Flatpaks and of the apps tuxhub knows
   ([`registry/backup.json`](registry/backup.json)), and folders you add on an
-  app's page. Games, caches and downloads are not.
+  app's page. Games, caches and downloads are not. Added folders must be
+  visible folders in your home folder, and their files come back without the
+  executable bit.
+- **Only restore your own backups.** A tool's backup can hold scripts and
+  automations, and they are active after the restore.
 
 The file is an [age](https://age-encryption.org) archive (passphrase) with a
 tar.gz inside, so it opens without tuxhub too:

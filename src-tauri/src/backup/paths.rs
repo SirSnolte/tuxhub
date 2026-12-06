@@ -273,6 +273,15 @@ pub fn walk(start: &Path, prefix: &str, excludes: &[String]) -> Result<Vec<Found
 /// Refuses when any existing part of the way below `base` is a symbolic
 /// link or not a folder, so nothing is written outside `base`.
 pub fn write_below(base: &Path, rel: &str, src: &Path) -> Result<()> {
+    write(base, rel, src, true)
+}
+
+/// Like [`write_below`], but the file is never executable.
+pub fn write_data_below(base: &Path, rel: &str, src: &Path) -> Result<()> {
+    write(base, rel, src, false)
+}
+
+fn write(base: &Path, rel: &str, src: &Path, executable: bool) -> Result<()> {
     if rel.is_empty() || !safe_rel(rel) {
         return Err(BackupError::new("backup.unsafe-path", "unsafe path"));
     }
@@ -314,6 +323,16 @@ pub fn write_below(base: &Path, rel: &str, src: &Path) -> Result<()> {
     if let Ok(m) = std::fs::metadata(&target) {
         std::fs::set_permissions(&tmp, m.permissions()).map_err(BackupError::io)?;
     }
+    #[cfg(unix)]
+    if !executable {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&tmp).map_err(BackupError::io)?;
+        let mode = mode.permissions().mode() & 0o666;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))
+            .map_err(BackupError::io)?;
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
     std::fs::rename(&tmp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         BackupError::io(e)

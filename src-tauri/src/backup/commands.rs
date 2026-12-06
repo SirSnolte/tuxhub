@@ -533,6 +533,17 @@ impl Host for HubHost<'_> {
         }
     }
 
+    async fn known_entries(&self) -> Vec<tools::Entry> {
+        let catalog = crate::local_catalog();
+        let apps =
+            crate::local_apps::list_cached(&self.hub.local_apps, &self.hub.programs, &catalog)
+                .await;
+        let mut entries: Vec<tools::Entry> =
+            apps.iter().map(crate::local_apps::local_entry).collect();
+        entries.extend(catalog);
+        entries
+    }
+
     fn save_record(&self, record: &Installed) -> Result<()> {
         save_restored_record(&self.hub.tools_dir, record)
     }
@@ -906,7 +917,10 @@ pub fn backup_folder_add(
         return Err(BackupError::new("backup.bad-folder", "invalid item"));
     }
     let roots = hub.backup.roots()?;
-    let p = PathBuf::from(&path);
+    let p = match path.strip_prefix("~/") {
+        Some(rest) => roots.home.join(rest),
+        None => PathBuf::from(&path),
+    };
     let meta = std::fs::symlink_metadata(&p)
         .map_err(|_| BackupError::new("backup.bad-folder", "the folder does not exist"))?;
     if !meta.is_dir()
@@ -929,6 +943,13 @@ pub fn backup_folder_add(
         })
         .map(|v| v.join("/"))
         .ok_or_else(|| BackupError::new("backup.bad-folder", "the folder name is not UTF-8"))?;
+    // Only what a restore will write back.
+    if !restore::custom_folder_ok(&rel) {
+        return Err(BackupError::new(
+            "backup.bad-folder",
+            "hidden and program folders cannot be added",
+        ));
+    }
     let pattern = format!("{{home}}/{rel}");
     let found = paths::walk(&p, &rel, &[])?;
     let path_s = hub.backup.settings_path();

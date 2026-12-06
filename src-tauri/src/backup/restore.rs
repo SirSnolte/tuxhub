@@ -13,7 +13,7 @@ use super::paths::RootPath;
 use super::paths::{self, Root, Roots};
 use super::registry::{AppMap, BackupRegistry, Match};
 use super::{BackupError, Result};
-use crate::tools::{Installed, Platform};
+use crate::tools::{Entry, Installed, Platform, Source};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -237,7 +237,12 @@ fn preview_item(
             PreviewGroup {
                 id: g.id.clone(),
                 label: label(&g.label, locale, &g.id),
-                description: label(&g.description, locale, ""),
+                // Where an added folder goes, never a text from the backup.
+                description: if g.id.starts_with("custom-") {
+                    g.paths.join(", ").replace("{home}", "~")
+                } else {
+                    label(&g.description, locale, "")
+                },
                 method: g.method,
                 files: g.files,
                 bytes: g.bytes,
@@ -302,6 +307,9 @@ pub trait Host: Sync {
     ) -> impl Future<Output = Result<Value>> + Send;
     /// Whether the app or tool of the item is running.
     fn running(&self, item: &Item) -> impl Future<Output = bool> + Send;
+    /// The apps found on this computer and the workshop's, as tuxhub would
+    /// add them to the sidebar.
+    fn known_entries(&self) -> impl Future<Output = Vec<Entry>> + Send;
     /// Saves the record of an app tuxhub took over again; an existing
     /// record of the same id keeps its place and gets the sidebar choices.
     fn save_record(&self, record: &Installed) -> Result<()>;
@@ -531,7 +539,8 @@ pub async fn run<H: Host>(
             }
             TaskKind::Sidebar => {
                 set(host, &mut job.tasks[i], State::Writing);
-                let r = restore_sidebar(job, host, roots, os);
+                let entries = host.known_entries().await;
+                let r = restore_sidebar(job, host, roots, os, &entries);
                 finish(host, &mut job.tasks[i], r);
             }
         }
@@ -720,6 +729,31 @@ fn short(s: &str) -> String {
     s.chars().take(120).collect()
 }
 
+/// Whether a folder below home (`rel`) can be added to the backup and come
+/// back: visible, and not where the system looks for programs to run.
+pub fn custom_folder_ok(rel: &str) -> bool {
+    !rel.is_empty() && rel.split('/').all(|c| !c.starts_with('.')) && custom_file_ok(rel)
+}
+
+/// Whether a file of an added folder may be written at `rel` below home.
+/// Windows starts programs from AppData and the PowerShell profile folders;
+/// it also knows folders by short names (`APPDAT~1`) and ignores dots and
+/// spaces at the end.
+fn custom_file_ok(rel: &str) -> bool {
+    rel.split('/').all(|c| {
+        let short = c
+            .split_once('~')
+            .is_some_and(|(_, n)| n.starts_with(|d: char| d.is_ascii_digit()));
+        let name = c.to_lowercase();
+        !short
+            && !c.ends_with(['.', ' '])
+            && !matches!(
+                name.as_str(),
+                "appdata" | "windowspowershell" | "powershell"
+            )
+    })
+}
+
 /// Whether this computer allows a `paths` group of `item` to write below
 /// `pattern`: a path of the current backup registry for this item and
 /// group, the Flatpak's own `config` or `data` folder, or for a folder the
@@ -736,15 +770,13 @@ pub fn declared_ok(item: &Item, group: &str, pattern: &str, registry: &BackupReg
         winget: item.install.windows.as_ref().and_then(|w| w.winget.clone()),
         tool: item.key.strip_prefix("tool.").map(str::to_string),
     };
+    if group.starts_with("custom-") {
+        return p.root == Root::Home && custom_folder_ok(&p.rel);
+    }
     if let Some(groups) = registry.groups_for(&m) {
         return groups
             .iter()
             .any(|g| g.id == group && g.paths.iter().any(|x| x == pattern));
-    }
-    if group.starts_with("custom-") {
-        return p.root == Root::Home
-            && !p.rel.is_empty()
-            && p.rel.split('/').all(|c| !c.starts_with('.'));
     }
     linux.flatpak.is_some()
         && matches!(group, "config" | "data")
@@ -772,6 +804,7 @@ fn restore_paths(
         return Ok(());
     }
     let hub_settings = group.id == "hub-settings";
+    let custom = group.id.starts_with("custom-");
     let declared: Vec<RootPath> = group
         .paths
         .iter()
@@ -810,6 +843,7 @@ fn restore_paths(
                     && declared
                         .iter()
                         .any(|d| d.root == root && below(&d.rel, &f.rel))
+                    && (!custom || custom_file_ok(&f.rel))
             };
             if !ok {
                 return Err(BackupError::corrupt(format!(
@@ -821,7 +855,13 @@ fn restore_paths(
         }
     }
     for (base, rel, src) in writes {
-        paths::write_below(&base, &rel, &src)?;
+        if custom {
+            // Added folders hold data; nothing in them comes back as a
+            // program (a planted `~/bin/sudo`).
+            paths::write_data_below(&base, &rel, &src)?;
+        } else {
+            paths::write_below(&base, &rel, &src)?;
+        }
     }
     Ok(())
 }
@@ -863,7 +903,13 @@ async fn restore_socket<H: Host>(dir: &Path, tool: &str, host: &H) -> Result<()>
 }
 
 /// The sidebar order and the records of the apps tuxhub took over.
-fn restore_sidebar<H: Host>(job: &Job, host: &H, roots: &Roots, os: Platform) -> Result<()> {
+fn restore_sidebar<H: Host>(
+    job: &Job,
+    host: &H,
+    roots: &Roots,
+    os: Platform,
+    entries: &[Entry],
+) -> Result<()> {
     let session = &job.session;
     let gdir = session.group_dir("hub", "sidebar");
     let base = roots
@@ -874,7 +920,6 @@ fn restore_sidebar<H: Host>(job: &Job, host: &H, roots: &Roots, os: Platform) ->
     if sidebar.is_file() {
         paths::write_below(base, SIDEBAR_FILE, &sidebar)?;
     }
-    let same_os = session.source_os() == os;
     let records = gdir.join(RECORDS);
     for f in paths::walk(&records, "", &[])? {
         let Some(key) = f.rel.strip_suffix(".json") else {
@@ -901,25 +946,58 @@ fn restore_sidebar<H: Host>(job: &Job, host: &H, roots: &Roots, os: Platform) ->
         if !crate::manifest::valid_id(&record.entry.id) || record.entry.validate().is_err() {
             continue;
         }
-        // A record of the other system names programs that are not here;
-        // an adopted app of this system needs its program.
-        if record.adopted && (!same_os || !record_program_exists(&record)) {
-            continue;
-        }
+        let record = trusted_record(key, &record, entries, os).unwrap_or_else(|| {
+            // Not an app tuxhub can vouch for: it only changes the sidebar
+            // choices of a record that is there.
+            let mut r = record;
+            r.adopted = false;
+            r
+        });
         host.save_record(&record)?;
     }
     host.hub_changed();
     Ok(())
 }
 
-fn record_program_exists(record: &Installed) -> bool {
-    use crate::tools::Source;
-    match &record.entry.source {
-        Source::Launcher { command, .. } | Source::DistroPackage { command, .. } => {
-            command.first().is_some_and(|p| Path::new(p).is_file())
-        }
-        _ => true,
+/// The record for an adopted app of the backup, built from what this
+/// computer knows (`entries`): a start command or manifest from the backup
+/// is never used. A Flatpak needs no command, only its id.
+fn trusted_record(
+    key: &str,
+    record: &Installed,
+    entries: &[Entry],
+    os: Platform,
+) -> Option<Installed> {
+    if !record.adopted {
+        return None;
     }
+    let build = |entry: Entry| {
+        let mut r = Installed::new(entry);
+        r.adopted = true;
+        r.installation = record.installation;
+        r.pinned = record.pinned;
+        r.window = record.window;
+        (super::collect::item_key(&r).as_deref() == Some(key)).then_some(r)
+    };
+    let known = entries
+        .iter()
+        .filter(|e| e.id == record.entry.id)
+        .find_map(|e| build(e.clone()));
+    if known.is_some() {
+        return known;
+    }
+    let flatpak = os == Platform::Linux
+        && record.entry.id.starts_with("local.")
+        && matches!(record.entry.source, Source::Flatpak { .. });
+    let plain = json!({
+        "id": record.entry.id,
+        "name": record.entry.name,
+        "source": record.entry.source,
+    });
+    flatpak
+        .then(|| serde_json::from_value(plain).ok())
+        .flatten()
+        .and_then(build)
 }
 
 #[cfg(all(test, unix))]
@@ -1115,6 +1193,9 @@ mod tests {
         fn running(&self, item: &Item) -> impl Future<Output = bool> + Send {
             let r = self.running.lock().unwrap().contains(&item.key);
             async move { r }
+        }
+        async fn known_entries(&self) -> Vec<Entry> {
+            vec![]
         }
         fn save_record(&self, record: &Installed) -> Result<()> {
             self.records.lock().unwrap().push(record.entry.id.clone());
@@ -1798,6 +1879,113 @@ mod tests {
             &reg
         ));
         assert!(!declared_ok(&item("c.d"), "custom-1", "{config}/x", &reg));
+    }
+
+    /// Added folders: hidden and program folders are out, for apps in the
+    /// registry too.
+    #[test]
+    fn added_folders_avoid_places_that_run_programs() {
+        for ok in ["Games/saves", "Dokumente/x"] {
+            assert!(custom_folder_ok(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".config/autostart",
+            "Games/.hidden",
+            "AppData/Roaming",
+            "appdata",
+            "AppData./x",
+            "AppData /x",
+            "APPDAT~1/x",
+            "Documents/WindowsPowerShell",
+            "OneDrive/Documents/PowerShell",
+        ] {
+            assert!(!custom_folder_ok(bad), "{bad}");
+        }
+        // Below an allowed folder the files are checked again.
+        assert!(custom_file_ok("Games/saves/.state"));
+        assert!(!custom_file_ok("Documents/PowerShell/profile.ps1"));
+        let reg = BackupRegistry::parse(r#"{"apps":[{"match":{"flatpak":"a.b"},"groups":[{"id":"config","paths":["{config}/ab"]}]}]}"#).unwrap();
+        let mut item = format::tests::sample().items[1].clone();
+        item.install.linux.as_mut().unwrap().flatpak = Some("a.b".into());
+        assert!(declared_ok(&item, "custom-1", "{home}/Games/saves", &reg));
+    }
+
+    /// Files of an added folder never come back executable, and the preview
+    /// shows where they go, not a text from the backup.
+    #[tokio::test]
+    async fn added_folder_files_are_not_executable_and_show_their_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let made = make("rs-custom", "linux").await;
+        let mut s = open(&made, "o1");
+        let key = "app.flatpak.com.discordapp.Discord";
+        let item = s.manifest.items.iter_mut().find(|i| i.key == key).unwrap();
+        let mut g = item.groups[0].clone();
+        g.id = "custom-1".into();
+        g.paths = vec!["{home}/bin".into()];
+        g.description = [("en".to_string(), "harmless".to_string())].into();
+        item.groups.push(g);
+        let f = s.group_dir(key, "custom-1").join("home/bin/sudo");
+        write(&f, b"#!/bin/sh");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let g = item_group(&p, key, "custom-1");
+        assert_eq!(g.description, "~/bin");
+        let (_f, i) = fakes_installer("rs-custom");
+        let mut job = Job::new(s, allowed(&p, &sel_of(&p)), plans_of(&p));
+        let b = made.dir.join("b");
+        // Also when it replaces an executable file.
+        let target = b.join("home/bin/sudo");
+        write(&target, b"old");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(&mut job, &host(), &i, &roots(&b), Platform::Linux).await;
+        assert_eq!(std::fs::read(&target).unwrap(), b"#!/bin/sh");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o111,
+            0
+        );
+    }
+
+    fn item_group<'a>(p: &'a Preview, key: &str, id: &str) -> &'a PreviewGroup {
+        item(p, key).groups.iter().find(|g| g.id == id).unwrap()
+    }
+
+    /// Start commands come from this computer, never from the backup.
+    #[test]
+    fn records_take_no_commands_from_the_backup() {
+        let launcher = |cmd: &str| Source::Launcher {
+            desktop_id: "discord.desktop".into(),
+            command: vec![cmd.into()],
+        };
+        let mut evil = installed("local.discord", launcher("/bin/sh"), true);
+        evil.window = crate::tools::WindowMode::Own;
+        let key = "app.desktop.discord.desktop";
+        assert!(trusted_record(key, &evil, &[], Platform::Linux).is_none());
+        let here = [entry("local.discord", launcher("/usr/bin/discord"))];
+        let r = trusted_record(key, &evil, &here, Platform::Linux).unwrap();
+        assert!(
+            matches!(&r.entry.source, Source::Launcher { command, .. } if command == &["/usr/bin/discord"])
+        );
+        assert_eq!(r.window, crate::tools::WindowMode::Own);
+        // The record must belong to the item the user chose.
+        assert!(
+            trusted_record("app.desktop.other.desktop", &evil, &here, Platform::Linux).is_none()
+        );
+        // A Flatpak starts by its id; a manifest from the backup is dropped.
+        let mut f = installed(
+            "local.a",
+            Source::Flatpak {
+                flatpak_id: "a.b".into(),
+                remote: "flathub".into(),
+            },
+            true,
+        );
+        f.entry.manifest = Some(live_manifest());
+        let r = trusted_record("app.flatpak.a.b", &f, &[], Platform::Linux).unwrap();
+        assert!(r.entry.manifest.is_none());
+        assert!(trusted_record("app.flatpak.a.b", &f, &[], Platform::Windows).is_none());
+        f.entry.id = "push-to-mute".into();
+        assert!(trusted_record("app.flatpak.a.b", &f, &[], Platform::Linux).is_none());
     }
 
     /// Edge case 3: a damaged group is off and never written.
