@@ -184,7 +184,13 @@ await tuxhub.launch();                          // launch the tool in its own wi
 const off = tuxhub.on("status", (params) => {}); // notifications from the process
 tuxhub.on("theme", ({ dark }) => {});           // light or dark appearance
 tuxhub.on("locale", ({ locale }) => {});        // interface language, "en" or "de"
+tuxhub.on("files-dropped", ({ paths, x, y }) => {}); // files dropped on the page
 ```
+
+`files-dropped` arrives when the user drops files on the tool's page: absolute
+paths of regular files that exist (no folders, no links, at most 100), and the
+point of the drop in the page's coordinates. Methods named `backup.*` and
+`hub.*` are reserved for tuxhub; the page cannot send them.
 
 The page runs in a sandboxed frame with its own origin (`tool://<id>`),
 separate from tuxhub and from other tools, and has no direct access to
@@ -474,6 +480,38 @@ mode and start it from its page, or run it yourself:
 python3 examples/live-demo/live_demo.py            # window and socket
 python3 examples/live-demo/live_demo.py --headless # socket only
 ```
+
+## Backup (tuxhub 0.15.0)
+
+tuxhub backs up the hub, every tool and the apps of the sidebar into one
+encrypted file and restores them on a new computer. A live tool takes part by
+exporting and importing its own data:
+
+```toml
+[backup]
+mode = "live"   # the tool exports and imports itself over its live interface
+```
+
+| Method | Parameters | Answer |
+|---|---|---|
+| `backup.describe` | `{locale}` | `{"groups":[{"id","label","description","default":true,"portable":true}]}` |
+| `backup.export` | `{dir, groups:[id]}` | `{"version","groups":[{"id","files","bytes"}]}` |
+| `backup.import` | `{dir, groups:[id], source_os}` | `{"applied":[id],"skipped":[{"id","reason"}],"warnings":[code]}` |
+
+- `dir` is an absolute folder of the user, mode 0700, empty for `export`. The
+  tool writes and reads only `<dir>/<group-id>/`; tuxhub refuses an export
+  that writes anything else, links or special files included.
+- Group ids are `[a-z0-9][a-z0-9-]*`. `portable: true` lets the group be
+  restored on the other operating system.
+- `backup.import` checks every chosen group first and then applies all of them
+  at once. Errors start with their code, for example
+  `backup.too-new: data of 0.6.0`; tuxhub updates the tool first when the
+  backup's data is newer than the installed tool.
+- Without `[backup]`, tuxhub keeps only what it stores itself for the tool.
+
+A tool with `[hub] apps = true` also gets `hub.apps
+{apps:[{key,name,icon,source,command}]}` after `hello` and whenever the
+sidebar changes.
 
 ## Installing outside tuxhub
 

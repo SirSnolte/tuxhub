@@ -4,6 +4,36 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.15.0] - 2026-12-06
+
+### Added
+
+- Backup and restore. One encrypted file (`*.tuxhub-backup`, age with a
+  passphrase around a tar.gz) holds the hub's settings and sidebar, every
+  tool's own backup and the settings of the apps tuxhub took over. Settings →
+  Backup has the folder, a daily or weekly schedule that catches up missed
+  runs, and the password in the system keyring. Back up now shows every app,
+  tool and group with its size.
+- Restoring: drop a backup on the window or choose Restore from backup on the
+  first start. The preview marks what will be installed, what is installed
+  already and what is not available on this system, with checkboxes for
+  apps and settings groups. Apps are installed again (Flatpak in their old
+  installation, packages with one password prompt, winget on Windows, Linux
+  apps through their Windows counterpart and back), then the settings are
+  written. A backup of the current state is taken first, so a restore can
+  be undone. Running apps can be closed or their settings skipped; Retry
+  does only what is left.
+- App pages can add folders to the backup, such as saves.
+- Tools take part with `[backup] mode = "live"` and the live methods
+  `backup.describe`, `backup.export` and `backup.import`.
+- Files dropped on a tool's page reach it as `files-dropped`, and tools with
+  `[hub] apps = true` get the sidebar's apps as `hub.apps`.
+- The workshop lists Systems for Linux and Windows.
+
+### Changed
+
+- Tool pages can no longer send methods named `backup.*` or `hub.*`.
+
 ## [0.14.0] - 2026-11-27
 
 ### Added

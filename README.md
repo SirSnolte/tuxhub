@@ -138,6 +138,12 @@ From then on tuxhub updates itself. Installing an update of the `.rpm` or
   clock [Fliq](https://github.com/Dav1d-Fn/Fliq-Desktop-Flipclock), tuxhub
   brings Fliq's whole layout editor (blocks, styles, groups, drag and drop,
   calendars, saved layouts) in tuxhub's design.
+- **Backup and restore:** one encrypted file holds tuxhub, its tools and the
+  apps of your sidebar with their settings. Drop it on a fresh tuxhub, enter
+  the password, untick what should not come back, and everything is
+  installed and set up again, from Linux to Windows where possible.
+  Scheduled backups go to a folder of your choice (USB stick, NAS, synced
+  folder).
 - **Tray, autostart and close-to-tray**, so hotkeys keep working when the
   window is closed.
 - English and German user interface.
@@ -209,6 +215,33 @@ check.
   inside your home folder; scripts and web apps are not removed.
 
 </details>
+
+## 💾 Backup and restore
+
+**Settings → Backup** sets the folder, the schedule (off, daily or weekly)
+and the password. The password stays in the system keyring (Secret Service
+on Linux, Credential Manager on Windows) and is needed to open a backup:
+keep it in your password manager, it cannot be reset.
+
+- **Back up now** shows every app, tool and settings group with its size.
+  Scheduled backups end in `-auto`; of these, 7 daily, 4 weekly and 6 monthly
+  stay. Manual backups are never deleted.
+- **Restore:** drop a `.tuxhub-backup` file on the window, or choose
+  *Restore from backup* on the first start. The preview shows what will be
+  installed, what is already there and what is not available on this system.
+  Before anything changes, tuxhub saves the current state as a backup ending
+  in `-before-restore`; restoring that one undoes the restore.
+- **What is in it:** the hub's settings and sidebar, the tools' own backups,
+  the settings of Flatpaks and of the apps tuxhub knows
+  ([`registry/backup.json`](registry/backup.json)), and folders you add on an
+  app's page. Games, caches and downloads are not.
+
+The file is an [age](https://age-encryption.org) archive (passphrase) with a
+tar.gz inside, so it opens without tuxhub too:
+
+```bash
+rage -d tuxhub-backup-2026-12-06-2000-pc.tuxhub-backup | tar xz
+```
 
 ## 🧑‍💻 For app developers
 
