@@ -42,7 +42,14 @@ fn keyring_error(e: keyring::Error) -> BackupError {
 }
 
 /// The keyring of the system.
-pub struct Keyring;
+#[derive(Default)]
+pub struct Keyring {
+    /// Last answer of [`SecretStore::writable`] and when it was found.
+    writable: std::sync::Mutex<Option<(std::time::Instant, bool)>>,
+}
+
+/// How long the answer whether the keyring can store is kept.
+const WRITABLE_FOR: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl Keyring {
     fn entry() -> Result<keyring::Entry> {
@@ -60,10 +67,28 @@ impl SecretStore for Keyring {
     }
 
     fn set(&self, password: &str) -> Result<()> {
-        Self::entry()?.set_password(password).map_err(keyring_error)
+        Self::entry()?
+            .set_password(password)
+            .map_err(keyring_error)?;
+        *self.writable.lock().unwrap() = Some((std::time::Instant::now(), true));
+        Ok(())
     }
 
     fn writable(&self) -> bool {
+        if let Some((at, ok)) = *self.writable.lock().unwrap()
+            && at.elapsed() < WRITABLE_FOR
+        {
+            return ok;
+        }
+        let ok = Self::probe();
+        *self.writable.lock().unwrap() = Some((std::time::Instant::now(), ok));
+        ok
+    }
+}
+
+impl Keyring {
+    /// Stores and removes a throwaway entry.
+    fn probe() -> bool {
         // A throwaway entry, removed again at once.
         let Ok(probe) = keyring::Entry::new(SERVICE, "probe") else {
             return false;

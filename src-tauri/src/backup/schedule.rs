@@ -283,12 +283,22 @@ pub fn host_name() -> String {
         })
         .take(40)
         .collect();
-    let clean = clean.trim_matches('-').to_string();
+    clean_host(&clean)
+}
+
+/// A host name for file names: never empty, and never ending like a kind
+/// (`-auto`, `-before-restore`), so a manual backup is never taken for an
+/// automatic one.
+fn clean_host(raw: &str) -> String {
+    let clean = raw.trim_matches('-').to_string();
     if clean.is_empty() {
-        "computer".into()
-    } else {
-        clean
+        return "computer".into();
     }
+    if clean.ends_with(FileKind::Auto.suffix()) || clean.ends_with(FileKind::BeforeRestore.suffix())
+    {
+        return format!("{clean}-pc");
+    }
+    clean
 }
 
 /// The name of a new backup.
@@ -300,31 +310,32 @@ pub fn file_name(at: DateTime<Local>, host: &str, kind: FileKind) -> String {
     )
 }
 
-/// The time and kind of a backup by its name; other files are `None`.
-pub fn parse_name(name: &str) -> Option<(NaiveDateTime, FileKind)> {
+/// The time, kind and host of a backup by its name; other files are `None`.
+pub fn parse_name(name: &str) -> Option<(NaiveDateTime, FileKind, String)> {
     let stem = name.strip_suffix(&format!(".{EXT}"))?;
     let rest = stem.strip_prefix(PREFIX)?;
     let stamp = rest.get(..15)?;
     let time = NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d-%H%M").ok()?;
     let host = rest.get(15..)?.strip_prefix('-')?;
-    let kind = if host.ends_with(FileKind::BeforeRestore.suffix()) {
-        FileKind::BeforeRestore
-    } else if host.ends_with(FileKind::Auto.suffix()) {
-        FileKind::Auto
+    let (kind, host) = if let Some(h) = host.strip_suffix(FileKind::BeforeRestore.suffix()) {
+        (FileKind::BeforeRestore, h)
+    } else if let Some(h) = host.strip_suffix(FileKind::Auto.suffix()) {
+        (FileKind::Auto, h)
     } else {
-        FileKind::Manual
+        (FileKind::Manual, host)
     };
-    Some((time, kind))
+    Some((time, kind, host.to_string()))
 }
 
-/// The automatic backups to delete from the names in a folder.
-pub fn thin(names: &[String], now: NaiveDateTime) -> Vec<String> {
+/// The automatic backups of `host` to delete from the names in a folder.
+/// Backups of other computers in a shared folder are left alone.
+pub fn thin(names: &[String], now: NaiveDateTime, host: &str) -> Vec<String> {
     let mut auto: Vec<(NaiveDateTime, &String)> = vec![];
     let mut delete = vec![];
     for n in names {
         match parse_name(n) {
-            Some((t, FileKind::Auto)) => auto.push((t, n)),
-            Some((t, FileKind::BeforeRestore)) if now - t > Days::days(30) => {
+            Some((t, FileKind::Auto, h)) if h == host => auto.push((t, n)),
+            Some((t, FileKind::BeforeRestore, h)) if h == host && now - t > Days::days(30) => {
                 delete.push(n.clone())
             }
             _ => {}
@@ -357,7 +368,7 @@ pub fn thin(names: &[String], now: NaiveDateTime) -> Vec<String> {
 }
 
 /// Deletes what [`thin`] says from `folder`. Returns the deleted names.
-pub fn thin_folder(folder: &Path, now: NaiveDateTime) -> Result<Vec<String>> {
+pub fn thin_folder(folder: &Path, now: NaiveDateTime, host: &str) -> Result<Vec<String>> {
     let mut names = vec![];
     for e in std::fs::read_dir(folder).map_err(BackupError::io)? {
         let e = e.map_err(BackupError::io)?;
@@ -367,7 +378,7 @@ pub fn thin_folder(folder: &Path, now: NaiveDateTime) -> Result<Vec<String>> {
             names.push(n.to_string());
         }
     }
-    let gone = thin(&names, now);
+    let gone = thin(&names, now, host);
     for n in &gone {
         std::fs::remove_file(folder.join(n)).map_err(BackupError::io)?;
     }
@@ -482,7 +493,10 @@ mod tests {
         let t = at("2026-12-06 14:03");
         let n = file_name(t, "my-pc", FileKind::Auto);
         assert_eq!(n, "tuxhub-backup-2026-12-06-1403-my-pc-auto.tuxhub-backup");
-        assert_eq!(parse_name(&n), Some((t.naive_local(), FileKind::Auto)));
+        assert_eq!(
+            parse_name(&n),
+            Some((t.naive_local(), FileKind::Auto, "my-pc".to_string()))
+        );
         assert_eq!(
             parse_name(&file_name(t, "pc", FileKind::BeforeRestore))
                 .unwrap()
@@ -502,6 +516,39 @@ mod tests {
         }
         let h = host_name();
         assert!(!h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    }
+
+    /// A folder shared by several computers: each thins only its own.
+    #[test]
+    fn thinning_leaves_other_computers_alone() {
+        let now = at("2026-12-06 21:00").naive_local();
+        let mut names = vec![];
+        for back in 0..40 {
+            let t = at("2026-12-06 20:00") - Days::days(back);
+            names.push(file_name(t, "desk", FileKind::Auto));
+            names.push(file_name(t, "lap", FileKind::Auto));
+        }
+        names.push(file_name(
+            at("2026-10-01 10:00"),
+            "lap",
+            FileKind::BeforeRestore,
+        ));
+        let gone = thin(&names, now, "desk");
+        assert!(!gone.is_empty());
+        assert!(gone.iter().all(|n| n.contains("-desk-")), "{gone:?}");
+    }
+
+    /// A computer named like a kind keeps its manual backups.
+    #[test]
+    fn host_names_never_end_like_a_kind() {
+        assert_eq!(clean_host("media-auto"), "media-auto-pc");
+        assert_eq!(clean_host("x-before-restore"), "x-before-restore-pc");
+        assert_eq!(clean_host("--"), "computer");
+        let t = at("2026-12-06 10:00");
+        let manual = file_name(t, &clean_host("media-auto"), FileKind::Manual);
+        assert_eq!(parse_name(&manual).unwrap().1, FileKind::Manual);
+        let auto = file_name(t, &clean_host("media-auto"), FileKind::Auto);
+        assert_eq!(parse_name(&auto).unwrap().2, "media-auto-pc");
     }
 
     /// Edge case 18.
@@ -529,7 +576,7 @@ mod tests {
             FileKind::BeforeRestore,
         ));
         names.push("holiday-photos.zip".into());
-        let gone = thin(&names, now);
+        let gone = thin(&names, now, "pc");
         let kept: Vec<&String> = names.iter().filter(|n| !gone.contains(n)).collect();
         let kept_auto = kept
             .iter()
@@ -565,7 +612,7 @@ mod tests {
         // Six months are covered.
         let months: BTreeSet<_> = kept
             .iter()
-            .filter_map(|n| parse_name(n))
+            .filter_map(|n| parse_name(n).map(|(t, k, _)| (t, k)))
             .filter(|(_, k)| *k == FileKind::Auto)
             .map(|(t, _)| (t.year(), t.month()))
             .collect();
@@ -599,7 +646,7 @@ mod tests {
         // A second automatic backup on the same day: only the newest stays.
         let early = file_name(at("2026-12-06 08:00"), "pc", FileKind::Auto);
         std::fs::write(dir.join(&early), b"x").unwrap();
-        let gone = thin_folder(&dir, now).unwrap();
+        let gone = thin_folder(&dir, now, "pc").unwrap();
         assert_eq!(gone, std::slice::from_ref(&early));
         assert!(!dir.join(&early).exists());
         assert!(dir.join(&manual).exists());

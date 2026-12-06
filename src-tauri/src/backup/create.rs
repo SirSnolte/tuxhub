@@ -232,7 +232,7 @@ mod tests {
         let names = files(&folder);
         assert_eq!(names.len(), 1);
         assert!(
-            schedule::parse_name(&names[0]).is_some_and(|(_, k)| k == FileKind::Manual),
+            schedule::parse_name(&names[0]).is_some_and(|(_, k, _)| k == FileKind::Manual),
             "{names:?}"
         );
         let o = archive::open(&c.path, &pw("a long password"), None, archive::LIMITS).unwrap();

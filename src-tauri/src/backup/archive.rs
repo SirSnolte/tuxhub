@@ -121,12 +121,13 @@ pub fn write(dest: &Path, staging: &Path, manifest: &mut Manifest, key: &Key) ->
         &mut tar,
         MANIFEST,
         manifest_json.len() as u64,
+        0o600,
         &manifest_json[..],
     )?;
     for (rel, path) in &files {
         let f = std::fs::File::open(path).map_err(BackupError::io)?;
-        let len = f.metadata().map_err(BackupError::io)?.len();
-        append(&mut tar, rel, len, f)?;
+        let meta = f.metadata().map_err(BackupError::io)?;
+        append(&mut tar, rel, meta.len(), stored_mode(&meta), f)?;
     }
     let gz = tar.into_inner().map_err(BackupError::io)?;
     let age = gz.finish().map_err(BackupError::io)?;
@@ -139,16 +140,49 @@ fn append<W: Write>(
     tar: &mut tar::Builder<W>,
     path: &str,
     len: u64,
+    mode: u32,
     data: impl Read,
 ) -> Result<()> {
     let mut h = tar::Header::new_gnu();
     h.set_entry_type(tar::EntryType::Regular);
     h.set_size(len);
-    h.set_mode(0o600);
+    h.set_mode(mode);
     h.set_mtime(0);
     // A file that changed size while being read must not shift the archive.
     tar.append_data(&mut h, path, data.take(len))
         .map_err(BackupError::io)
+}
+
+/// The mode a file is stored with: its own, without write access for
+/// others and always readable and writable by the user.
+fn stored_mode(meta: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o755) | 0o600
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        0o644
+    }
+}
+
+/// The mode an unpacked file gets: what it was stored with, at most 0755.
+fn restored_mode(stored: u32) -> u32 {
+    (stored & 0o755) | 0o600
+}
+
+fn set_mode(file: &std::fs::File, mode: u32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(BackupError::io)?;
+    }
+    #[cfg(not(unix))]
+    let _ = (file, mode);
+    Ok(())
 }
 
 /// A new file only the user can read.
@@ -292,7 +326,9 @@ fn read(src: &Path, password: &SecretString, out: Option<&Path>, limits: Limits)
                 Some(out) => {
                     let target = out.join(&path);
                     create_dirs(out, parent(&path))?;
-                    Box::new(create_private(&target)?)
+                    let file = create_private(&target)?;
+                    set_mode(&file, restored_mode(entry.header().mode().unwrap_or(0o600)))?;
+                    Box::new(file)
                 }
                 None => Box::new(std::io::sink()),
             };
@@ -511,9 +547,11 @@ pub(crate) mod tests {
                 std::fs::metadata(&out).unwrap().permissions().mode() & 0o777,
                 0o700
             );
+            // The file keeps its own mode (here 0644) and nobody else can
+            // write it; the folder lets nobody else in.
             assert_eq!(
-                std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
-                0o600
+                std::fs::metadata(&f).unwrap().permissions().mode() & 0o022,
+                0
             );
         }
         // The checksum is in the manifest.
@@ -521,6 +559,35 @@ pub(crate) mod tests {
             o.manifest.files["items/tool.push-to-mute/settings/config.json"],
             format::checksum(br#"{"delay":200}"#)
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Executable files stay executable; nothing becomes readable by others.
+    #[cfg(unix)]
+    #[test]
+    fn file_modes_come_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("modes");
+        let staging = staged(&dir);
+        let script = staging.join("items/tool.push-to-mute/settings/run.sh");
+        std::fs::write(&script, "#!/bin/sh").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let p = pw("pw");
+        let dest = dir.join("b.tuxhub-backup");
+        let mut m = sample();
+        m.items[0].groups[0].files = 2;
+        write(&dest, &staging, &mut m, &key(&p)).unwrap();
+        let out = dir.join("out");
+        open(&dest, &p, Some(&out), LIMITS).unwrap();
+        let mode = |f: &str| {
+            std::fs::metadata(out.join("items/tool.push-to-mute/settings").join(f))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("run.sh"), 0o755);
+        assert_eq!(mode("config.json") & 0o700, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -699,6 +766,7 @@ pub(crate) mod tests {
             files: 1,
             bytes: 2,
             error: None,
+            paths: vec!["{flatpak}/config".into()],
         });
         let good = "items/app.flatpak.com.discordapp.Discord/config/a.json";
         m.files.insert(good.into(), format::checksum(b"ok"));

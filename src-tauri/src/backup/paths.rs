@@ -309,6 +309,11 @@ pub fn write_below(base: &Path, rel: &str, src: &Path) -> Result<()> {
     let tmp = dir.join(format!(".{name}.tuxhub-restore"));
     let _ = std::fs::remove_file(&tmp);
     std::fs::copy(src, &tmp).map_err(BackupError::io)?;
+    // A file that is there keeps its permissions; a new one has the
+    // source's (as it was backed up).
+    if let Ok(m) = std::fs::metadata(&target) {
+        std::fs::set_permissions(&tmp, m.permissions()).map_err(BackupError::io)?;
+    }
     std::fs::rename(&tmp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         BackupError::io(e)
@@ -473,6 +478,30 @@ mod tests {
         for bad in ["../x", "/abs", "", "a/../../x"] {
             assert!(write_below(&base, bad, &src).is_err(), "{bad}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An existing file keeps its permissions; a new one takes the
+    /// source's.
+    #[cfg(unix)]
+    #[test]
+    fn write_below_keeps_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("perm");
+        let base = dir.join("base");
+        std::fs::create_dir_all(&base).unwrap();
+        let src = dir.join("src");
+        std::fs::write(&src, b"x").unwrap();
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_below(&base, "new.sh", &src).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&base.join("new.sh")), 0o755);
+        let old = base.join("old.conf");
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_below(&base, "old.conf", &src).unwrap();
+        assert_eq!(mode(&old), 0o640);
+        assert_eq!(std::fs::read(&old).unwrap(), b"x");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

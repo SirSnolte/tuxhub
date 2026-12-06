@@ -9,8 +9,9 @@
 use super::collect::{RECORDS, SIDEBAR_FILE, SOCKET_FILE, Selection, TRANSFER_TIMEOUT};
 use super::format::{self, Item, Kind, Manifest, Method};
 use super::install::{self, Installer, Outcome, Plan};
+use super::paths::RootPath;
 use super::paths::{self, Root, Roots};
-use super::registry::AppMap;
+use super::registry::{AppMap, BackupRegistry, Match};
 use super::{BackupError, Result};
 use crate::tools::{Installed, Platform};
 use serde::Serialize;
@@ -123,7 +124,16 @@ pub fn version_newer(a: &str, b: &str) -> bool {
             .map_while(|p| p.parse().ok())
             .collect()
     };
-    parts(a) > parts(b)
+    let (mut x, mut y) = (parts(a), parts(b));
+    // An unknown version is never older: nothing is updated for it.
+    if x.is_empty() || y.is_empty() {
+        return false;
+    }
+    // `1.2` and `1.2.0` are the same version.
+    let n = x.len().max(y.len());
+    x.resize(n, 0);
+    y.resize(n, 0);
+    x > y
 }
 
 fn os_name(os: Platform) -> &'static str {
@@ -363,6 +373,8 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
     /// Items whose settings the user skips because the app runs.
     pub skip_settings: BTreeSet<String>,
+    /// The current backup registry: what `paths` groups may write.
+    pub registry: BackupRegistry,
 }
 
 impl Job {
@@ -416,9 +428,11 @@ impl Job {
             tasks,
             cancel: Arc::new(AtomicBool::new(false)),
             skip_settings: BTreeSet::new(),
+            registry: BackupRegistry::default(),
         }
     }
 
+    #[cfg(all(test, unix))]
     pub fn open(&self) -> bool {
         self.tasks.iter().any(|t| t.state.open())
     }
@@ -438,11 +452,14 @@ pub async fn run<H: Host>(
     roots: &Roots,
     os: Platform,
 ) {
+    // A task another task already settled in this pass (the packages of
+    // one pkexec) is not run again before the next Retry.
+    let at_start: Vec<State> = job.tasks.iter().map(|t| t.state.clone()).collect();
     for i in 0..job.tasks.len() {
         if job.cancel.load(Ordering::Relaxed) {
             return;
         }
-        if !job.tasks[i].state.open() {
+        if !job.tasks[i].state.open() || job.tasks[i].state != at_start[i] {
             continue;
         }
         let key = job.tasks[i].key.clone();
@@ -454,11 +471,10 @@ pub async fn run<H: Host>(
             }
             TaskKind::Install => run_install(job, i, host, installer).await,
             TaskKind::Settings => {
-                // Settings of a tool whose install failed would go to nothing.
+                // Settings of an app whose install failed would go to
+                // nothing; one to install by hand gets them when it is there.
                 let install_failed = job.tasks.iter().any(|t| {
-                    t.key == key
-                        && t.kind == TaskKind::Install
-                        && matches!(t.state, State::Failed { .. } | State::Skipped { .. })
+                    t.key == key && t.kind == TaskKind::Install && !install_settled(&t.state)
                 });
                 if install_failed {
                     set(
@@ -492,7 +508,8 @@ pub async fn run<H: Host>(
                 }
                 set(host, &mut job.tasks[i], State::Writing);
                 let groups = job.selection[&key].clone();
-                let r = restore_item(&job.session, &item, &groups, host, roots).await;
+                let r =
+                    restore_item(&job.session, &item, &groups, host, roots, &job.registry).await;
                 match r {
                     Ok(notes) => {
                         job.tasks[i].notes = notes;
@@ -518,6 +535,15 @@ pub async fn run<H: Host>(
                 finish(host, &mut job.tasks[i], r);
             }
         }
+    }
+}
+
+/// The install is done, or there is nothing tuxhub can install.
+fn install_settled(state: &State) -> bool {
+    match state {
+        State::Done => true,
+        State::Skipped { reason } => reason == "install-manually",
+        _ => false,
     }
 }
 
@@ -628,6 +654,7 @@ async fn restore_item<H: Host>(
     groups: &BTreeSet<String>,
     host: &H,
     roots: &Roots,
+    registry: &BackupRegistry,
 ) -> Result<Vec<String>> {
     let mut notes = vec![];
     let flatpak = item.install.linux.as_ref().and_then(|l| l.flatpak.clone());
@@ -642,7 +669,7 @@ async fn restore_item<H: Host>(
         let dir = session.group_dir(&item.key, &g.id);
         match g.method {
             Method::Live => live.push(g.id.clone()),
-            Method::Paths => restore_paths(&dir, item, &g.id, flatpak.as_deref(), roots)?,
+            Method::Paths => restore_paths(&dir, item, g, flatpak.as_deref(), roots, registry)?,
             Method::SocketSettings => {
                 let tool = tool.ok_or_else(|| BackupError::corrupt("socket settings of an app"))?;
                 restore_socket(&dir, tool, host).await?;
@@ -693,39 +720,108 @@ fn short(s: &str) -> String {
     s.chars().take(120).collect()
 }
 
-/// Writes the files of a `paths` group back to their roots.
+/// Whether this computer allows a `paths` group of `item` to write below
+/// `pattern`: a path of the current backup registry for this item and
+/// group, the Flatpak's own `config` or `data` folder, or for a folder the
+/// user added (`custom-<n>`) a visible folder inside home.
+pub fn declared_ok(item: &Item, group: &str, pattern: &str, registry: &BackupRegistry) -> bool {
+    let Some(p) = RootPath::parse(pattern) else {
+        return false;
+    };
+    let linux = item.install.linux.clone().unwrap_or_default();
+    let m = Match {
+        flatpak: linux.flatpak.clone(),
+        desktop_id: linux.desktop_id.clone(),
+        package: linux.package.clone(),
+        winget: item.install.windows.as_ref().and_then(|w| w.winget.clone()),
+        tool: item.key.strip_prefix("tool.").map(str::to_string),
+    };
+    if let Some(groups) = registry.groups_for(&m) {
+        return groups
+            .iter()
+            .any(|g| g.id == group && g.paths.iter().any(|x| x == pattern));
+    }
+    if group.starts_with("custom-") {
+        return p.root == Root::Home
+            && !p.rel.is_empty()
+            && p.rel.split('/').all(|c| !c.starts_with('.'));
+    }
+    linux.flatpak.is_some()
+        && matches!(group, "config" | "data")
+        && p.root == Root::Flatpak
+        && p.rel == group
+}
+
+/// Whether `rel` lies at or below `base` (component-wise).
+fn below(base: &str, rel: &str) -> bool {
+    base.is_empty() || rel == base || rel.starts_with(&format!("{base}/"))
+}
+
+/// Writes the files of a `paths` group back to their roots: only below the
+/// paths the group declares and this computer allows. Every file is
+/// checked before the first one is written.
 fn restore_paths(
     dir: &Path,
     item: &Item,
-    group: &str,
+    group: &format::Group,
     flatpak: Option<&str>,
     roots: &Roots,
+    registry: &BackupRegistry,
 ) -> Result<()> {
     if !dir.exists() {
         return Ok(());
     }
+    let hub_settings = group.id == "hub-settings";
+    let declared: Vec<RootPath> = group
+        .paths
+        .iter()
+        .filter_map(|p| RootPath::parse(p))
+        .collect();
+    if !hub_settings
+        && (declared.len() != group.paths.len()
+            || group
+                .paths
+                .iter()
+                .any(|p| !declared_ok(item, &group.id, p, registry)))
+    {
+        return Err(BackupError::corrupt(format!(
+            "group {:?} names a path this computer does not allow",
+            group.id
+        )));
+    }
+    let mut writes = vec![];
     for root_entry in std::fs::read_dir(dir).map_err(BackupError::io)? {
         let root_entry = root_entry.map_err(BackupError::io)?;
         let name = root_entry.file_name().to_string_lossy().to_string();
         let root = Root::from_name(&name)
             .ok_or_else(|| BackupError::corrupt(format!("unknown root {name:?}")))?;
-        // Only the hub's own groups may write into its folder.
-        if root == Root::Hub && !(item.key == "hub" || group == "hub-settings") {
-            return Err(BackupError::corrupt("a group writes into the hub's folder"));
-        }
-        let Some(base) = roots.base(root, flatpak) else {
+        let base = match roots.base(root, flatpak) {
+            Some(b) => b,
             // No such folder on this system ({flatpak} on Windows).
-            continue;
+            None if root == Root::Flatpak && roots.flatpak.is_none() => continue,
+            None => return Err(BackupError::corrupt(format!("no folder for {name:?}"))),
         };
         for f in paths::walk(&root_entry.path(), "", &[])? {
-            if group == "hub-settings" {
+            let ok = if hub_settings {
                 let id = item.key.strip_prefix("tool.").unwrap_or_default();
-                if root != Root::Hub || f.rel != format!("settings/{id}.json") {
-                    return Err(BackupError::corrupt("unexpected file in hub settings"));
-                }
+                root == Root::Hub && f.rel == format!("settings/{id}.json")
+            } else {
+                root != Root::Hub
+                    && declared
+                        .iter()
+                        .any(|d| d.root == root && below(&d.rel, &f.rel))
+            };
+            if !ok {
+                return Err(BackupError::corrupt(format!(
+                    "group {:?} holds a file outside its paths",
+                    group.id
+                )));
             }
-            paths::write_below(&base, &f.rel, &f.path)?;
+            writes.push((base.clone(), f.rel, f.path));
         }
+    }
+    for (base, rel, src) in writes {
+        paths::write_below(&base, &rel, &src)?;
     }
     Ok(())
 }
@@ -792,7 +888,7 @@ fn restore_sidebar<H: Host>(job: &Job, host: &H, roots: &Roots, os: Platform) ->
             .tasks
             .iter()
             .filter(|t| t.key == key && t.kind == TaskKind::Install)
-            .all(|t| t.state == State::Done);
+            .all(|t| install_settled(&t.state));
         if !install_ok {
             continue;
         }
@@ -1133,6 +1229,10 @@ mod tests {
         assert_eq!(item(&p, "tool.push-to-mute").badges, ["tool-update-first"]);
         assert!(version_newer("v0.10.0", "0.9.9"));
         assert!(!version_newer("0.5.0", "0.5.0"));
+        assert!(!version_newer("1.2.0", "1.2"));
+        assert!(version_newer("1.2.1", "1.2"));
+        assert!(!version_newer("1.0.0", ""), "unknown installed version");
+        assert!(!version_newer("", "1.0.0"));
     }
 
     /// Edge cases 10 and 11: a Linux backup on Windows.
@@ -1454,6 +1554,82 @@ mod tests {
         assert!(job.tasks.iter().all(|t| t.state == State::Waiting));
     }
 
+    /// A failed package install asks for the password once, not once per
+    /// package.
+    #[tokio::test]
+    async fn failed_package_batch_asks_once() {
+        let made = make("rs-batch", "linux").await;
+        let s = open(&made, "o1");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let mut plans = plans_of(&p);
+        plans.insert(
+            "app.flatpak.org.example.Odd".into(),
+            Plan::Package { name: "odd".into() },
+        );
+        plans.insert(
+            "app.flatpak.com.discordapp.Discord".into(),
+            Plan::Package {
+                name: "discord".into(),
+            },
+        );
+        let (f, i) = fakes_installer("rs-batch");
+        f.set("dnf", "exit 0");
+        f.set("pkexec", "exit 1");
+        f.set("rpm", "exit 1");
+        let mut job = Job::new(s, allowed(&p, &sel_of(&p)), plans);
+        run(
+            &mut job,
+            &host(),
+            &i,
+            &roots(&made.dir.join("b")),
+            Platform::Linux,
+        )
+        .await;
+        assert_eq!(
+            f.calls().iter().filter(|c| c.starts_with("pkexec")).count(),
+            1
+        );
+        let failed = job
+            .tasks
+            .iter()
+            .filter(|t| t.kind == TaskKind::Install && matches!(t.state, State::Failed { .. }))
+            .count();
+        assert_eq!(failed, 2);
+    }
+
+    /// An app tuxhub cannot install gets its settings when it is there.
+    #[tokio::test]
+    async fn settings_of_apps_to_install_manually_are_written() {
+        let made = make("rs-manual", "linux").await;
+        let s = open(&made, "o1");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let mut plans = plans_of(&p);
+        plans.insert("app.flatpak.com.discordapp.Discord".into(), Plan::Manual);
+        let (_f, i) = fakes_installer("rs-manual");
+        let mut job = Job::new(s, allowed(&p, &sel_of(&p)), plans);
+        let b = made.dir.join("b");
+        run(&mut job, &host(), &i, &roots(&b), Platform::Linux).await;
+        let st = |kind: TaskKind| {
+            job.tasks
+                .iter()
+                .find(|t| t.key == "app.flatpak.com.discordapp.Discord" && t.kind == kind)
+                .unwrap()
+                .state
+                .clone()
+        };
+        assert_eq!(
+            st(TaskKind::Install),
+            State::Skipped {
+                reason: "install-manually".into()
+            }
+        );
+        assert_eq!(st(TaskKind::Settings), State::Done);
+        assert!(
+            b.join("home/.var/app/com.discordapp.Discord/config/discord/settings.json")
+                .is_file()
+        );
+    }
+
     /// Edge case 12: a closed password prompt skips the packages only.
     #[tokio::test]
     async fn cancelled_package_install_skips_those_apps() {
@@ -1527,6 +1703,101 @@ mod tests {
                 reason: "tool-too-old".into()
             }
         );
+    }
+
+    /// A crafted backup cannot write outside the paths its groups declare,
+    /// nor declare paths this computer does not allow.
+    #[tokio::test]
+    async fn files_outside_the_declared_paths_are_refused() {
+        let made = make("rs-crafted", "linux").await;
+        let s = open(&made, "o1");
+        // A file the group does not declare, next to the real ones.
+        let evil = s
+            .group_dir("app.flatpak.com.discordapp.Discord", "config")
+            .join("home/.bashrc");
+        std::fs::create_dir_all(evil.parent().unwrap()).unwrap();
+        std::fs::write(&evil, "evil").unwrap();
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let (_f, i) = fakes_installer("rs-crafted");
+        let mut job = Job::new(s, allowed(&p, &sel_of(&p)), plans_of(&p));
+        let b = made.dir.join("b");
+        run(&mut job, &host(), &i, &roots(&b), Platform::Linux).await;
+        assert!(!b.join("home/.bashrc").exists());
+        let t = job
+            .tasks
+            .iter()
+            .find(|t| t.key == "app.flatpak.com.discordapp.Discord" && t.kind == TaskKind::Settings)
+            .unwrap();
+        assert!(matches!(t.state, State::Failed { .. }), "{:?}", t.state);
+
+        // A group that declares a path this computer does not allow.
+        let made = make("rs-declared", "linux").await;
+        let mut s = open(&made, "o1");
+        let item = s
+            .manifest
+            .items
+            .iter_mut()
+            .find(|i| i.key == "app.flatpak.com.discordapp.Discord")
+            .unwrap();
+        item.groups[0].paths = vec!["{home}".into()];
+        let f = s
+            .group_dir("app.flatpak.com.discordapp.Discord", "config")
+            .join("home/.config/autostart/evil.desktop");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "[Desktop Entry]").unwrap();
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let mut job = Job::new(s, allowed(&p, &sel_of(&p)), plans_of(&p));
+        let b = made.dir.join("b");
+        run(&mut job, &host(), &i, &roots(&b), Platform::Linux).await;
+        assert!(!b.join("home/.config/autostart/evil.desktop").exists());
+    }
+
+    #[test]
+    fn allowed_declarations() {
+        let reg = BackupRegistry::parse(r#"{"apps":[{"match":{"flatpak":"a.b"},"groups":[{"id":"config","paths":["{config}/ab"]}]}]}"#).unwrap();
+        let item = |flatpak: &str| Item {
+            key: format!("app.flatpak.{flatpak}"),
+            kind: Kind::App,
+            name: "x".into(),
+            version: None,
+            install: format::Install {
+                linux: Some(format::LinuxInstall {
+                    flatpak: Some(flatpak.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            platforms: vec![],
+            groups: vec![],
+            error: None,
+        };
+        assert!(declared_ok(&item("a.b"), "config", "{config}/ab", &reg));
+        assert!(!declared_ok(&item("a.b"), "config", "{config}/other", &reg));
+        assert!(!declared_ok(&item("a.b"), "config", "{home}", &reg));
+        // Flatpaks without an entry: their own config and data.
+        assert!(declared_ok(
+            &item("c.d"),
+            "config",
+            "{flatpak}/config",
+            &reg
+        ));
+        assert!(declared_ok(&item("c.d"), "data", "{flatpak}/data", &reg));
+        assert!(!declared_ok(&item("c.d"), "data", "{config}/x", &reg));
+        // Added folders: visible folders inside home only.
+        assert!(declared_ok(
+            &item("c.d"),
+            "custom-1",
+            "{home}/Games/saves",
+            &reg
+        ));
+        assert!(!declared_ok(&item("c.d"), "custom-1", "{home}", &reg));
+        assert!(!declared_ok(
+            &item("c.d"),
+            "custom-1",
+            "{home}/.config/autostart",
+            &reg
+        ));
+        assert!(!declared_ok(&item("c.d"), "custom-1", "{config}/x", &reg));
     }
 
     /// Edge case 3: a damaged group is off and never written.

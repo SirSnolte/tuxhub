@@ -51,6 +51,8 @@ pub struct BackupState {
     pub open: tokio::sync::Mutex<Option<Open>>,
     /// The tasks of the running restore, for the interface.
     pub tasks: std::sync::Mutex<Vec<Task>>,
+    /// A restore runs.
+    pub running: AtomicBool,
     pub cancel: std::sync::Mutex<Option<Arc<AtomicBool>>>,
 }
 
@@ -65,11 +67,12 @@ impl BackupState {
             config_dir,
             tmp_root: cache_dir.join("backup-tmp"),
             local_backups: data_dir.join("backups"),
-            secret: Box::new(Keyring),
+            secret: Box::new(Keyring::default()),
             first_run: AtomicBool::new(first_run),
             busy: Default::default(),
             open: Default::default(),
             tasks: Default::default(),
+            running: AtomicBool::new(false),
             cancel: Default::default(),
         }
     }
@@ -394,16 +397,13 @@ pub async fn backup_open(
 ) -> std::result::Result<Preview, BackupError> {
     let hub = app.state::<Hub>();
     let file = check_backup_file(&path)?;
-    let mut open = hub.backup.open.lock().await;
-    if open
-        .as_ref()
-        .is_some_and(|o| o.job.as_ref().is_some_and(Job::open))
-    {
+    if hub.backup.running.load(Ordering::Relaxed) {
         return Err(BackupError::new(
             "backup.busy",
             "a restore is still running",
         ));
     }
+    let mut open = hub.backup.open.lock().await;
     // A new backup replaces the one opened before.
     *open = None;
     let pw = SecretString::from(password);
@@ -444,14 +444,11 @@ pub async fn backup_open(
 #[tauri::command]
 pub async fn backup_close(app: AppHandle) -> std::result::Result<(), BackupError> {
     let hub = app.state::<Hub>();
-    let mut open = hub.backup.open.lock().await;
-    if open
-        .as_ref()
-        .is_some_and(|o| o.job.as_ref().is_some_and(Job::open))
-        && let Some(c) = hub.backup.cancel.lock().unwrap().as_ref()
-    {
+    // A running restore stops before its next step; what is done stays.
+    if let Some(c) = hub.backup.cancel.lock().unwrap().as_ref() {
         c.store(true, Ordering::Relaxed);
     }
+    let mut open = hub.backup.open.lock().await;
     *open = None;
     hub.backup.tasks.lock().unwrap().clear();
     Ok(())
@@ -579,6 +576,9 @@ fn save_restored_record(tools_dir: &Path, record: &Installed) -> Result<()> {
             existing.window = record.window;
             existing
         }
+        // A tool's record comes from its installation, never from a backup:
+        // its launch commands would run unchecked.
+        _ if !record.adopted => return Ok(()),
         _ => record.clone(),
     };
     std::fs::create_dir_all(tools_dir.join(id)).map_err(BackupError::io)?;
@@ -590,13 +590,20 @@ pub type Found = BTreeMap<String, String>;
 
 async fn run_job(app: AppHandle) {
     let hub = app.state::<Hub>();
-    let mut open = hub.backup.open.lock().await;
-    let Some(job) = open.as_mut().and_then(|o| o.job.as_mut()) else {
+    // The job leaves the lock while it runs, so closing, cancelling and the
+    // status never wait for it.
+    let job = {
+        let mut open = hub.backup.open.lock().await;
+        open.as_mut().and_then(|o| o.job.take())
+    };
+    let Some(mut job) = job else {
+        hub.backup.running.store(false, Ordering::Relaxed);
         return;
     };
     let roots = match hub.backup.roots() {
         Ok(r) => r,
         Err(e) => {
+            hub.backup.running.store(false, Ordering::Relaxed);
             let _ = app.emit("backup-restore-finished", e);
             return;
         }
@@ -609,10 +616,35 @@ async fn run_job(app: AppHandle) {
         app: &app,
         hub: &hub,
     };
-    restore::run(job, &host, &installer, &roots, Platform::current()).await;
-    *hub.backup.tasks.lock().unwrap() = job.tasks.clone();
+    restore::run(&mut job, &host, &installer, &roots, Platform::current()).await;
+    let tasks = job.tasks.clone();
+    *hub.backup.tasks.lock().unwrap() = tasks.clone();
+    {
+        // Back for Retry, unless the backup was closed meanwhile.
+        let mut open = hub.backup.open.lock().await;
+        if let Some(o) = open.as_mut()
+            && o.job.is_none()
+            && o.session.is_none()
+        {
+            o.job = Some(job);
+        }
+    }
+    hub.backup.running.store(false, Ordering::Relaxed);
     crate::start_background_tools(app.clone()).await;
-    let _ = app.emit("backup-restore-finished", job.tasks.clone());
+    let _ = app.emit("backup-restore-finished", tasks);
+}
+
+/// Starts [`run_job`] unless a restore is running.
+fn start_job(app: &AppHandle) -> Result<()> {
+    let hub = app.state::<Hub>();
+    if hub.backup.running.swap(true, Ordering::Relaxed) {
+        return Err(BackupError::new(
+            "backup.busy",
+            "a restore is still running",
+        ));
+    }
+    tauri::async_runtime::spawn(run_job(app.clone()));
+    Ok(())
 }
 
 /// Restores the chosen items and groups. First a backup of the current
@@ -706,13 +738,14 @@ pub async fn backup_restore(
         .into_iter()
         .filter(|(k, _)| plans.get(k) != Some(&Plan::Unknown) || k == "hub")
         .collect();
-    let job = Job::new(session, selection, plans);
+    let mut job = Job::new(session, selection, plans);
+    job.registry = registries().await.0;
     *hub.backup.cancel.lock().unwrap() = Some(job.cancel.clone());
     let tasks = job.tasks.clone();
     *hub.backup.tasks.lock().unwrap() = tasks.clone();
     o.job = Some(job);
     drop(open);
-    tauri::async_runtime::spawn(run_job(app.clone()));
+    start_job(&app)?;
     Ok(tasks)
 }
 
@@ -724,6 +757,12 @@ pub async fn backup_restore_retry(
     skip_settings: Vec<String>,
 ) -> std::result::Result<Vec<Task>, BackupError> {
     let hub = app.state::<Hub>();
+    if hub.backup.running.load(Ordering::Relaxed) {
+        return Err(BackupError::new(
+            "backup.busy",
+            "a restore is still running",
+        ));
+    }
     let tasks = {
         let mut open = hub.backup.open.lock().await;
         let job = open
@@ -744,7 +783,7 @@ pub async fn backup_restore_retry(
         job.tasks.clone()
     };
     *hub.backup.tasks.lock().unwrap() = tasks.clone();
-    tauri::async_runtime::spawn(run_job(app.clone()));
+    start_job(&app)?;
     Ok(tasks)
 }
 
@@ -776,11 +815,19 @@ pub struct StatusView {
 }
 
 #[tauri::command]
-pub fn backup_status(app: AppHandle) -> StatusView {
+pub async fn backup_status(app: AppHandle) -> StatusView {
+    // The keyring answers over D-Bus and may ask to unlock: never on the
+    // window's thread.
+    let handle = app.clone();
+    let (password_set, keyring) = tauri::async_runtime::spawn_blocking(move || {
+        secret::state(&*handle.state::<Hub>().backup.secret)
+    })
+    .await
+    .unwrap_or((false, false));
     let hub = app.state::<Hub>();
     let settings = BackupSettings::load(&hub.backup.settings_path());
     let status = Status::load(&hub.backup.status_path());
-    let (password_set, keyring) = secret::state(&*hub.backup.secret);
+
     StatusView {
         last: status.last,
         next: schedule::next_slot(&settings, chrono::Local::now()).map(|t| t.to_rfc3339()),
@@ -823,13 +870,18 @@ pub fn backup_settings_set(
 }
 
 #[tauri::command]
-pub fn backup_password_set(
+pub async fn backup_password_set(
     app: AppHandle,
     password: String,
     repeated: String,
 ) -> std::result::Result<(), BackupError> {
     secret::check_new(&password, &repeated)?;
-    app.state::<Hub>().backup.secret.set(&password)?;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<Hub>().backup.secret.set(&password)
+    })
+    .await
+    .map_err(|e| BackupError::new("backup.keyring", e.to_string()))??;
     let _ = app.emit("backup-status", ());
     Ok(())
 }
@@ -972,7 +1024,11 @@ async fn scheduled(app: &AppHandle) {
             )
             .await;
             if r.is_ok()
-                && let Err(e) = schedule::thin_folder(folder, chrono::Local::now().naive_local())
+                && let Err(e) = schedule::thin_folder(
+                    folder,
+                    chrono::Local::now().naive_local(),
+                    &schedule::host_name(),
+                )
             {
                 eprintln!("backup thinning: {e}");
             }
@@ -1041,6 +1097,14 @@ mod tests {
         let after = tools::load(&dir, "local.discord").unwrap();
         assert!(after.pinned);
         assert_eq!(after.installation, tools::Installation::System);
+        // A tool that is not installed gets no record from the backup.
+        let tool = installed(
+            "push-to-mute",
+            Source::GithubRelease { asset: "x".into() },
+            false,
+        );
+        save_restored_record(&dir, &tool).unwrap();
+        assert!(!dir.join("push-to-mute").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

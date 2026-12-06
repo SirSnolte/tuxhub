@@ -114,6 +114,7 @@ fn group(id: &str, label: BTreeMap<String, String>, method: Method, portable: bo
         files: 0,
         bytes: 0,
         error: None,
+        paths: vec![],
     }
 }
 
@@ -147,6 +148,16 @@ pub fn install_of(inst: &Installed, workshop: &BTreeSet<String>, app_map: &AppMa
     let mut install = Install::default();
     if !inst.adopted && workshop.contains(&inst.entry.id) {
         install.workshop = Some(inst.entry.id.clone());
+        // The workshop installs it; the Flatpak id says where its
+        // `{flatpak}` folders go.
+        if let Source::Flatpak { flatpak_id, .. } = &inst.entry.source
+            && format::valid_package(flatpak_id)
+        {
+            install.linux = Some(LinuxInstall {
+                flatpak: Some(flatpak_id.clone()),
+                ..Default::default()
+            });
+        }
         return install;
     }
     let linux = match &inst.entry.source {
@@ -439,6 +450,7 @@ pub async fn candidates<L: ToolLink>(ctx: &Ctx<'_, L>) -> Vec<Candidate> {
             let gid = format!("custom-{}", n + 1);
             let name = p.rel.rsplit('/').next().unwrap_or_default().to_string();
             let mut g = group(&gid, texts(&name, &name), Method::Paths, false);
+            g.paths = vec![folder.clone()];
             let paths = vec![p];
             (g.files, g.bytes) = measure(ctx.roots, &paths, &[], None);
             item.groups.push(g);
@@ -466,6 +478,9 @@ fn add_registry_group(
     let mut g = group(&rg.id, rg.label.clone(), rg.method, rg.portable);
     g.description = rg.description.clone();
     g.default = rg.default;
+    if rg.method == Method::Paths {
+        g.paths = rg.paths.clone();
+    }
     let f = match rg.method {
         Method::SocketSettings => Fetch::Socket {
             tool: inst.entry.id.clone(),
@@ -1225,6 +1240,27 @@ pub(crate) mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// A Flatpak installed from the workshop keeps its Flatpak id in the
+    /// manifest, so `{flatpak}` groups can be written back.
+    #[test]
+    fn workshop_flatpaks_name_their_flatpak() {
+        let t = installed(
+            "streamcontroller",
+            Source::Flatpak {
+                flatpak_id: "com.core447.StreamController".into(),
+                remote: "flathub".into(),
+            },
+            false,
+        );
+        let workshop: BTreeSet<String> = ["streamcontroller".to_string()].into();
+        let i = install_of(&t, &workshop, &AppMap::default());
+        assert_eq!(i.workshop.as_deref(), Some("streamcontroller"));
+        assert_eq!(
+            i.linux.unwrap().flatpak.as_deref(),
+            Some("com.core447.StreamController")
+        );
     }
 
     #[test]

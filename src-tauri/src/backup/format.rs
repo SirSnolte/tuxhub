@@ -156,6 +156,10 @@ pub struct Group {
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// `paths` groups: the paths the files come from (`{config}/…`). A
+    /// restore writes nothing outside them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -264,6 +268,13 @@ impl Manifest {
                         && m.iter()
                             .all(|(k, v)| k.len() <= 8 && v.chars().count() <= max)
                 };
+                if g.paths.len() > 32
+                    || g.paths
+                        .iter()
+                        .any(|p| super::paths::RootPath::parse(p).is_none())
+                {
+                    return bad(format!("group {:?} has an invalid path", g.id));
+                }
                 if !texts_ok(&g.label, MAX_NAME)
                     || !texts_ok(&g.description, MAX_TEXT)
                     || g.error
@@ -371,6 +382,8 @@ fn valid_version(v: &str) -> bool {
 /// with `-` (never an option).
 pub fn valid_package(name: &str) -> bool {
     !name.is_empty()
+        && !name.contains("..")
+        && name != "."
         && name.len() <= 255
         && !name.starts_with('-')
         && name
@@ -456,6 +469,7 @@ pub(crate) mod tests {
                         files: 1,
                         bytes: 2,
                         error: None,
+                        paths: vec![],
                     }],
                     error: None,
                 },
@@ -610,6 +624,14 @@ pub(crate) mod tests {
         m.files
             .insert("items/tool.push-to-mute/settings/x".into(), "md5:00".into());
         assert_eq!(parse(&m).unwrap_err().code, "backup.corrupt");
+    }
+
+    #[test]
+    fn names_of_dots_are_no_package() {
+        for bad in [".", "..", "a..b", "..."] {
+            assert!(!valid_package(bad), "{bad}");
+        }
+        assert!(valid_package("com.discordapp.Discord"));
     }
 
     #[test]
