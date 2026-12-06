@@ -76,9 +76,6 @@ body {
   background: var(--wa-color-surface-lowered);
   border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
 }
-:root:not([data-standalone]) .topbar {
-  background: var(--wa-color-surface-default);
-}
 #search {
   max-width: 480px;
 }

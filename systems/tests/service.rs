@@ -319,6 +319,8 @@ fn install_and_uninstall_without_tuxhub() {
 
     let out = env
         .command_at(&exe)
+        // Never asks for the password to remove a real helper.
+        .env("PATH", "/nonexistent")
         .args(["uninstall", "--purge"])
         .output()
         .unwrap();

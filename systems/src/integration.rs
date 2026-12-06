@@ -138,6 +138,11 @@ pub fn uninstall(purge: bool) -> io::Result<Vec<PathBuf>> {
     let root = tool_root();
     let standalone = standalone_dir()?;
     client::stop_service();
+    if let Err(e) = crate::helper::remove() {
+        eprintln!(
+            "The helper stays installed ({e}); remove it with `tuxhub-systems helper remove`."
+        );
+    }
     // Menu entries that start through Systems get their originals back.
     crate::redirect::sync(&[], Path::new(""))?;
     let mut removed = remove_integration(root.as_deref(), &standalone)?;

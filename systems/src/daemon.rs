@@ -99,8 +99,11 @@ pub fn run() -> io::Result<bool> {
     let restart = service.run(rx);
     platform::unlisten();
     drop(lock);
+    let exe = std::mem::replace(&mut service.exe, Exe::new());
+    // Undoes held states before the new version takes over.
+    drop(service);
     if restart {
-        service.exe.restart();
+        exe.restart();
     }
     Ok(true)
 }

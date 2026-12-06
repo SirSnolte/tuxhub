@@ -21,9 +21,8 @@ of tools. It runs on Linux and Windows, on its own and inside tuxhub, with the
 same interface and the same state.
 
 > **Status:** in development towards 0.1.0. The service, backups, settings,
-> hardware, programs and event automations work; limits, scripts before the
-> start and the helper for network rules follow. See
-> [CHANGELOG.md](CHANGELOG.md).
+> hardware, programs and automations work on Linux. Windows is built and
+> tested under Wine only. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
@@ -58,6 +57,9 @@ open window.
 | `tuxhub-systems` | Open the window |
 | `tuxhub-systems status` | Show whether the service runs |
 | `tuxhub-systems specs [--json]` | Print the specs of this PC: system, mainboard, processor, graphics, memory modules, drives, network, sensors |
+| `tuxhub-systems programs list` / `add <file>` | List programs, or add one by its program file or menu entry |
+| `tuxhub-systems automations list` / `run <id>` | List automations, or run one |
+| `tuxhub-systems helper setup` / `status` / `remove` | Manage the helper for network rules (Linux) |
 | `tuxhub-systems backup export <dir> [--groups …]` | Write settings, programs, automations and scripts to a private folder |
 | `tuxhub-systems backup import <dir> [--groups …]` | Restore them from such a folder, all or nothing |
 | `tuxhub-systems daemon` | Run the service in the foreground |
@@ -100,7 +102,36 @@ Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
 - In the background Systems reads only new processes once and the values
   of watched programs; all processes are measured only while a window shows
   them. Measured: below 0.5 % of one core and 50 MB with ~680 processes.
-- Systems never connects to the internet.
+- Automations either act (*when … then …*) or keep a state (*while … keep …*)
+  that is undone when the conditions end. Two that disagree: the strictest
+  limit wins, otherwise the one higher in the list; both get a badge.
+- Limits and priorities use a systemd scope per program (Linux) or a job
+  object (Windows) and need no administrator rights.
+- "Before start" works by a copy of the menu entry that starts the program
+  through Systems. If the service does not answer, the program starts anyway
+  after two seconds.
+- Systems never connects to the internet, except to the host of a ping
+  monitor you add.
+
+## The helper
+
+Blocking the internet, "home network only" and data usage need a small system
+service on Linux. It is offered when a rule needs it and asks for the
+administrator password once. It
+
+- answers three requests: its status, the network rules of your programs, and
+  their byte counters;
+- runs no scripts and takes no paths, and only serves the users listed in
+  `/etc/tuxhub-systems-helper.conf`, each for their own programs;
+- writes only the nftables table `inet tuxhub_systems` and has no other right
+  than network administration.
+
+`tuxhub-systems helper remove` and `uninstall` remove it completely.
+
+### Not on Windows yet
+
+Network rules, data usage, files before the start, do not disturb, captured
+output, temperatures and drive health.
 
 ## Building
 

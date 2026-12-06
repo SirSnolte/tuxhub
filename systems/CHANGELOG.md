@@ -44,3 +44,13 @@ All notable changes are documented in this file. The format follows
   a time limit; their output is kept. Ready-made properties on the pages of
   programs and hardware. An automation that runs more than ten times a minute
   is stopped.
+- State automations: memory, processor and time limits, cores, priority,
+  network access, blocked starts, allowed hours, single instance, keep awake,
+  do not disturb, power profile, tuxhub tools, output, pinned programs and
+  latency; with conflict badges and an order you can change by dragging.
+- Files that run before a program starts, restart after a crash, and triggers
+  for crashes, the network and new connections. Automations that run by hand
+  can get a hotkey in tuxhub.
+- Helper for network rules on Linux: block the internet, home network only,
+  data usage.
+- Commands `programs`, `automations` and `helper`.

@@ -60,7 +60,7 @@ function fmtBytes(n) {
     v /= 1024;
     i++;
   }
-  return `${numberFormat(i === 0 ? 0 : 1).format(v)} ${units[i]}`;
+  return `${numberFormat(i === 0 || v >= 100 ? 0 : 1).format(v)} ${units[i]}`;
 }
 
 function fmtUnit(value, unit) {
