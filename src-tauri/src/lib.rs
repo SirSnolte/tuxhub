@@ -2401,7 +2401,7 @@ mod platform_tests {
     #[test]
     fn bundled_workshop_names_the_systems_of_every_app() {
         let entries = parse_workshop(WORKSHOP_BUNDLED).unwrap();
-        assert_eq!(entries.len(), 6);
+        assert_eq!(entries.len(), 7);
         let on = |p| {
             entries
                 .iter()
@@ -2409,8 +2409,11 @@ mod platform_tests {
                 .map(|e| e.id.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(on(tools::Platform::Linux).len(), 6);
-        assert_eq!(on(tools::Platform::Windows), ["fliq", "gif-color-changer"]);
+        assert_eq!(on(tools::Platform::Linux).len(), 7);
+        assert_eq!(
+            on(tools::Platform::Windows),
+            ["systems", "fliq", "gif-color-changer"]
+        );
     }
 
     #[test]

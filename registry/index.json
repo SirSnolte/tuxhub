@@ -27,6 +27,21 @@
     }
   },
   {
+    "id": "systems",
+    "name": "Systems",
+    "description": "Monitors and controls your PC: programs, hardware, drives and automations. Runs scripts when programs start, limits programs and keeps a history.",
+    "icon": "https://raw.githubusercontent.com/SirSnolte/tuxhub-systems/HEAD/assets/icon.svg",
+    "category": "system",
+    "repo": "SirSnolte/tuxhub-systems",
+    "integration": "socket",
+    "source": { "type": "github-release", "asset": "*x86_64-linux.tar.gz" },
+    "platforms": ["linux", "windows"],
+    "sources": { "windows": { "type": "github-release", "asset": "*x86_64-windows.zip" } },
+    "translations": {
+      "de": { "description": "Überwacht und steuert deinen PC: Programme, Hardware, Laufwerke und Automationen. Startet Skripte beim Programmstart, begrenzt Programme und führt einen Verlauf." }
+    }
+  },
+  {
     "id": "always-online",
     "name": "Always Online",
     "description": "Keeps Discord, Steam and other apps from setting you to away while you are at the computer. Optional schedule and longest run.",
