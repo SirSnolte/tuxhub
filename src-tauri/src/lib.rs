@@ -2,6 +2,7 @@ mod appstream;
 mod backup;
 mod embed;
 mod github;
+mod hub_apps;
 mod live;
 mod local_apps;
 mod local_remove;
@@ -600,6 +601,7 @@ async fn tool_install(app: AppHandle, id: String, restart: bool) -> Result<Insta
     };
     let outcome = update_running(before, restart, quit, update).await;
     start_background_tools(app.clone()).await;
+    hub_apps::send_all(&app);
     outcome
 }
 
@@ -692,6 +694,7 @@ async fn adopt_entry(hub: &Hub, entries: Vec<Entry>, id: &str) -> Result<Install
 async fn tool_adopt(app: AppHandle, id: String) -> Result<(), String> {
     let (entries, _) = workshop_entries().await;
     adopt_entry(&app.state::<Hub>(), entries, &id).await?;
+    hub_apps::send_all(&app);
     shortcuts::rebind(app.clone());
     start_background_tools(app).await;
     Ok(())
@@ -1094,6 +1097,7 @@ async fn sidebar_pin(
     // The list the user chose from; usually cached, so nothing is scanned.
     let apps = local_apps::list_cached(&hub.local_apps, &hub.programs, &catalog).await;
     let order = pin_tools(&hub, &apps, catalog, &ids, at).await?;
+    hub_apps::send_all(&app);
     shortcuts::rebind(app.clone());
     start_background_tools(app).await;
     Ok(order)
@@ -1103,13 +1107,16 @@ async fn sidebar_pin(
 async fn sidebar_unpin(app: AppHandle, id: String) -> Result<Vec<String>, String> {
     let hub = app.state::<Hub>();
     let order = unpin(&app, &hub, &id).await?;
+    hub_apps::send_all(&app);
     shortcuts::rebind(app.clone());
     Ok(order)
 }
 
 #[tauri::command]
 fn sidebar_set_order(app: AppHandle, order: Vec<String>) -> Result<(), String> {
-    set_sidebar_order(&app.state::<Hub>(), &order)
+    set_sidebar_order(&app.state::<Hub>(), &order)?;
+    hub_apps::send_all(&app);
+    Ok(())
 }
 
 // ------------------------------------------------------------------- Tools
@@ -2227,6 +2234,11 @@ pub fn run() {
                 ),
             });
             app.state::<Hub>().backup.cleanup();
+            // Tools that ask for the apps of the sidebar get them after hello.
+            let handle = app.handle().clone();
+            app.state::<Hub>()
+                .live
+                .set_on_hello(std::sync::Arc::new(move |id: &str| hub_apps::send_to(&handle, id)));
             backup::commands::spawn_scheduler(app.handle().clone());
 
             if let Err(e) = system::setup_tray(app.handle()) {

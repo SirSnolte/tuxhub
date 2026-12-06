@@ -699,6 +699,8 @@ pub struct LiveEvent {
 }
 
 pub type Notify = Arc<dyn Fn(LiveEvent) + Send + Sync>;
+/// Called with the tool id after `hello` of every new connection.
+pub type OnHello = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Status {
@@ -724,6 +726,7 @@ pub struct Live {
     timeout: Duration,
     notify: Notify,
     slots: Mutex<HashMap<String, Slot>>,
+    on_hello: Mutex<Option<OnHello>>,
 }
 
 fn not_running() -> LiveError {
@@ -988,6 +991,7 @@ impl Live {
             timeout: TIMEOUT,
             notify,
             slots: Default::default(),
+            on_hello: Default::default(),
         }
     }
 
@@ -1004,7 +1008,14 @@ impl Live {
             timeout,
             notify,
             slots: Default::default(),
+            on_hello: Default::default(),
         }
+    }
+
+    /// Reports each new connection after `hello` (tuxhub sends `hub.apps`
+    /// then). The callback must not wait for this connection.
+    pub fn set_on_hello(&self, f: OnHello) {
+        *self.on_hello.lock().unwrap() = Some(f);
     }
 
     /// Socket of tool `id`.
@@ -1084,6 +1095,10 @@ impl Live {
             Ok(h) => {
                 let _ = conn.hello.set(h);
                 *current = Some(conn.clone());
+                let hook = self.on_hello.lock().unwrap().clone();
+                if let Some(hook) = hook {
+                    hook(id);
+                }
                 Ok(conn)
             }
             Err(e) => {
@@ -1795,6 +1810,21 @@ mod conn_tests {
             let _ = self.exit.send(true);
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    /// Systems hook: tuxhub learns of every new connection after `hello`
+    /// (to send `hub.apps`), once per connection.
+    #[tokio::test]
+    async fn new_connections_are_reported_after_hello() {
+        let app = TestApp::start(standard).await;
+        let (live, _) = app.live();
+        let seen: Arc<Mutex<Vec<String>>> = Default::default();
+        let sink = seen.clone();
+        live.set_on_hello(Arc::new(move |id: &str| sink.lock().unwrap().push(id.to_string())));
+        assert!(live.status("demo", "en").await.running);
+        assert!(live.status("demo", "en").await.running);
+        assert_eq!(*seen.lock().unwrap(), ["demo"]);
+        assert_eq!(app.methods(), ["hello"]);
     }
 
     async fn serve(

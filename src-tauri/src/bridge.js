@@ -12,6 +12,8 @@
 //   tuxhub.on("status", (params) => …)      // notifications from the process
 //   tuxhub.on("theme", ({ dark }) => …)     // light or dark appearance of tuxhub
 //   tuxhub.on("locale", ({ locale }) => …)  // user interface language, for example "en" or "de"
+//   tuxhub.on("files-dropped", ({ paths, x, y }) => …)  // files dropped on the page (regular
+//                                           // files that exist; x, y in the page's coordinates)
 (() => {
   if (window.tuxhub) return;
   const pending = new Map();

@@ -558,6 +558,7 @@ impl Host for HubHost<'_> {
         }
         *self.hub.settings.lock().unwrap() = settings;
         crate::shortcuts::rebind(self.app.clone());
+        crate::hub_apps::send_all(self.app);
         let _ = self.app.emit("hub-reloaded", ());
     }
 
