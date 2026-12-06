@@ -134,3 +134,16 @@ export function formatBytes(n: number, locale: string): string {
 
 /** At this size an added folder gets a warning. */
 export const LARGE_FOLDER = 1_000_000_000;
+
+/** The backup's key of an installed tool or app (as `item_key` in src-tauri/src/backup/collect.rs). */
+export function itemKey(tool: {
+  adopted?: boolean;
+  entry: { id: string; source: { type: string; flatpak_id?: string; package?: string; desktop_id?: string } };
+}): string {
+  const s = tool.entry.source;
+  if (!tool.adopted) return `tool.${tool.entry.id}`;
+  if (s.type === "flatpak" && s.flatpak_id) return `app.flatpak.${s.flatpak_id}`;
+  if ((s.type === "distro-package" || s.type === "system-package") && s.package) return `app.package.${s.package}`;
+  if (s.type === "launcher" && s.desktop_id) return `app.desktop.${s.desktop_id}`;
+  return `tool.${tool.entry.id}`;
+}

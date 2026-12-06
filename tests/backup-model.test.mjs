@@ -13,6 +13,7 @@ import {
   groupLabel,
   errorKey,
   formatBytes,
+  itemKey,
 } from "../src/lib/backup-model.ts";
 
 const tool = {
@@ -124,4 +125,12 @@ test("sizes read like the desktop shows them", () => {
   assert.equal(formatBytes(20480, "en"), "20.5 kB");
   assert.equal(formatBytes(1_234_000_000, "de"), "1,2 GB");
   assert.equal(formatBytes(-5, "en"), "0 B");
+});
+
+test("item keys match the backend", () => {
+  const src = (source, adopted = true, id = "local.x") => ({ adopted, entry: { id, source } });
+  assert.equal(itemKey(src({ type: "github-release" }, false, "push-to-mute")), "tool.push-to-mute");
+  assert.equal(itemKey(src({ type: "flatpak", flatpak_id: "com.discordapp.Discord" })), "app.flatpak.com.discordapp.Discord");
+  assert.equal(itemKey(src({ type: "distro-package", package: "dosbox-staging" })), "app.package.dosbox-staging");
+  assert.equal(itemKey(src({ type: "launcher", desktop_id: "steam.desktop" })), "app.desktop.steam.desktop");
 });

@@ -16,8 +16,17 @@
   import HubSettings from "$lib/HubSettings.svelte";
   import SelfUpdate from "$lib/SelfUpdate.svelte";
   import { loadPlatform } from "$lib/platform.svelte";
+  import RestoreView from "$lib/RestoreView.svelte";
+  import WelcomeView from "$lib/WelcomeView.svelte";
+  import { backupApi } from "$lib/backup-api";
+  import { dropState, listenDrops } from "$lib/drop.svelte";
 
-  type View = { kind: "workshop" } | { kind: "settings" } | { kind: "tool"; id: string };
+  type View =
+    | { kind: "workshop" }
+    | { kind: "settings" }
+    | { kind: "tool"; id: string }
+    | { kind: "welcome" }
+    | { kind: "restore"; file: string | null };
 
   let tools = $state<Tool[]>([]);
   let shortcuts = $state<ShortcutStatus | null>(null);
@@ -122,9 +131,13 @@
         },
       });
     }
-    refresh().then(() => {
-      if (tools.length) view = { kind: "tool", id: tools[0].entry.id };
+    refresh().then(async () => {
+      // A fresh tuxhub offers to restore a backup first.
+      if (!tools.length && (await backupApi.firstRun().catch(() => false))) view = { kind: "welcome" };
+      else if (tools.length && view.kind === "workshop") view = { kind: "tool", id: tools[0].entry.id };
     });
+    // A backup file dropped on the window opens the restore.
+    const stopDrops = listenDrops((file) => (view = { kind: "restore", file }));
     loadPlatform();
     loadApps();
     const stopWatching = watchApps();
@@ -134,6 +147,8 @@
       listen<Updates>("updates-changed", ({ payload }) => (updates = apps.updates = payload)),
       // Stored workshop entries were brought up to date (new texts, settings).
       listen("tools-changed", () => refresh()),
+      // A restore changed the hub's own files.
+      listen("hub-reloaded", () => refresh()),
       listen<ShortcutStatus>("shortcuts-changed", ({ payload }) => (shortcuts = payload)),
       // Keep the running state current when a tool process starts or exits.
       listen<{ addon: string; method: string }>("addon-event", ({ payload }) => {
@@ -144,6 +159,7 @@
     return () => {
       document.removeEventListener("dragstart", noNativeDrag);
       stopWatching();
+      stopDrops.then((f) => f());
       unlisten.forEach((u) => u.then((f) => f()));
     };
   });
@@ -238,7 +254,24 @@
     {#if view.kind === "workshop"}
       <Workshop onopen={open} onchanged={refresh} />
     {:else if view.kind === "settings"}
-      <HubSettings {shortcuts} onopen={open} onchanged={refresh} />
+      <HubSettings {shortcuts} onopen={open} onchanged={refresh} onrestore={() => (view = { kind: "restore", file: null })} />
+    {:else if view.kind === "welcome"}
+      <WelcomeView
+        onrestore={() => (view = { kind: "restore", file: null })}
+        onfresh={() => {
+          backupApi.firstRunDone();
+          view = { kind: "workshop" };
+        }}
+      />
+    {:else if view.kind === "restore"}
+      <RestoreView
+        file={view.file}
+        onclose={() => {
+          backupApi.firstRunDone();
+          refresh();
+          view = { kind: "settings" };
+        }}
+      />
     {:else if current}
       {#key current.entry.id}
         <ToolPage
@@ -277,6 +310,13 @@
   <div class="wa-visually-hidden" aria-live="polite">{hub.announcement}</div>
 </div>
 
+{#if dropState.restore}
+  <!-- A backup file is dragged over the window. -->
+  <div class="drop-restore" aria-hidden="true">
+    <span>{t("drop.restore")}</span>
+  </div>
+{/if}
+
 {#if drag.active && drag.from === "workshop"}
   <!-- The app being dragged, shaped like the sidebar row it becomes. -->
   <div
@@ -304,6 +344,20 @@
 
 
 <style>
+  .drop-restore {
+    position: fixed;
+    inset: var(--wa-space-s);
+    z-index: 1000;
+    display: grid;
+    place-items: center;
+    border: 3px dashed var(--wa-color-brand-border-normal);
+    border-radius: var(--wa-border-radius-l);
+    background: color-mix(in srgb, var(--wa-color-surface-default) 85%, transparent);
+    font-size: var(--wa-font-size-xl);
+    font-weight: var(--wa-font-weight-semibold);
+    color: var(--wa-color-brand-on-quiet);
+    pointer-events: none;
+  }
   .app {
     --side-w: 252px;
     display: grid;

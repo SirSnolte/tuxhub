@@ -30,6 +30,8 @@
   import { updateApp } from "./update";
   import type { RunState } from "./api";
   import type { MenuItem } from "./ToolMenu.svelte";
+  import AppBackupCard from "./AppBackupCard.svelte";
+  import { itemKey } from "./backup-model";
 
   let {
     tool,
@@ -521,6 +523,10 @@
       <p>{t("tool.noLauncher")}</p>
       <p class="muted">{describe(tool.entry)}</p>
     </wa-card>
+  {/if}
+
+  {#if tool.adopted && !tool.missing}
+    <AppBackupCard itemKey={itemKey(tool)} />
   {/if}
 
   {#if tool.entry.repo && !m.ui && !m.web_url && !embedded && !(livePage && liveRunning)}

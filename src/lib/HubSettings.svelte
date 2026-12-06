@@ -6,12 +6,14 @@
   import { selfUpdate } from "./self-update.svelte";
   import { checkedOf, valueOf } from "./wa";
   import { apps } from "./apps.svelte";
+  import BackupCard from "./BackupCard.svelte";
 
   let {
     shortcuts,
     onopen,
     onchanged,
-  }: { shortcuts: ShortcutStatus | null; onopen: (id: string) => void; onchanged: () => void } = $props();
+    onrestore,
+  }: { shortcuts: ShortcutStatus | null; onopen: (id: string) => void; onchanged: () => void; onrestore: () => void } = $props();
 
   let hs = $state<HubSettings | null>(null);
   let checking = $state(false);
@@ -120,6 +122,8 @@
       </div>
     {/if}
   </wa-card>
+
+  <BackupCard {onrestore} />
 
   <wa-card>
     <h2>{t("hub.selfUpdate")}</h2>
