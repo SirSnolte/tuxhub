@@ -27,6 +27,10 @@ impl Clients {
         self.0.lock().unwrap().retain(|(i, _)| *i != id);
     }
 
+    pub(crate) fn contains(&self, id: u64) -> bool {
+        self.0.lock().unwrap().iter().any(|(i, _)| *i == id)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.lock().unwrap().is_empty()
     }

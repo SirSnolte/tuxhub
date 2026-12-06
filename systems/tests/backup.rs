@@ -10,7 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const SQLITE: &[u8] = b"SQLite format 3\0rest of a database";
+use tuxhub_systems::history::History;
+
+const T0: i64 = 1_800_000_000_000;
 
 /// Fills a profile with one file of every group.
 fn fill(env: &Env) {
@@ -33,7 +35,14 @@ fn fill(env: &Env) {
     .unwrap();
     std::fs::write(cfg.join("scripts/rule-1/before.sh"), "#!/bin/sh\necho hi\n").unwrap();
     std::fs::create_dir_all(env.data_dir()).unwrap();
-    std::fs::write(env.data_dir().join("history.sqlite"), SQLITE).unwrap();
+    let mut h = History::open(&env.data_dir().join("history.sqlite"), T0);
+    h.event(
+        T0,
+        "drive-disconnected",
+        Some("drive:sdb"),
+        json!({ "name": "USB" }),
+    );
+    h.close();
 }
 
 /// All files below `dir`, relative, with their contents.
@@ -103,7 +112,10 @@ fn round_trip_into_an_empty_profile() {
         tree(&a.config_dir().join("scripts")),
         tree(&b.config_dir().join("scripts"))
     );
-    assert_eq!(tree(&a.data_dir()), tree(&b.data_dir()));
+    let events =
+        |env: &Env| History::open(&env.data_dir().join("history.sqlite"), T0).events(10, None);
+    assert_eq!(events(&a), events(&b));
+    assert_eq!(events(&b)[0]["data"]["name"], json!("USB"));
     // No leftovers of the import next to the files.
     let names: Vec<_> = std::fs::read_dir(b.config_dir())
         .unwrap()

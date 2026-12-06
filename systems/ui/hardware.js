@@ -1,0 +1,495 @@
+// Overview and hardware pages: tiles with live values, the PC summary, the
+// specs of each piece of hardware and its graph.
+
+"use strict";
+
+const ICONS = {
+  cpu: "cpu",
+  gpu: "monitor",
+  ram: "memory-stick",
+  module: "memory-stick",
+  drive: "hard-drive",
+  partition: "hard-drive",
+  network: "network",
+  sensors: "thermometer",
+  battery: "battery",
+};
+
+// Unit of each metric, for formatting.
+const METRIC_UNITS = {
+  usage: "%",
+  level: "%",
+  temp: "°C",
+  freq: "MHz",
+  vram: "bytes",
+  used: "bytes",
+  swap: "bytes",
+  free: "bytes",
+  read: "rate",
+  write: "rate",
+  rx: "rate",
+  tx: "rate",
+};
+
+const RANGES = [60, 3600, 86400, 604800];
+
+const hw = {
+  overview: null,
+  items: [],
+  summary: null,
+  // The open detail page: { id, item, metric, range, chart, timer }.
+  detail: null,
+};
+
+function icon(kind) {
+  return el("wa-icon", { src: `icons/${ICONS[kind] ?? "activity"}.svg`, ariaHidden: "true" });
+}
+
+function numberFormat(digits) {
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: digits });
+}
+
+function fmtBytes(n) {
+  if (n == null) return "–";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  let i = 0;
+  let v = Number(n);
+  while (Math.abs(v) >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${numberFormat(i === 0 ? 0 : 1).format(v)} ${units[i]}`;
+}
+
+function fmtUnit(value, unit) {
+  if (value == null || Number.isNaN(value)) return "–";
+  switch (unit) {
+    case "bytes":
+      return fmtBytes(value);
+    case "rate":
+      return `${fmtBytes(value)}/s`;
+    case "%":
+      return `${numberFormat(0).format(value)} %`;
+    case "°C":
+      return `${numberFormat(0).format(value)} °C`;
+    default:
+      return `${numberFormat(0).format(value)}${unit ? ` ${unit}` : ""}`;
+  }
+}
+
+function fmtMetric(metric, value) {
+  return fmtUnit(value, METRIC_UNITS[metric]);
+}
+
+function itemName(item) {
+  return STRINGS.en[`name.${item.id}`] ? t(`name.${item.id}`) : item.name;
+}
+
+// A spec value as text, translated where it is a fixed word.
+function fmtSpec(spec) {
+  if (spec.na) return t(`na.${spec.na}`);
+  const v = spec.value;
+  if (v && typeof v === "object") return `${v.label}: ${fmtUnit(v.value, spec.unit)}`;
+  if (typeof v === "boolean") return t(v ? "yes" : "no");
+  if (spec.unit === "bytes") return fmtBytes(v);
+  if (typeof v === "string" && STRINGS.en[`value.${v}`]) return t(`value.${v}`);
+  if (spec.unit) return `${numberFormat(1).format(v)} ${spec.unit}`;
+  return String(v);
+}
+
+function specLabel(key) {
+  return STRINGS.en[`spec.${key}`] ? t(`spec.${key}`) : key;
+}
+
+// A two-column table of specs.
+function specTable(specs) {
+  const rows = specs.map((s) =>
+    el(
+      "div",
+      { className: "spec-row" },
+      el("dt", { textContent: specLabel(s.key) }),
+      el("dd", { textContent: fmtSpec(s), className: s.na ? "muted" : "" }),
+    ),
+  );
+  return el("dl", { className: "specs" }, ...rows);
+}
+
+function specValue(item, key) {
+  return item.specs?.find((s) => s.key === key)?.value;
+}
+
+function latest(subject, metric) {
+  return hw.overview?.values?.values?.[subject]?.[metric] ?? null;
+}
+
+// ---------------------------------------------------------------- Overview
+
+function warningText(w) {
+  if (w.kind === "low-space") return t("warning.low-space", { name: w.name, free: fmtBytes(w.free) });
+  return t("warning.hot", { name: w.name, temp: fmtUnit(w.temp, "°C") });
+}
+
+function eventText(e) {
+  if (e.kind === "warning" && e.data) return warningText(e.data);
+  const base = STRINGS.en[`event.${e.kind}`] ? t(`event.${e.kind}`) : e.kind;
+  const subject = e.subject?.replace(/^drive:/, "");
+  return subject ? `${base}: ${subject}` : base;
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts);
+  const today = new Date().toDateString() === d.toDateString();
+  return new Intl.DateTimeFormat(locale, today ? { timeStyle: "short" } : { dateStyle: "short", timeStyle: "short" }).format(d);
+}
+
+function eventList(events) {
+  if (!events?.length) return el("p", { className: "muted", textContent: t("overview.events.none") });
+  return el(
+    "ul",
+    { className: "events" },
+    ...events.map((e) =>
+      el("li", {}, el("span", { className: "muted small", textContent: fmtTime(e.ts) }), el("span", { textContent: eventText(e) })),
+    ),
+  );
+}
+
+// Text of a tile: the main value and a detail line.
+function tileValues(item) {
+  const s = item.subject;
+  switch (item.kind) {
+    case "cpu":
+      return [fmtMetric("usage", latest(s, "usage")), item.na?.temp ? "" : fmtMetric("temp", latest(s, "temp"))];
+    case "gpu": {
+      const vramTotal = specValue(item, "vram");
+      const vram = latest(s, "vram");
+      const usage = item.na?.usage ? t(`na.${item.na.usage}`) : fmtMetric("usage", latest(s, "usage"));
+      const parts = [];
+      if (!item.na?.temp) parts.push(fmtMetric("temp", latest(s, "temp")));
+      if (vram != null && vramTotal) parts.push(`${fmtBytes(vram)} / ${fmtBytes(vramTotal)}`);
+      return [usage, parts.join(" · ")];
+    }
+    case "ram":
+      return [fmtBytes(latest(s, "used")), `/ ${fmtBytes(specValue(item, "total"))}`];
+    case "network":
+      return [`↓ ${fmtMetric("rx", latest(s, "rx"))}`, `↑ ${fmtMetric("tx", latest(s, "tx"))}`];
+    case "battery":
+      return [fmtMetric("level", latest(s, "level")), ""];
+    default:
+      return ["", ""];
+  }
+}
+
+function tile(item) {
+  const [main, detail] = tileValues(item);
+  const kindLabel = t(`kind.${item.kind}`);
+  return el(
+    "a",
+    { className: "tile", href: `#hardware/${item.id}`, dataset: { id: item.id } },
+    el("span", { className: "tile-head muted small" }, icon(item.kind), el("span", { textContent: kindLabel })),
+    el("strong", { className: "tile-value", textContent: main }),
+    el("span", { className: "tile-name", textContent: itemName(item) }),
+    el("span", { className: "muted small tile-detail", textContent: detail }),
+  );
+}
+
+// A bar of used and free space of a partition.
+function partitionBar(part, connected) {
+  const total = specValue(part, "size") ?? 0;
+  const free = part.subject ? latest(part.subject, "free") ?? specValue(part, "free") : specValue(part, "free");
+  const mount = specValue(part, "mount");
+  const used = free != null ? Math.max(0, total - free) : null;
+  const pct = used != null && total ? Math.round((used / total) * 100) : 0;
+  const label = mount ?? specValue(part, "device");
+  const detail = !connected
+    ? t("hardware.disconnected")
+    : free == null
+      ? t("hardware.notmounted")
+      : t("overview.free", { free: fmtBytes(free), total: fmtBytes(total) });
+  return el(
+    "a",
+    { className: "bar", href: `#hardware/${part.id}` },
+    el("span", { className: "wa-split" }, el("strong", { textContent: part.name === label ? label : `${part.name} · ${label}` }), el("span", { className: "muted small", textContent: detail })),
+    el("wa-progress-bar", { value: pct, className: pct >= 95 ? "full" : "", ariaLabel: `${label}: ${pct} %` }),
+  );
+}
+
+function renderOverview() {
+  const o = hw.overview;
+  const section = document.querySelector('[data-section="overview"]');
+  if (!o) return;
+  $("first-run").hidden = !o.first_run;
+  $("warnings").replaceChildren(
+    ...(o.warnings ?? []).map((w) =>
+      el(
+        "wa-callout",
+        { variant: "warning" },
+        el("wa-icon", { slot: "icon", src: "icons/triangle-alert.svg", ariaHidden: "true" }),
+        el("a", { href: `#hardware/${w.item}`, textContent: warningText(w) }),
+      ),
+    ),
+  );
+  const tiles = o.items.filter((i) => ["cpu", "gpu", "ram", "network", "battery"].includes(i.kind));
+  $("tiles").replaceChildren(...tiles.map(tile));
+  const bars = [];
+  for (const d of o.items.filter((i) => i.kind === "drive")) {
+    for (const p of d.partitions) {
+      if (specValue(p, "mount") || !d.connected) bars.push(partitionBar(p, d.connected));
+    }
+  }
+  $("drives").replaceChildren(...bars);
+  $("events").replaceChildren(eventList(o.events));
+  section.dataset.loaded = "";
+}
+
+// Updates the values in place, without rebuilding the page.
+function updateTiles() {
+  for (const node of document.querySelectorAll("#tiles .tile")) {
+    const item = hw.overview.items.find((i) => i.id === node.dataset.id);
+    if (!item) continue;
+    const [main, detail] = tileValues(item);
+    node.querySelector(".tile-value").textContent = main;
+    node.querySelector(".tile-detail").textContent = detail;
+  }
+}
+
+// ---------------------------------------------------------------- Hardware
+
+function findItem(items, id) {
+  for (const i of items) {
+    if (i.id === id) return i;
+    const c = findItem(i.children ?? [], id);
+    if (c) return c;
+  }
+  return null;
+}
+
+function hardwareRow(item) {
+  let detail = "";
+  if (item.kind === "drive") detail = fmtBytes(specValue(item, "size"));
+  else if (item.kind === "ram") detail = fmtBytes(specValue(item, "total"));
+  else if (item.kind === "network") detail = specValue(item, "addresses") ?? "";
+  else if (item.kind === "gpu") detail = specValue(item, "vendor") ?? "";
+  else if (item.kind === "cpu") detail = `${specValue(item, "cores") ?? "?"} / ${specValue(item, "threads") ?? "?"}`;
+  return el(
+    "a",
+    { href: `#hardware/${item.id}`, className: "row" },
+    icon(item.kind),
+    el(
+      "span",
+      { className: "row-text" },
+      el("strong", { textContent: itemName(item) }),
+      el("span", { className: "muted small", textContent: [t(`kind.${item.kind}`), detail].filter(Boolean).join(" · ") }),
+    ),
+    item.connected ? "" : el("wa-badge", { variant: "neutral", textContent: t("hardware.disconnected") }),
+  );
+}
+
+function renderHardwareList() {
+  const s = hw.summary;
+  if (!s) return;
+  const summary = s.system.slice();
+  const cpu = s.items.find((i) => i.kind === "cpu");
+  if (cpu) summary.push({ key: "kind.cpu", value: cpu.name });
+  for (const g of s.items.filter((i) => i.kind === "gpu")) summary.push({ key: "kind.gpu", value: g.name });
+  const ram = s.items.find((i) => i.kind === "ram");
+  if (ram) {
+    const type = specValue(ram, "type");
+    const speed = specValue(ram, "speed");
+    summary.push({ key: "kind.ram", value: [fmtBytes(specValue(ram, "total")), type, speed ? `${speed} MT/s` : ""].filter(Boolean).join(" · ") });
+  }
+  const table = el(
+    "dl",
+    { className: "specs" },
+    ...summary.map((x) =>
+      el("div", { className: "spec-row" }, el("dt", { textContent: x.key.startsWith("kind.") ? t(x.key) : specLabel(x.key) }), el("dd", { textContent: fmtSpec(x) })),
+    ),
+  );
+  $("hw-summary").replaceChildren(table);
+  $("hw-items").replaceChildren(...s.items.map(hardwareRow));
+}
+
+async function copySummary() {
+  const text = hw.summary?.text ?? "";
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch {
+    // Pages without the clipboard API: copy through a selected text field.
+    const area = el("textarea", { value: text });
+    document.body.append(area);
+    area.select();
+    ok = document.execCommand("copy");
+    area.remove();
+  }
+  const label = $("copy-label");
+  label.textContent = t(ok ? "hardware.copied" : "hardware.copy");
+  setTimeout(() => (label.textContent = t("hardware.copy")), 2000);
+}
+
+function radioGroup(id, label, options, value) {
+  return el(
+    "wa-radio-group",
+    { id, label, orientation: "horizontal", value: String(value) },
+    ...options.map(([v, text]) => el("wa-radio", { value: String(v), appearance: "button", textContent: text })),
+  );
+}
+
+function renderDetail() {
+  const d = hw.detail;
+  const box = $("hw-detail");
+  d?.chart?.destroy();
+  if (!d) return;
+  d.chart = null;
+  const item = d.item;
+  if (!item) {
+    box.replaceChildren(backLink(), el("p", { className: "muted", textContent: t("hardware.unknown") }));
+    return;
+  }
+  const head = el(
+    "div",
+    { className: "detail-head" },
+    icon(item.kind),
+    el("h1", { textContent: itemName(item) }),
+    item.connected ? "" : el("wa-badge", { variant: "neutral", textContent: t("hardware.disconnected") }),
+  );
+  const parts = [backLink(), head];
+
+  if (item.metrics?.length) {
+    d.metric ??= item.metrics[0];
+    const metricPicker = item.metrics.length > 1 ? radioGroup("metric", t("metric.label"), item.metrics.map((m) => [m, t(`metric.${m}`)]), d.metric) : "";
+    const rangePicker = radioGroup("range", t("range.label"), RANGES.map((r) => [r, t(`range.${r}`)]), d.range);
+    const graph = el("div", { className: "graph", id: "graph" });
+    const note = el("p", { className: "muted small", id: "graph-note" });
+    parts.push(
+      el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.graph") }), el("div", { className: "wa-cluster pickers" }, metricPicker, rangePicker), graph, note)),
+    );
+  }
+  parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t(item.kind === "sensors" ? "hardware.sensors" : "hardware.specs") }), specTable(item.specs))));
+
+  const children = item.children ?? [];
+  if (item.kind === "drive" && children.length) {
+    parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.partitions") }), ...children.map((c) => partitionBar(c, item.connected)))));
+  }
+  if (item.kind === "ram" && children.length) {
+    parts.push(
+      el(
+        "wa-card",
+        {},
+        el(
+          "div",
+          { className: "wa-stack" },
+          el("h2", { textContent: t("hardware.modules") }),
+          ...children.map((m) => el("div", { className: "wa-stack wa-gap-2xs" }, el("strong", { textContent: m.name }), specTable(m.specs))),
+        ),
+      ),
+    );
+  }
+  parts.push(
+    el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.properties") }), el("p", { className: "muted", textContent: t("hardware.properties.text") }))),
+  );
+  if (d.events?.length) {
+    parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.events") }), eventList(d.events))));
+  }
+  box.replaceChildren(...parts);
+
+  $("metric")?.addEventListener("change", (e) => {
+    d.metric = e.target.value;
+    loadGraph();
+  });
+  $("range")?.addEventListener("change", (e) => {
+    d.range = Number(e.target.value);
+    loadGraph();
+  });
+  if (item.metrics?.length) loadGraph();
+}
+
+function backLink() {
+  return el("a", { href: "#hardware", className: "back" }, el("wa-icon", { src: "icons/arrow-left.svg", ariaHidden: "true" }), el("span", { textContent: t("back") }));
+}
+
+async function loadGraph() {
+  const d = hw.detail;
+  if (!d?.item?.subject) return;
+  const metric = d.metric;
+  const note = $("graph-note");
+  d.chart?.destroy();
+  d.chart = null;
+  const container = $("graph");
+  container.replaceChildren();
+  const reason = d.item.na?.[metric];
+  if (reason) {
+    note.textContent = t(`na.${reason}`);
+    return;
+  }
+  d.chart = createChart(container, (v) => fmtMetric(metric, v));
+  const to = Date.now();
+  try {
+    const r = await tuxhub.call("systems.history.query", { subject: d.item.subject, metric, from: to - d.range * 1000, to });
+    if (hw.detail !== d || d.metric !== metric) return;
+    d.chart.setPoints(r.points);
+    note.textContent = r.points.length ? "" : t("hardware.nodata");
+  } catch (e) {
+    showError(e);
+  }
+}
+
+// ------------------------------------------------------------ Live values
+
+function onSamples(s) {
+  if (hw.overview) {
+    const values = hw.overview.values?.values ?? {};
+    Object.assign(values, s.values);
+    hw.overview.values = { ts: s.ts, values };
+    if (currentPage() === "overview") updateTiles();
+  }
+  const d = hw.detail;
+  if (d?.chart && d.range === 60 && d.item?.subject && !d.item.na?.[d.metric]) {
+    const v = s.values?.[d.item.subject]?.[d.metric];
+    if (v !== undefined) {
+      d.chart.append(s.ts, v, 60);
+      $("graph-note").textContent = "";
+    }
+  }
+}
+
+// Asks for the live values the visible page shows.
+async function subscribeFor(page, sub) {
+  let subjects = null;
+  if (page === "overview") subjects = ["*"];
+  if (page === "hardware" && sub && hw.detail?.item?.subject) subjects = [hw.detail.item.subject];
+  try {
+    if (subjects) await tuxhub.call("systems.subscribe", { subjects });
+    else await tuxhub.call("systems.unsubscribe");
+  } catch {
+    // The service is restarting; `load` subscribes again.
+  }
+}
+
+async function loadOverview() {
+  hw.overview = await tuxhub.call("systems.overview");
+  renderOverview();
+}
+
+async function loadHardware(sub) {
+  if (!sub) {
+    hw.detail?.chart?.destroy();
+    hw.detail = null;
+    hw.summary = await tuxhub.call("systems.specs");
+    renderHardwareList();
+    return;
+  }
+  let item = null;
+  let events = [];
+  try {
+    const r = await tuxhub.call("systems.hardware.get", { id: sub });
+    item = r.item;
+    events = r.events;
+  } catch {
+    item = null;
+  }
+  const keep = hw.detail?.id === sub ? hw.detail : null;
+  hw.detail?.chart?.destroy();
+  hw.detail = { id: sub, item, events, metric: keep?.metric ?? null, range: keep?.range ?? 60, chart: null };
+  renderDetail();
+}

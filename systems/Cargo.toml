@@ -12,11 +12,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+sysinfo = { version = "0.40", default-features = false, features = ["component", "disk", "network", "system"] }
 tao = "0.37"
 wry = "0.57"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+zbus = { version = "6.1", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.6"
@@ -27,7 +30,10 @@ windows-sys = { version = "0.61", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_IO",
+  "Win32_System_Performance",
   "Win32_System_Pipes",
+  "Win32_System_Power",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",

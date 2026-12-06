@@ -2,10 +2,13 @@
 
 pub mod backup;
 pub mod client;
+pub mod collect;
 pub mod config;
 pub mod daemon;
+pub mod history;
 pub mod integration;
 pub mod live;
+pub(crate) mod monitor;
 pub mod paths;
 pub mod platform;
 pub mod service;

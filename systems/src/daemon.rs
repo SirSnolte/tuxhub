@@ -12,6 +12,7 @@ use crate::backup::{self, Roots};
 use crate::config::{self, Document, Settings};
 use crate::integration;
 use crate::live::{self, Failure};
+use crate::monitor::Monitor;
 use crate::platform::{self, InstanceLock, Listener, Stream};
 use crate::service::{Clients, Writer, read_line};
 use serde_json::{Value, json};
@@ -223,11 +224,13 @@ struct Service {
     automations: Document,
     clients: Clients,
     exe: Exe,
+    monitor: Monitor,
 }
 
 impl Service {
     fn new(roots: Roots, clients: Clients) -> Self {
         let mut service = Self {
+            monitor: Monitor::new(&roots.data),
             settings: Settings::default(),
             programs: Document::default(),
             automations: Document::default(),
@@ -250,7 +253,7 @@ impl Service {
     /// executable was replaced and the service should restart itself.
     fn run(&mut self, rx: Receiver<Msg>) -> bool {
         loop {
-            let next = self.exe.checked + EXE_CHECK_INTERVAL;
+            let next = (self.exe.checked + EXE_CHECK_INTERVAL).min(self.monitor.next_due());
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(Msg::Terminate) | Err(RecvTimeoutError::Disconnected) => return false,
                 Ok(Msg::Request {
@@ -263,6 +266,11 @@ impl Service {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            self.monitor.tick(
+                Duration::from_millis(self.settings.sample_interval_ms),
+                self.settings.history_days,
+                &self.clients,
+            );
             if Instant::now() >= self.exe.checked + EXE_CHECK_INTERVAL {
                 self.exe.checked = Instant::now();
                 if self.exe.replaced() {
@@ -305,17 +313,22 @@ impl Service {
         })
     }
 
-    /// Counts for the overview; the live tiles follow with the collectors.
+    /// Hardware, live values, warnings and recent events for the overview.
     fn overview(&self) -> Value {
-        json!({
-            "programs": self.programs.items.len(),
-            "automations": self.automations.items.len(),
-            "first_run": self.programs.items.is_empty() && self.automations.items.is_empty(),
-        })
+        let mut out = self.monitor.overview();
+        out["programs"] = json!(self.programs.items.len());
+        out["automations"] = json!(self.automations.items.len());
+        out["first_run"] =
+            json!(self.programs.items.is_empty() && self.automations.items.is_empty());
+        out
     }
 
     fn import(&mut self, params: &Value) -> Result<Value, Failure> {
-        let result = backup::import(&self.roots, params)?;
+        // The history file may be replaced: close it first.
+        self.monitor.close_history();
+        let result = backup::import(&self.roots, params);
+        self.monitor.reopen_history();
+        let result = result?;
         let old = self.settings.clone();
         self.reload();
         let values = live::values(&self.settings);
@@ -333,6 +346,9 @@ impl Service {
     }
 
     fn request(&mut self, client: u64, method: &str, params: Value) -> Result<Value, Failure> {
+        if let Some(result) = self.monitor.request(client, method, &params) {
+            return result;
+        }
         let locale = || params.get("locale").and_then(Value::as_str).unwrap_or("en");
         match method {
             "hello" => live::hello(&params),

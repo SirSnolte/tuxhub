@@ -301,8 +301,11 @@ fn export_group(g: Group, roots: &Roots, dir: &Path) -> io::Result<Count> {
             }
         }
         Group::History => {
-            if target.is_file() {
-                count.copy(&target, &dir.join(g.file_name()))?;
+            // A consistent copy, also while the service writes to it.
+            let out = dir.join(g.file_name());
+            if crate::history::export_file(&target, &out)? {
+                count.files += 1;
+                count.bytes += std::fs::metadata(&out)?.len();
             }
         }
     }

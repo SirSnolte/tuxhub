@@ -206,6 +206,32 @@ impl Conn {
         .unwrap()
     }
 
+    /// Waits at most `wait` for the next notification named `method`.
+    pub fn next_note(&mut self, method: &str, wait: Duration) -> Option<Value> {
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            self.stream
+                .set_read_timeout(Some(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(1)),
+                ))
+                .unwrap();
+            let msg = self.read()?;
+            if msg["method"] == method {
+                self.stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                return Some(msg["params"].clone());
+            }
+            self.notes.push(msg);
+        }
+        self.stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        None
+    }
+
     /// Notifications named `method` received within `wait`.
     pub fn notes(&mut self, method: &str, wait: Duration) -> Vec<Value> {
         self.stream.set_read_timeout(Some(wait)).unwrap();

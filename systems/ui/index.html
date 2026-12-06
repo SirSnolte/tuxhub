@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Systems</title>
     <link rel="stylesheet" href="vendor/webawesome.css" />
+    <link rel="stylesheet" href="vendor/uplot.css" />
     <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="vendor/webawesome.js"></script>
@@ -56,18 +57,30 @@
 
           <section data-section="overview" hidden>
             <h1 data-i18n="nav.overview"></h1>
-            <wa-card class="empty-state">
-              <div class="wa-stack wa-align-items-center">
-                <wa-icon class="empty-icon" src="icons/activity.svg" aria-hidden="true"></wa-icon>
-                <h2 data-i18n="overview.empty.title"></h2>
-                <p class="muted" data-i18n="overview.empty.text"></p>
-                <div class="wa-cluster wa-justify-content-center">
-                  <wa-button variant="brand" href="#programs">
-                    <wa-icon slot="start" src="icons/plus.svg" aria-hidden="true"></wa-icon>
-                    <span data-i18n="overview.empty.add"></span>
-                  </wa-button>
-                  <wa-button appearance="outlined" href="#hardware" data-i18n="overview.empty.hardware"></wa-button>
+            <div class="wa-stack wa-gap-s" id="warnings"></div>
+            <wa-card class="first-run" id="first-run" hidden>
+              <div class="wa-split">
+                <div class="wa-stack wa-gap-2xs">
+                  <h2 data-i18n="overview.empty.title"></h2>
+                  <p class="muted" data-i18n="overview.empty.text"></p>
                 </div>
+                <wa-button variant="brand" href="#programs">
+                  <wa-icon slot="start" src="icons/plus.svg" aria-hidden="true"></wa-icon>
+                  <span data-i18n="overview.empty.add"></span>
+                </wa-button>
+              </div>
+            </wa-card>
+            <div class="tiles" id="tiles"></div>
+            <wa-card>
+              <div class="wa-stack">
+                <h2 data-i18n="overview.drives"></h2>
+                <div class="wa-stack" id="drives"></div>
+              </div>
+            </wa-card>
+            <wa-card>
+              <div class="wa-stack">
+                <h2 data-i18n="overview.events"></h2>
+                <div id="events"></div>
               </div>
             </wa-card>
           </section>
@@ -89,15 +102,23 @@
           </section>
 
           <section data-section="hardware" hidden>
-            <h1 data-i18n="nav.hardware"></h1>
-            <wa-card class="empty-state">
-              <div class="wa-stack wa-align-items-center">
-                <wa-icon class="empty-icon" src="icons/hard-drive.svg" aria-hidden="true"></wa-icon>
-                <h2 data-i18n="hardware.empty.title"></h2>
-                <p class="muted" data-i18n="hardware.empty.text"></p>
-                <p class="muted small" data-i18n="soon"></p>
-              </div>
-            </wa-card>
+            <div class="wa-stack" id="hw-list">
+              <h1 data-i18n="nav.hardware"></h1>
+              <wa-card>
+                <div class="wa-stack">
+                  <div class="wa-split">
+                    <h2 data-i18n="hardware.summary"></h2>
+                    <wa-button size="s" appearance="outlined" id="copy-summary">
+                      <wa-icon slot="start" src="icons/copy.svg" aria-hidden="true"></wa-icon>
+                      <span id="copy-label" data-i18n="hardware.copy"></span>
+                    </wa-button>
+                  </div>
+                  <div id="hw-summary"></div>
+                </div>
+              </wa-card>
+              <div class="list" id="hw-items"></div>
+            </div>
+            <div class="wa-stack" id="hw-detail" hidden></div>
           </section>
 
           <section data-section="automations" hidden>
@@ -136,6 +157,10 @@
         </main>
       </div>
     </div>
+    <script src="vendor/uplot.js"></script>
+    <script src="strings.js"></script>
+    <script src="chart.js"></script>
+    <script src="hardware.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

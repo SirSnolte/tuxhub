@@ -45,9 +45,10 @@ fn a_new_profile_has_an_empty_overview() {
     let env = Env::new("overview");
     let _service = env.daemon();
     let mut c = env.connect();
+    let o = c.call("systems.overview", json!({})).unwrap();
     assert_eq!(
-        c.call("systems.overview", json!({})).unwrap(),
-        json!({ "programs": 0, "automations": 0, "first_run": true })
+        (&o["programs"], &o["automations"], &o["first_run"]),
+        (&json!(0), &json!(0), &json!(true))
     );
 }
 
@@ -335,4 +336,88 @@ fn install_and_uninstall_without_tuxhub() {
     }
     assert!(!config.join("tuxhub-systems").exists());
     assert!(std::os::unix::net::UnixStream::connect(env.socket()).is_err());
+}
+
+/// M2: hardware list and details, live values for subscribers, history,
+/// events and the `specs` command.
+#[test]
+fn hardware_live_values_and_history() {
+    let env = Env::new("hardware");
+    let _service = env.daemon();
+    let mut c = env.connect();
+    let items = c.call("systems.hardware.list", json!({})).unwrap()["items"].clone();
+    let kinds: Vec<&str> = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["kind"].as_str().unwrap())
+        .collect();
+    assert!(
+        kinds.contains(&"cpu") && kinds.contains(&"ram"),
+        "{kinds:?}"
+    );
+    let cpu = c
+        .call("systems.hardware.get", json!({ "id": "cpu" }))
+        .unwrap();
+    assert_eq!(cpu["item"]["subject"], json!("cpu"));
+    let e = c
+        .call("systems.hardware.get", json!({ "id": "nope" }))
+        .unwrap_err();
+    assert_eq!(e["field"], json!("id"));
+
+    // Subscribers get the values of their subjects every sample.
+    c.call("systems.subscribe", json!({ "subjects": ["cpu"] }))
+        .unwrap();
+    c.next_note("samples", Duration::from_secs(3))
+        .expect("no samples");
+    let last = &c
+        .next_note("samples", Duration::from_secs(3))
+        .expect("no samples");
+    assert!(last["values"]["cpu"]["usage"].is_number(), "{last}");
+    assert!(last["values"].get("ram").is_none());
+    let e = c
+        .call("systems.subscribe", json!({ "subjects": "cpu" }))
+        .unwrap_err();
+    assert_eq!(e["field"], json!("subjects"));
+    c.call("systems.unsubscribe", json!({})).unwrap();
+
+    let now = last["ts"].as_i64().unwrap();
+    let points = c
+        .call(
+            "systems.history.query",
+            json!({ "subject": "cpu", "metric": "usage", "from": now - 60_000, "to": now }),
+        )
+        .unwrap();
+    assert!(!points["points"].as_array().unwrap().is_empty());
+    let e = c
+        .call(
+            "systems.history.query",
+            json!({ "subject": "cpu", "metric": "usage", "from": now, "to": now - 1 }),
+        )
+        .unwrap_err();
+    assert_eq!(e["field"], json!("from"));
+
+    let events = c.call("systems.events.query", json!({})).unwrap();
+    assert!(
+        events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "service-started")
+    );
+    let overview = c.call("systems.overview", json!({})).unwrap();
+    assert!(
+        overview["values"]["values"]["cpu"].is_object(),
+        "{overview}"
+    );
+    assert!(overview["warnings"].is_array());
+
+    let (ok, out, _) = env.run(&["specs"]);
+    assert!(
+        ok && out.contains("[cpu]") && out.contains("kernel"),
+        "{out}"
+    );
+    let (ok, out, _) = env.run(&["specs", "--json"]);
+    let json: Value = serde_json::from_str(&out).unwrap();
+    assert!(ok && json["items"].is_array());
 }

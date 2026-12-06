@@ -24,6 +24,13 @@ enum Command {
     Daemon,
     /// Show whether the service runs
     Status,
+    /// Print the specs of this PC: system, mainboard, processor, graphics,
+    /// memory, drives and network
+    Specs {
+        /// As JSON instead of text
+        #[arg(long)]
+        json: bool,
+    },
     /// Back up or restore the settings, programs, automations and scripts
     Backup {
         #[command(subcommand)]
@@ -104,6 +111,20 @@ fn run(cmd: Command) -> io::Result<()> {
                 s["version"].as_str().unwrap_or("?"),
                 s["os"].as_str().unwrap_or("?")
             );
+            Ok(())
+        }
+        Command::Specs { json } => {
+            let specs = client::request("systems.specs", Value::Null)?;
+            if json {
+                let out = serde_json::to_string_pretty(&json!({
+                    "system": specs["system"],
+                    "items": specs["items"],
+                }))
+                .map_err(io::Error::other)?;
+                println!("{out}");
+            } else {
+                print!("{}", specs["text"].as_str().unwrap_or_default());
+            }
             Ok(())
         }
         Command::Backup { action } => backup_command(action),
