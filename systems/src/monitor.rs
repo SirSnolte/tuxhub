@@ -7,6 +7,7 @@ use crate::collect::{self, Collector, Item, Metrics, Snapshot, Spec};
 use crate::engine::{Event, World, model::ProgramEvent};
 use crate::history::{self, History};
 use crate::live::{Failure, on_field};
+use crate::platform::ExitWatch;
 use crate::programs::{Detection, Program};
 use crate::service::Clients;
 use serde_json::{Value, json};
@@ -51,6 +52,17 @@ pub struct Monitor {
     seen: BTreeSet<String>,
     /// Starts and ends since the automations last looked.
     changes: Vec<Event>,
+    /// Start of the current run and the watch for a crash.
+    current: BTreeMap<String, (i64, ExitWatch)>,
+    /// Ended programs whose core dump may still come.
+    ended: Vec<(String, ExitWatch, Instant)>,
+    online: Option<bool>,
+    latency: BTreeMap<String, Option<f64>>,
+    /// Addresses each program of `watch_connections` used in this run.
+    remotes: BTreeMap<String, BTreeSet<String>>,
+    /// Network bytes per program from the helper, and when they were read.
+    traffic: (Instant, BTreeMap<String, f64>),
+    rates: BTreeMap<String, (f64, f64)>,
 }
 
 impl Monitor {
@@ -99,6 +111,13 @@ impl Monitor {
             runs: BTreeMap::new(),
             seen: BTreeSet::new(),
             changes: Vec::new(),
+            current: BTreeMap::new(),
+            ended: Vec::new(),
+            online: None,
+            latency: BTreeMap::new(),
+            remotes: BTreeMap::new(),
+            traffic: (t, BTreeMap::new()),
+            rates: BTreeMap::new(),
         }
     }
 
@@ -153,6 +172,10 @@ impl Monitor {
             };
             match (running, self.runs.get(&p.id).copied()) {
                 (true, None) => {
+                    if let Some((pid, _)) = t.pids.iter().min_by_key(|(_, start)| *start) {
+                        self.current
+                            .insert(p.id.clone(), (snap.ts_ms, ExitWatch::new(*pid)));
+                    }
                     if known {
                         self.changes.push(change(ProgramEvent::Started));
                     }
@@ -170,6 +193,9 @@ impl Monitor {
                 }
                 (false, Some(id)) => {
                     self.changes.push(change(ProgramEvent::Exited));
+                    if let Some((_, watch)) = self.current.remove(&p.id) {
+                        self.ended.push((p.id.clone(), watch, Instant::now()));
+                    }
                     self.runs.remove(&p.id);
                     self.history.run_ended(id, snap.ts_ms);
                     let e = self.history.event(
@@ -184,6 +210,28 @@ impl Monitor {
                 _ => {}
             }
         }
+        // A core dump is written a moment after the end.
+        let mut crashed = Vec::new();
+        self.ended.retain(|(p, w, t)| {
+            let crash = w.crashed();
+            if crash {
+                crashed.push(p.clone());
+            }
+            !crash && t.elapsed() < Duration::from_secs(10)
+        });
+        for p in crashed {
+            self.changes.push(Event::Program {
+                program: p.clone(),
+                event: ProgramEvent::Crashed,
+                pid: None,
+            });
+            self.log(
+                "program-crashed",
+                &format!("prog:{p}"),
+                json!({ "name": self.program_name(&p) }),
+                clients,
+            );
+        }
         // Programs removed from the list end their run too.
         let ids: BTreeSet<&str> = self.programs.iter().map(|p| p.id.as_str()).collect();
         let gone: Vec<(String, i64)> = self
@@ -197,6 +245,108 @@ impl Monitor {
             self.runs.remove(&k);
             self.history.run_ended(id, snap.ts_ms);
         }
+    }
+
+    pub fn set_latency(&mut self, l: BTreeMap<String, Option<f64>>) {
+        self.latency = l;
+    }
+
+    pub fn program_name(&self, id: &str) -> String {
+        self.programs
+            .iter()
+            .find(|p| p.id == id)
+            .map_or_else(|| id.into(), |p| p.name.clone())
+    }
+
+    /// Start of the local day.
+    fn today() -> i64 {
+        let now = collect::now_ms();
+        now - i64::from(crate::platform::local_time().minute) * 60_000 - now.rem_euclid(60_000)
+    }
+
+    /// Run time of a program today, or in its current run.
+    pub fn used_ms(&self, id: &str, per_run: bool) -> i64 {
+        let now = collect::now_ms();
+        if per_run {
+            return self.current.get(id).map_or(0, |(start, _)| now - start);
+        }
+        self.history.runtime_since(id, Self::today(), now)
+    }
+
+    /// Tells days, or runs, apart.
+    pub fn period(&self, id: &str, per_run: bool) -> i64 {
+        if per_run {
+            self.current.get(id).map_or(0, |(s, _)| *s)
+        } else {
+            i64::from(crate::platform::local_time().day)
+        }
+    }
+
+    /// Main processes of a program started after its first one: same
+    /// program file, not started by the program itself.
+    pub fn later_instances(&self, id: &str) -> Vec<u32> {
+        let pids: BTreeSet<u32> = self.program_pids(id).into_iter().map(|(p, _)| p).collect();
+        let mut roots: Vec<&Proc> = self
+            .procs
+            .iter()
+            .filter(|p| {
+                p.own && pids.contains(&p.pid) && p.parent.is_none_or(|q| !pids.contains(&q))
+            })
+            .collect();
+        roots.sort_by_key(|p| (p.start, p.pid));
+        let Some(first) = roots.first().copied() else {
+            return Vec::new();
+        };
+        roots
+            .iter()
+            .skip(1)
+            .filter(|p| p.exe == first.exe && p.name == first.name)
+            .map(|p| p.pid)
+            .collect()
+    }
+
+    /// Looks for connections of these programs to new addresses.
+    pub fn watch_connections(&mut self, programs: &BTreeSet<String>) {
+        self.remotes.retain(|p, _| programs.contains(p));
+        for p in programs {
+            let pids: Vec<u32> = self.program_pids(p).into_iter().map(|(p, _)| p).collect();
+            if pids.is_empty() {
+                self.remotes.remove(p);
+                continue;
+            }
+            let first = !self.remotes.contains_key(p);
+            let seen = self.remotes.entry(p.clone()).or_default();
+            for c in collect::conns::of(&pids) {
+                let remote = c.remote.rsplit_once(':').map_or("", |(a, _)| a).to_string();
+                let local = ["0.0.0.0", "[::]", "127.", "[::1]"]
+                    .iter()
+                    .any(|l| remote.starts_with(l));
+                if !local && !remote.is_empty() && seen.insert(remote.clone()) && !first {
+                    self.changes.push(Event::Connection {
+                        program: p.clone(),
+                        remote,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Network use per program, from the counters of the helper.
+    pub fn set_traffic(&mut self, bytes: BTreeMap<String, f64>) {
+        let seconds = self.traffic.0.elapsed().as_secs_f64().max(0.1);
+        self.rates = bytes
+            .iter()
+            .map(|(p, b)| {
+                let before = self.traffic.1.get(p).copied().unwrap_or(*b);
+                // Means per second of each minute, so times 60.
+                let today = self
+                    .history
+                    .sum_since(&format!("prog:{p}"), "net", Self::today())
+                    * 60.0;
+                (p.clone(), ((b - before).max(0.0) / seconds, today))
+            })
+            .collect();
+        self.traffic = (Instant::now(), bytes);
     }
 
     /// Program starts and ends since the last call.
@@ -390,6 +540,22 @@ impl Monitor {
         self.clock = (snap.ts_ms, Instant::now());
         let mut snap = snap;
         self.track(&mut snap, clients);
+        for (host, ms) in &self.latency {
+            snap.subjects
+                .insert(format!("ping:{host}"), Metrics::from([("latency", *ms)]));
+        }
+        for (p, (rate, today)) in &self.rates {
+            if let Some(m) = snap.subjects.get_mut(&format!("prog:{p}")) {
+                m.insert("net", Some(*rate));
+                m.insert("data", Some(*today));
+            }
+        }
+        let online = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|s| s.connect("192.0.2.1:9"))
+            .is_ok();
+        if self.online.replace(online).is_some_and(|o| o != online) {
+            self.changes.push(Event::Network(online));
+        }
         self.history.record(&snap);
         self.warn(&snap, clients);
         self.subs.retain(|id, _| clients.contains(*id));
@@ -628,5 +794,13 @@ impl World for Monitor {
 
     fn value(&self, subject: &str, metric: &str) -> Option<f64> {
         self.last.get(subject, metric)
+    }
+
+    fn online(&self) -> bool {
+        self.online.unwrap_or(true)
+    }
+
+    fn on_battery(&self) -> bool {
+        collect::on_battery()
     }
 }

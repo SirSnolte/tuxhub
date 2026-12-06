@@ -1,0 +1,262 @@
+//! Client of the privileged helper (`helper/`), and its setup. Everything
+//! else works without it.
+
+use crate::engine::model::NetMode;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+#[path = "../helper/rules.rs"]
+pub mod rules;
+
+/// Shown when the helper is not set up.
+pub const MISSING: &str = "needs-helper";
+
+#[cfg(unix)]
+fn request(r: &rules::Request) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    let stream = std::os::unix::net::UnixStream::connect(rules::SOCKET).map_err(|_| MISSING)?;
+    let t = Some(std::time::Duration::from_secs(5));
+    let _ = (stream.set_read_timeout(t), stream.set_write_timeout(t));
+    let mut line = serde_json::to_string(r).map_err(|e| e.to_string())?;
+    line.push('\n');
+    let text = |e: std::io::Error| format!("helper: {e}");
+    (&stream).write_all(line.as_bytes()).map_err(text)?;
+    let mut answer = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut answer)
+        .map_err(text)?;
+    let v: Value = serde_json::from_str(&answer).map_err(|e| format!("helper: {e}"))?;
+    match v["error"].as_str() {
+        Some(e) => Err(format!("helper: {e}")),
+        None => Ok(v["result"].clone()),
+    }
+}
+
+/// `{state: "ready" | "missing" | "outdated" | "unsupported", version}`.
+pub fn status() -> Value {
+    #[cfg(unix)]
+    return match request(&rules::Request::Status {}) {
+        Ok(v) if v["protocol"] == json!(rules::PROTOCOL) => {
+            json!({ "state": "ready", "version": v["version"] })
+        }
+        Ok(v) => json!({ "state": "outdated", "version": v["version"] }),
+        Err(e) if e == MISSING => json!({ "state": "missing" }),
+        Err(e) => json!({ "state": "missing", "error": e }),
+    };
+    #[cfg(windows)]
+    json!({ "state": "unsupported" })
+}
+
+/// Sets the network rules of all programs. Connections that are already
+/// open do not belong to the program's scope; they are found by their port.
+#[cfg(unix)]
+pub fn apply_net(list: &[(&str, NetMode, &[u32])]) -> Result<(), String> {
+    let rules = list
+        .iter()
+        .map(|(key, mode, pids)| {
+            let port = |c: &crate::collect::conns::Connection| {
+                c.local.rsplit(':').next()?.parse::<u16>().ok()
+            };
+            let open = if *mode == NetMode::Count {
+                Vec::new()
+            } else {
+                crate::collect::conns::of(pids)
+            };
+            let ports = |protocol: &str| {
+                let mut p: Vec<u16> = open
+                    .iter()
+                    .filter(|c| c.protocol == protocol)
+                    .filter_map(port)
+                    .filter(|p| *p != 0)
+                    .collect();
+                p.sort_unstable();
+                p.dedup();
+                p
+            };
+            rules::Rule {
+                key: key.to_string(),
+                mode: match mode {
+                    NetMode::Block => rules::Net::Block,
+                    NetMode::Lan => rules::Net::Lan,
+                    NetMode::Count => rules::Net::Count,
+                },
+                tcp: ports("tcp"),
+                udp: ports("udp"),
+            }
+        })
+        .collect();
+    request(&rules::Request::Apply { rules }).map(|_| ())
+}
+
+#[cfg(windows)]
+pub fn apply_net(list: &[(&str, NetMode, &[u32])]) -> Result<(), String> {
+    if list.is_empty() {
+        Ok(())
+    } else {
+        Err(MISSING.into())
+    }
+}
+
+/// Bytes sent and received per program: `{<id>: {out, in}}`.
+pub fn counters() -> Option<Value> {
+    #[cfg(unix)]
+    return request(&rules::Request::Counters {}).ok();
+    #[cfg(windows)]
+    None
+}
+
+/// The helper program next to this one.
+fn program() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let p = exe.parent()?.join("tuxhub-systems-helper");
+    p.is_file().then_some(p)
+}
+
+const UNIT: &str = "[Unit]
+Description=Systems helper (network rules for programs)
+
+[Service]
+ExecStart=/usr/local/libexec/tuxhub-systems-helper
+Restart=on-failure
+RuntimeDirectory=tuxhub-systems-helper
+RuntimeDirectoryMode=0755
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+";
+
+/// The fixed script that installs the helper; the program file and the
+/// user id are arguments, the unit comes on standard input.
+const SETUP: &str = r#"set -eu
+install -D -m 0755 -o root -g root -- "$1" /usr/local/libexec/tuxhub-systems-helper
+cat > /etc/systemd/system/tuxhub-systems-helper.service
+touch /etc/tuxhub-systems-helper.conf
+grep -qx -- "$2" /etc/tuxhub-systems-helper.conf || echo "$2" >> /etc/tuxhub-systems-helper.conf
+chmod 0644 /etc/tuxhub-systems-helper.conf /etc/systemd/system/tuxhub-systems-helper.service
+if command -v restorecon >/dev/null; then restorecon /usr/local/libexec/tuxhub-systems-helper /etc/systemd/system/tuxhub-systems-helper.service; fi
+systemctl daemon-reload
+systemctl enable tuxhub-systems-helper.service
+systemctl restart tuxhub-systems-helper.service
+"#;
+
+const REMOVE: &str = "systemctl disable --now tuxhub-systems-helper.service || true
+rm -f /etc/systemd/system/tuxhub-systems-helper.service /etc/tuxhub-systems-helper.conf /usr/local/libexec/tuxhub-systems-helper
+nft delete table inet tuxhub_systems 2>/dev/null || true
+systemctl daemon-reload
+";
+
+/// Installs the helper. Asks for the password in a system dialog.
+pub fn setup() -> Result<(), String> {
+    if cfg!(windows) {
+        return Err("The helper is not available on Windows yet.".into());
+    }
+    let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
+    as_root(SETUP, &[program.as_path(), Path::new(&own_uid())], UNIT)
+}
+
+/// Removes the helper, its rules and its files.
+pub fn remove() -> Result<(), String> {
+    if status()["state"] == "missing" && !Path::new("/etc/tuxhub-systems-helper.conf").exists() {
+        return Ok(());
+    }
+    as_root(REMOVE, &[], "")
+}
+
+fn own_uid() -> String {
+    #[cfg(unix)]
+    // SAFETY: getuid cannot fail.
+    return unsafe { libc::getuid() }.to_string();
+    #[cfg(windows)]
+    String::new()
+}
+
+fn as_root(script: &str, args: &[&Path], input: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("pkexec")
+        .args(["/bin/sh", "-c", script, "sh"])
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let _ = child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(input.as_bytes());
+    match child.wait() {
+        Ok(s) if s.success() => Ok(()),
+        _ => Err("cancelled or failed".into()),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::rules::*;
+
+    fn rule(key: &str, mode: Net, tcp: &[u16]) -> (u32, Rule) {
+        (
+            1000,
+            Rule {
+                key: key.into(),
+                mode,
+                tcp: tcp.into(),
+                udp: vec![],
+            },
+        )
+    }
+
+    #[test]
+    fn the_table_is_replaced_as_a_whole_and_covers_open_connections() {
+        let t = table(&[
+            rule("my-app", Net::Block, &[4000, 4001]),
+            rule("b", Net::Lan, &[]),
+            rule("c", Net::Count, &[1]),
+        ]);
+        assert!(t.starts_with("table inet tuxhub_systems\ndelete table inet tuxhub_systems\n"));
+        let scope =
+            "user.slice/user-1000.slice/user@1000.service/app.slice/tuxhub-prog-my-app.scope";
+        assert!(t.contains(&format!(
+            "oifname != \"lo\" socket cgroupv2 level 5 \"{scope}\" reject"
+        )));
+        assert!(t.contains("meta skuid 1000 tcp sport { 4000, 4001 } reject"));
+        assert!(t.contains("ip daddr != { 10.0.0.0/8") && t.contains("ip6 daddr != { fe80::/10"));
+        assert!(!t.contains("sport { 1 }") && t.contains("counter name \"out_1000_c\""));
+        assert!(!table(&[]).contains("chain"));
+    }
+
+    #[test]
+    fn requests_are_a_fixed_list() {
+        for ok in [
+            r#"{"command":"status"}"#,
+            r#"{"command":"net.apply","rules":[{"key":"a","mode":"block"}]}"#,
+        ] {
+            assert!(serde_json::from_str::<Request>(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            r#"{"command":"run","path":"/x"}"#,
+            r#"{"command":"net.apply","rules":[{"key":"a","mode":"block","path":"x"}]}"#,
+            r#"{"command":"net.apply","rules":[{"key":"a","mode":"open"}]}"#,
+        ] {
+            assert!(serde_json::from_str::<Request>(bad).is_err(), "{bad}");
+        }
+        assert!(valid_key("my-app") && !valid_key("a\"b") && !valid_key("../x") && !valid_key(""));
+    }
+}

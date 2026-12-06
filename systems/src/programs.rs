@@ -114,6 +114,18 @@ impl Program {
         }
     }
 
+    /// Id of its menu entry on Linux, if it is known.
+    pub fn menu_entry(&self) -> Option<String> {
+        let hub = self.hub_key.as_deref().and_then(|k| {
+            k.strip_prefix("app.desktop.")
+                .or(k.strip_prefix("app.flatpak."))
+        });
+        match &self.linux {
+            Some(Detection::Desktop(id) | Detection::Flatpak(id)) => Some(id.clone()),
+            _ => hub.map(str::to_string),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), Failure> {
         if !valid_id(&self.id) {
             return Err(on_field("id", "invalid id"));

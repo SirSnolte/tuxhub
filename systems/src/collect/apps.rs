@@ -186,7 +186,7 @@ fn data_dirs() -> Vec<PathBuf> {
 }
 
 /// The desktop entries of the menu: `(id, path)`, the user's first.
-fn desktop_files() -> Vec<(String, PathBuf)> {
+pub fn desktop_files() -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     for dir in data_dirs() {
         let Ok(entries) = std::fs::read_dir(dir.join("applications")) else {
@@ -199,6 +199,8 @@ fn desktop_files() -> Vec<(String, PathBuf)> {
             };
             if let Some(id) = name.strip_suffix(".desktop")
                 && !out.iter().any(|(i, _)| i == id)
+                // Copies that start through Systems are not the original.
+                && !crate::redirect::is_copy(&path)
             {
                 out.push((id.to_string(), path));
             }

@@ -519,6 +519,45 @@ pub fn terminate(pid: u32) {
         .status();
 }
 
+/// Ends a process at once.
+pub fn kill(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Tells after the end of a process whether it crashed: its exit code is
+/// an error status of the system.
+pub struct ExitWatch(Option<OwnedHandle>);
+
+impl ExitWatch {
+    pub fn new(pid: u32) -> Self {
+        // SAFETY: the handle is checked and owned.
+        Self(unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            (!h.is_null()).then(|| OwnedHandle::from_raw_handle(h))
+        })
+    }
+
+    pub fn crashed(&self) -> bool {
+        self.0.as_ref().is_some_and(|h| {
+            let mut code = 0u32;
+            // SAFETY: the handle is valid while it is owned.
+            let ok = unsafe {
+                windows_sys::Win32::System::Threading::GetExitCodeProcess(
+                    h.as_raw_handle(),
+                    &mut code,
+                )
+            };
+            // 0xC000013A is Ctrl+C, no crash.
+            ok != 0 && code >= 0xC000_0000 && code != 0xC000_013A
+        })
+    }
+}
+
 /// Opens an `https://` link in the browser.
 pub fn open_url(url: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;

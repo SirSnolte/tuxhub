@@ -7,6 +7,14 @@ license = "MIT"
 authors = ["SirSnolte"]
 repository = "https://github.com/SirSnolte/tuxhub-systems"
 
+[[bin]]
+name = "tuxhub-systems"
+path = "src/main.rs"
+
+[[bin]]
+name = "tuxhub-systems-helper"
+path = "helper/main.rs"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,6 +41,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_IO",
+  "Win32_System_JobObjects",
   "Win32_System_Performance",
   "Win32_System_Pipes",
   "Win32_System_Power",

@@ -136,6 +136,48 @@ pub fn terminate(pid: u32) {
     }
 }
 
+/// Ends a process at once.
+pub fn kill(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        // SAFETY: kill has no memory effects.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// Tells after the end of a process whether it crashed: systemd stored a
+/// core dump `core.<name>.<uid>.<boot>.<pid>.<time>` since it was watched.
+pub struct ExitWatch(u32, u128);
+
+fn micros() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros())
+}
+
+impl ExitWatch {
+    pub fn new(pid: u32) -> Self {
+        // The time in the name is cut to the second.
+        Self(pid, micros().saturating_sub(1_000_000))
+    }
+
+    pub fn crashed(&self) -> bool {
+        std::fs::read_dir("/var/lib/systemd/coredump")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                let name = e.file_name();
+                let mut f = name
+                    .to_str()
+                    .unwrap_or_default()
+                    .rsplit('.')
+                    .skip_while(|p| p.parse::<u128>().is_err());
+                let time = f.next().and_then(|t| t.parse::<u128>().ok());
+                time.is_some_and(|t| t >= self.1) && f.next() == Some(&self.0.to_string())
+            })
+    }
+}
+
 /// Opens an `https://` link in the browser.
 pub fn open_url(url: &str) {
     if url.starts_with("https://") {

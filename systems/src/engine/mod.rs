@@ -2,6 +2,7 @@
 //! is the case (`World`), so every rule can be tested without a clock.
 
 pub mod model;
+pub mod state;
 
 use model::{Automation, Condition, ProgramEvent, Trigger, minutes};
 use std::collections::{HashMap, VecDeque};
@@ -26,6 +27,12 @@ pub trait World {
     fn local(&self) -> LocalTime;
     fn running(&self, program: &str) -> bool;
     fn value(&self, subject: &str, metric: &str) -> Option<f64>;
+    fn online(&self) -> bool {
+        true
+    }
+    fn on_battery(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +41,12 @@ pub enum Event {
         program: String,
         event: ProgramEvent,
         pid: Option<u32>,
+    },
+    Network(bool),
+    /// A program connected to a new address.
+    Connection {
+        program: String,
+        remote: String,
     },
     Login,
 }
@@ -45,6 +58,15 @@ pub struct Fire {
     pub event: String,
     pub program: Option<String>,
     pub pid: Option<u32>,
+}
+
+pub fn event_name(e: ProgramEvent) -> &'static str {
+    match e {
+        ProgramEvent::BeforeStart => "before_start",
+        ProgramEvent::Started => "started",
+        ProgramEvent::Exited => "exited",
+        ProgramEvent::Crashed => "crashed",
+    }
 }
 
 fn within(v: Option<f64>, above: Option<f64>, below: Option<f64>) -> bool {
@@ -72,6 +94,8 @@ pub fn holds(c: &Condition, w: &dyn World) -> bool {
             above,
             below,
         } => within(w.value(subject, metric), *above, *below),
+        Condition::Battery {} => w.on_battery(),
+        Condition::Online {} => w.online(),
         Condition::Any { of } => of.iter().any(|c| holds(c, w)),
         Condition::Not { of } => !of.iter().any(|c| holds(c, w)),
     }
@@ -105,6 +129,7 @@ impl Engine {
         let last = self.last.replace(local);
         let mut out = Vec::new();
         for a in list.iter().filter(|a| a.enabled) {
+            let Some(when) = &a.when else { continue };
             let mut fires = Vec::new();
             let fire = |event: &str| Fire {
                 automation: a.id.clone(),
@@ -112,7 +137,7 @@ impl Engine {
                 program: None,
                 pid: None,
             };
-            for (i, t) in a.when.triggers.iter().enumerate() {
+            for (i, t) in when.triggers.iter().enumerate() {
                 match t {
                     Trigger::Program { program, event } => {
                         for e in events {
@@ -124,17 +149,29 @@ impl Engine {
                                 && p == program
                                 && ev == event
                             {
-                                let name = if *ev == ProgramEvent::Started {
-                                    "started"
-                                } else {
-                                    "exited"
-                                };
+                                let name = event_name(*ev);
                                 fires.push(Fire {
                                     program: Some(p.clone()),
                                     pid: *pid,
                                     ..fire(name)
                                 });
                             }
+                        }
+                    }
+                    Trigger::Network { connected }
+                        if events.contains(&Event::Network(*connected)) =>
+                    {
+                        fires.push(fire(if *connected { "online" } else { "offline" }));
+                    }
+                    Trigger::Connection { program } => {
+                        // Several at once are one message.
+                        if events.iter().any(
+                            |e| matches!(e, Event::Connection { program: p, .. } if p == program),
+                        ) {
+                            fires.push(Fire {
+                                program: Some(program.clone()),
+                                ..fire("connection")
+                            });
                         }
                     }
                     Trigger::Login {} if events.contains(&Event::Login) => {
@@ -167,10 +204,10 @@ impl Engine {
                             fires.push(fire("threshold"));
                         }
                     }
-                    Trigger::Login {} | Trigger::Manual {} => {}
+                    Trigger::Network { .. } | Trigger::Login {} | Trigger::Manual {} => {}
                 }
             }
-            if !fires.is_empty() && a.when.conditions.iter().all(|c| holds(c, w)) {
+            if !fires.is_empty() && when.conditions.iter().all(|c| holds(c, w)) {
                 out.extend(fires);
             }
         }

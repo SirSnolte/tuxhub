@@ -32,7 +32,111 @@ pub struct Automation {
     pub subject: Option<String>,
     #[serde(default)]
     pub mode: Mode,
-    pub when: When,
+    /// When something happens, then do something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<When>,
+    /// While the conditions hold, keep a state; it is undone afterwards.
+    #[serde(default, rename = "while", skip_serializing_if = "Option::is_none")]
+    pub hold: Option<While>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct While {
+    /// All of them must hold; none means always.
+    #[serde(default)]
+    pub conditions: Vec<Condition>,
+    pub keep: Vec<Keep>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Low,
+    BelowNormal,
+    AboveNormal,
+    High,
+}
+
+/// Network access of a program, the strictest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetMode {
+    Block,
+    /// Only the home network.
+    Lan,
+    /// Everything; the amount of data is counted.
+    Count,
+}
+
+/// Power profiles that can be held for a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Profile {
+    PowerSaver,
+    Performance,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Keep {
+    RamLimit {
+        program: String,
+        bytes: u64,
+    },
+    /// Share of the whole processor in percent.
+    CpuLimit {
+        program: String,
+        percent: u32,
+    },
+    CpuCores {
+        program: String,
+        cores: Vec<u16>,
+    },
+    Priority {
+        program: String,
+        level: Priority,
+    },
+    Network {
+        program: String,
+        mode: NetMode,
+    },
+    /// The program is closed as soon as it starts.
+    BlockStart {
+        program: String,
+    },
+    /// Only the first instance stays.
+    SingleInstance {
+        program: String,
+    },
+    /// Closes the program after some minutes per day or per run.
+    TimeLimit {
+        program: String,
+        minutes: u32,
+        #[serde(default)]
+        per_run: bool,
+    },
+    PowerProfile {
+        profile: Profile,
+    },
+    KeepAwake {},
+    DoNotDisturb {},
+    /// Switches a tuxhub tool on.
+    Tool {
+        tool: String,
+    },
+    /// Keeps what the program prints, when it starts through Systems.
+    CaptureOutput {
+        program: String,
+    },
+    /// Shows the program on the overview.
+    Pin {
+        program: String,
+    },
+    /// Measures the latency to a host.
+    Ping {
+        host: String,
+    },
 }
 
 /// What happens when an automation fires while it still runs.
@@ -62,10 +166,13 @@ pub struct When {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum ProgramEvent {
+    /// Before a start through the menu, tuxhub or Systems.
+    BeforeStart,
     Started,
     Exited,
+    Crashed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,6 +199,10 @@ pub enum Trigger {
         #[serde(default)]
         for_s: u32,
     },
+    /// The PC gets or loses its network.
+    Network { connected: bool },
+    /// A program connects to an address it did not use in this run.
+    Connection { program: String },
     /// The service starts, usually at login.
     Login {},
     /// Only by hand: button or command line.
@@ -112,6 +223,10 @@ pub enum Condition {
     Weekday {
         days: Vec<u8>,
     },
+    /// The PC runs on battery.
+    Battery {},
+    /// The PC has a network.
+    Online {},
     Value {
         subject: String,
         metric: String,
@@ -141,6 +256,9 @@ pub enum Action {
         file: String,
         #[serde(default = "default_timeout")]
         timeout_s: u32,
+        /// Before a start: the program only starts if this succeeds.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        required: bool,
     },
     Notify {
         title: String,
@@ -215,6 +333,7 @@ impl Condition {
                 f,
                 "a value needs one limit",
             ),
+            Condition::Battery {} | Condition::Online {} => Ok(()),
             Condition::Any { of } | Condition::Not { of } => {
                 check(
                     !of.is_empty() && of.len() <= MAX_LIST && depth < MAX_DEPTH,
@@ -227,22 +346,9 @@ impl Condition {
     }
 }
 
-impl Automation {
-    pub fn validate(&self) -> Result<(), Failure> {
-        check(valid_id(&self.id), "id", "invalid id")?;
-        check(
-            !self.name.trim().is_empty() && self.name.len() <= 128,
-            "name",
-            "the name must have 1 to 128 characters",
-        )?;
-        for (field, v) in [("property", &self.property), ("subject", &self.subject)] {
-            check(
-                v.as_ref().is_none_or(|v| !v.is_empty() && v.len() <= 128),
-                field,
-                "too long or empty",
-            )?;
-        }
-        let w = &self.when;
+impl When {
+    fn validate(&self) -> Result<(), Failure> {
+        let w = self;
         check(
             (1..=MAX_LIST).contains(&w.triggers.len()),
             "triggers",
@@ -280,14 +386,19 @@ impl Automation {
                     f,
                     "a threshold needs one limit and at most one day",
                 )?,
-                Trigger::Login {} | Trigger::Manual {} => {}
+                Trigger::Connection { program } => {
+                    check(valid_id(program), f, "unknown program id")?
+                }
+                Trigger::Network { .. } | Trigger::Login {} | Trigger::Manual {} => {}
             }
         }
         w.conditions.iter().try_for_each(|c| c.validate(0))?;
         for a in &w.actions {
             let f = "actions";
             match a {
-                Action::RunFile { file, timeout_s } => check(
+                Action::RunFile {
+                    file, timeout_s, ..
+                } => check(
                     crate::backup::valid_file_name(file) && (1..=86_400).contains(timeout_s),
                     f,
                     "invalid file name or time limit",
@@ -310,22 +421,118 @@ impl Automation {
         }
         Ok(())
     }
+}
+
+/// A host name or address, safe as an argument.
+pub fn valid_host(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>().is_ok()
+        || (host.len() <= 253
+            && host.split('.').all(|l| {
+                (1..=63).contains(&l.len())
+                    && !l.starts_with('-')
+                    && !l.ends_with('-')
+                    && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }))
+}
+
+impl Keep {
+    /// The program it is about.
+    pub fn program(&self) -> Option<&str> {
+        match self {
+            Keep::RamLimit { program, .. }
+            | Keep::CpuLimit { program, .. }
+            | Keep::CpuCores { program, .. }
+            | Keep::Priority { program, .. }
+            | Keep::Network { program, .. }
+            | Keep::BlockStart { program }
+            | Keep::SingleInstance { program }
+            | Keep::TimeLimit { program, .. }
+            | Keep::CaptureOutput { program }
+            | Keep::Pin { program } => Some(program),
+            _ => None,
+        }
+    }
+}
+
+impl While {
+    fn validate(&self) -> Result<(), Failure> {
+        check(
+            self.conditions.len() <= MAX_LIST,
+            "conditions",
+            "at most 32 conditions",
+        )?;
+        self.conditions.iter().try_for_each(|c| c.validate(0))?;
+        check(
+            (1..=MAX_LIST).contains(&self.keep.len()),
+            "keep",
+            "1 to 32 states are needed",
+        )?;
+        for k in &self.keep {
+            check(
+                k.program().is_none_or(valid_id),
+                "keep",
+                "unknown program id",
+            )?;
+            let (ok, why) = match k {
+                Keep::RamLimit { bytes, .. } => {
+                    ((64 << 20..=1 << 50).contains(bytes), "at least 64 MiB")
+                }
+                Keep::CpuLimit { percent, .. } => ((1..=100).contains(percent), "1 to 100 percent"),
+                Keep::CpuCores { cores, .. } => (
+                    (1..=1024).contains(&cores.len()) && cores.iter().all(|c| *c < 1024),
+                    "choose at least one core",
+                ),
+                Keep::TimeLimit { minutes, .. } => {
+                    ((1..=1440).contains(minutes), "1 to 1440 minutes")
+                }
+                Keep::Tool { tool } => (valid_id(tool), "unknown tool id"),
+                Keep::Ping { host } => (valid_host(host), "invalid host name"),
+                _ => (true, ""),
+            };
+            check(ok, "keep", why)?;
+        }
+        Ok(())
+    }
+}
+
+impl Automation {
+    pub fn validate(&self) -> Result<(), Failure> {
+        check(valid_id(&self.id), "id", "invalid id")?;
+        check(
+            !self.name.trim().is_empty() && self.name.len() <= 128,
+            "name",
+            "the name must have 1 to 128 characters",
+        )?;
+        for (field, v) in [("property", &self.property), ("subject", &self.subject)] {
+            check(
+                v.as_ref().is_none_or(|v| !v.is_empty() && v.len() <= 128),
+                field,
+                "too long or empty",
+            )?;
+        }
+        match (&self.when, &self.hold) {
+            (Some(w), None) => w.validate(),
+            (None, Some(h)) => h.validate(),
+            _ => Err(on_field("when", "either `when` or `while` is needed")),
+        }
+    }
 
     /// Reads one automation strictly. The error names the part at fault.
     pub fn parse(value: &Value) -> Result<Self, Failure> {
-        if let Some(when) = value.get("when") {
-            // Find the list with an unknown type, for a useful `field`.
-            fn part<T: serde::de::DeserializeOwned>(
-                when: &Value,
-                key: &str,
-            ) -> Result<(), Failure> {
-                match when.get(key) {
-                    None => Ok(()),
-                    Some(v) => serde_json::from_value::<Vec<T>>(v.clone())
-                        .map(|_| ())
-                        .map_err(|e| on_field(key, e.to_string())),
-                }
+        fn part<T: serde::de::DeserializeOwned>(of: &Value, key: &str) -> Result<(), Failure> {
+            match of.get(key) {
+                None => Ok(()),
+                Some(v) => serde_json::from_value::<Vec<T>>(v.clone())
+                    .map(|_| ())
+                    .map_err(|e| on_field(key, e.to_string())),
             }
+        }
+        if let Some(hold) = value.get("while") {
+            part::<Condition>(hold, "conditions")?;
+            part::<Keep>(hold, "keep")?;
+        }
+        if let Some(when) = value.get("when") {
+            // The list with an unknown type gives a useful `field`.
             part::<Trigger>(when, "triggers")?;
             part::<Condition>(when, "conditions")?;
             part::<Action>(when, "actions")?;

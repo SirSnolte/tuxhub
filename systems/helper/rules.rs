@@ -1,0 +1,112 @@
+// Requests to the helper and the firewall table it writes. Shared by the
+// helper and its client.
+
+use serde::{Deserialize, Serialize};
+
+pub const SOCKET: &str = "/run/tuxhub-systems-helper/helper.sock";
+/// Raised when the requests change.
+pub const PROTOCOL: u32 = 1;
+pub const MAX_RULES: usize = 500;
+
+/// Everything the helper can do.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "command", deny_unknown_fields)]
+pub enum Request {
+    #[serde(rename = "status")]
+    Status {},
+    /// Replaces all network rules of the calling user.
+    #[serde(rename = "net.apply")]
+    Apply { rules: Vec<Rule> },
+    /// Bytes sent and received per program since the rules exist.
+    #[serde(rename = "net.counters")]
+    Counters {},
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Net {
+    Block,
+    Lan,
+    Count,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// Id of the program; its scope follows from it and the user.
+    pub key: String,
+    pub mode: Net,
+    /// Local ports of connections that were open before the program was
+    /// moved into its scope.
+    #[serde(default)]
+    pub tcp: Vec<u16>,
+    #[serde(default)]
+    pub udp: Vec<u16>,
+}
+
+pub fn valid_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && !key.starts_with('-')
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The scope of a program below `/sys/fs/cgroup`.
+pub fn cgroup(uid: u32, key: &str) -> String {
+    format!("user.slice/user-{uid}.slice/user@{uid}.service/app.slice/tuxhub-prog-{key}.scope")
+}
+
+const LAN4: &str =
+    "{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 }";
+const LAN6: &str = "{ fe80::/10, fc00::/7, ff00::/8 }";
+
+/// The complete table for `nft -f`, replacing the old one in one step.
+/// `rules` are checked and their scopes exist.
+pub fn table(rules: &[(u32, Rule)]) -> String {
+    let out = String::from("table inet tuxhub_systems\ndelete table inet tuxhub_systems\n");
+    if rules.is_empty() {
+        return out;
+    }
+    let (mut counters, mut output, mut input) = (String::new(), String::new(), String::new());
+    for (uid, r) in rules {
+        let name = format!("{uid}_{}", r.key.replace('-', "_"));
+        let scope = format!("socket cgroupv2 level 5 \"{}\"", cgroup(*uid, &r.key));
+        counters += &format!("  counter out_{name} {{ }}\n  counter in_{name} {{ }}\n");
+        input += &format!("    iifname != \"lo\" {scope} counter name \"in_{name}\"\n");
+        let mut who = vec![scope];
+        for (protocol, ports) in [("tcp", &r.tcp), ("udp", &r.udp)] {
+            if !ports.is_empty() && r.mode != Net::Count {
+                let list: Vec<String> = ports.iter().map(u16::to_string).collect();
+                who.push(format!(
+                    "meta skuid {uid} {protocol} sport {{ {} }}",
+                    list.join(", ")
+                ));
+            }
+        }
+        for w in who {
+            match r.mode {
+                Net::Block => {
+                    output +=
+                        &format!("    oifname != \"lo\" {w} reject with icmpx admin-prohibited\n")
+                }
+                Net::Lan => {
+                    output += &format!(
+                        "    oifname != \"lo\" ip daddr != {LAN4} {w} reject with icmpx admin-prohibited\n"
+                    );
+                    output += &format!(
+                        "    oifname != \"lo\" ip6 daddr != {LAN6} {w} reject with icmpx admin-prohibited\n"
+                    );
+                }
+                Net::Count => {}
+            }
+            if w.starts_with("socket") {
+                output += &format!("    oifname != \"lo\" {w} counter name \"out_{name}\"\n");
+            }
+        }
+    }
+    out + &format!(
+        "table inet tuxhub_systems {{\n{counters}  chain output {{\n    type filter hook output priority -5; policy accept;\n{output}  }}\n  \
+         chain input {{\n    type filter hook input priority -5; policy accept;\n{input}  }}\n}}\n"
+    )
+}

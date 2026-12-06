@@ -31,6 +31,29 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Start a program through Systems: first its automations, then the
+    /// command after `--`
+    #[command(hide = true)]
+    Launch {
+        id: String,
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
+    },
+    /// List the programs, or add one by its program file or menu entry
+    Programs {
+        #[command(subcommand)]
+        action: ListAction,
+    },
+    /// List the automations, or run one
+    Automations {
+        #[command(subcommand)]
+        action: RunAction,
+    },
+    /// Set up, check or remove the helper for network rules
+    Helper {
+        #[command(subcommand)]
+        action: HelperAction,
+    },
     /// Back up or restore the settings, programs, automations and scripts
     Backup {
         #[command(subcommand)]
@@ -48,6 +71,27 @@ enum Command {
         #[arg(long)]
         purge: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum ListAction {
+    List,
+    Add { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum RunAction {
+    List,
+    Run { id: String },
+}
+
+#[derive(Subcommand)]
+enum HelperAction {
+    /// Install it (asks for the administrator password)
+    Setup,
+    Status,
+    /// Remove it with all its rules
+    Remove,
 }
 
 #[derive(Subcommand)]
@@ -127,6 +171,47 @@ fn run(cmd: Command) -> io::Result<()> {
             }
             Ok(())
         }
+        Command::Launch { id, command } => tuxhub_systems::launch::run(&id, &command),
+        Command::Programs { action } => match action {
+            ListAction::List => print_list("systems.programs.list", "programs"),
+            ListAction::Add { file } => {
+                let file = std::path::absolute(file)?;
+                let r = client::request("systems.programs.add_file", json!({ "path": file }))?;
+                println!("{}", r["program"]["id"].as_str().unwrap_or_default());
+                Ok(())
+            }
+        },
+        Command::Automations { action } => match action {
+            RunAction::List => print_list("systems.automations.list", "automations"),
+            RunAction::Run { id } => {
+                let r = client::request("systems.automations.run", json!({ "id": id }))?;
+                println!(
+                    "{}",
+                    if r["started"] == json!(true) {
+                        "Started."
+                    } else {
+                        "Still running."
+                    }
+                );
+                Ok(())
+            }
+        },
+        Command::Helper { action } => {
+            match action {
+                HelperAction::Setup => tuxhub_systems::helper::setup().map_err(io::Error::other)?,
+                HelperAction::Remove => {
+                    tuxhub_systems::helper::remove().map_err(io::Error::other)?
+                }
+                HelperAction::Status => {}
+            }
+            println!(
+                "{}",
+                tuxhub_systems::helper::status()["state"]
+                    .as_str()
+                    .unwrap_or_default()
+            );
+            Ok(())
+        }
         Command::Backup { action } => backup_command(action),
         Command::Install { force } => {
             let dir = integration::install(force)?;
@@ -141,6 +226,21 @@ fn run(cmd: Command) -> io::Result<()> {
             Ok(())
         }
     }
+}
+
+/// Prints id, state and name of each entry.
+fn print_list(method: &str, key: &str) -> io::Result<()> {
+    let r = client::request(method, Value::Null)?;
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    for x in r[key].as_array().into_iter().flatten() {
+        println!(
+            "{:<32} {:<12} {}",
+            text(&x["id"]),
+            text(&x["state"]),
+            text(&x["name"])
+        );
+    }
+    Ok(())
 }
 
 /// Runs a backup request through the running service, so its clients show

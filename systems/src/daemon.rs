@@ -11,6 +11,7 @@
 use crate::backup::{self, Roots};
 use crate::collect::apps;
 use crate::config::{self, Document, Settings};
+use crate::enforce::Enforcer;
 use crate::engine::{
     self, Engine, Fire,
     model::{self, Action, Automation},
@@ -23,6 +24,7 @@ use crate::programs::{self, Program};
 use crate::runner::{self, Report, Runner};
 use crate::service::{Clients, Writer, read_line};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufReader, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -246,6 +248,17 @@ impl Exe {
 
 // ---------------------------------------------------------------- Service
 
+/// A start through Systems that waits for its actions and limits.
+struct Launch {
+    program: String,
+    pid: u32,
+    /// Automations that still run, and whether the start needs them.
+    waiting: HashMap<String, bool>,
+    end: Instant,
+    limits: Option<Receiver<()>>,
+    refused: Option<&'static str>,
+}
+
 struct Service {
     roots: Roots,
     settings: Settings,
@@ -256,6 +269,14 @@ struct Service {
     engine: Engine,
     runner: Runner,
     send: runner::Send,
+    enforcer: Enforcer,
+    launches: HashMap<u64, Launch>,
+    next_launch: u64,
+    /// When slower checks are due: connections, traffic, menu entries.
+    checked: Instant,
+    entries: Instant,
+    /// Programs whose menu entry cannot start through Systems.
+    no_entry: Vec<String>,
     clients: Clients,
     exe: Exe,
     monitor: Monitor,
@@ -272,6 +293,12 @@ impl Service {
             engine: Engine::default(),
             runner: Runner::default(),
             send,
+            enforcer: Enforcer::new(),
+            launches: HashMap::new(),
+            next_launch: 0,
+            checked: Instant::now(),
+            entries: Instant::now(),
+            no_entry: Vec::new(),
             roots,
             clients,
             exe: Exe::new(),
@@ -296,6 +323,7 @@ impl Service {
         for a in &self.automations {
             self.engine.reset(&a.id);
         }
+        self.sync_entries();
     }
 
     /// Processes messages until the service ends. Returns true if the
@@ -328,6 +356,7 @@ impl Service {
             for f in fires {
                 self.fire(f);
             }
+            self.enforce();
             if Instant::now() >= self.exe.checked + EXE_CHECK_INTERVAL {
                 self.exe.checked = Instant::now();
                 if self.exe.replaced() {
@@ -375,6 +404,14 @@ impl Service {
         let mut out = self.monitor.overview();
         out["programs"] = json!(self.programs.len());
         out["automations"] = json!(self.automations.len() + self.broken.len());
+        out["pinned"] = json!(self.enforcer.desired.pinned);
+        out["rules"] = json!(
+            self.automations
+                .iter()
+                .filter(|a| self.enforcer.desired.active.contains(&a.id))
+                .map(|a| json!({ "id": a.id, "name": a.name }))
+                .collect::<Vec<_>>()
+        );
         out["first_run"] = json!(self.programs.is_empty() && self.automations.is_empty());
         out
     }
@@ -430,6 +467,219 @@ impl Service {
         true
     }
 
+    /// Applies the "While … keep …" automations.
+    fn enforce(&mut self) {
+        let desired = engine::state::resolve(&self.automations, &self.monitor);
+        if desired.active != self.enforcer.desired.active {
+            self.clients.notify("automations-changed", json!({}));
+        }
+        self.enforcer
+            .update(desired, &mut self.monitor, &self.clients);
+        if self.checked.elapsed() >= Duration::from_secs(5) {
+            self.checked = Instant::now();
+            let triggers = self
+                .automations
+                .iter()
+                .filter(|a| a.enabled)
+                .flat_map(|a| a.when.iter().flat_map(|w| &w.triggers));
+            let watched: BTreeSet<String> = triggers
+                .filter_map(|t| match t {
+                    model::Trigger::Connection { program } => Some(program.clone()),
+                    _ => None,
+                })
+                .collect();
+            self.monitor.watch_connections(&watched);
+            for p in self.enforcer.desired.capture.clone() {
+                // Programs append, so cutting the file is safe.
+                if let Some(path) = self.output_file(&p)
+                    && std::fs::metadata(&path).is_ok_and(|m| m.len() > 10 << 20)
+                    && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path)
+                {
+                    let _ = f.set_len(0);
+                }
+            }
+            let mut bytes = BTreeMap::new();
+            if self
+                .enforcer
+                .desired
+                .limits
+                .values()
+                .any(|l| l.net.is_some())
+                && let Some(Value::Object(c)) = crate::helper::counters()
+            {
+                let sum =
+                    |v: &Value| v["in"].as_f64().unwrap_or(0.0) + v["out"].as_f64().unwrap_or(0.0);
+                bytes = c.iter().map(|(k, v)| (k.clone(), sum(v))).collect();
+            }
+            self.monitor.set_traffic(bytes);
+        }
+        if self.entries.elapsed() >= Duration::from_secs(60) {
+            // An update may have changed the original entries.
+            self.sync_entries();
+        }
+    }
+
+    /// Lets programs that need it start through Systems from the menu.
+    fn sync_entries(&mut self) {
+        self.entries = Instant::now();
+        if cfg!(windows) {
+            return;
+        }
+        use model::{Keep, NetMode, ProgramEvent, Trigger};
+        let mut ids = BTreeSet::new();
+        for a in self.automations.iter().filter(|a| a.enabled) {
+            for t in a.when.iter().flat_map(|w| &w.triggers) {
+                if let Trigger::Program {
+                    program,
+                    event: ProgramEvent::BeforeStart,
+                } = t
+                {
+                    ids.insert(program.clone());
+                }
+            }
+            for k in a.hold.iter().flat_map(|h| &h.keep) {
+                let needs = match k {
+                    Keep::Network { mode, .. } => *mode != NetMode::Count,
+                    Keep::BlockStart { .. } | Keep::CaptureOutput { .. } => true,
+                    _ => false,
+                };
+                ids.extend(k.program().filter(|_| needs).map(str::to_string));
+            }
+        }
+        let wanted: Vec<(String, Option<String>)> = self
+            .programs
+            .iter()
+            .filter(|p| ids.contains(&p.id))
+            .map(|p| (p.id.clone(), p.menu_entry()))
+            .collect();
+        match std::env::current_exe().and_then(|exe| crate::redirect::sync(&wanted, &exe)) {
+            Ok(failed) => self.no_entry = failed,
+            Err(e) => eprintln!("menu entries: {e}"),
+        }
+    }
+
+    /// Hotkeys for automations that run by hand.
+    fn shortcuts(&self) -> Value {
+        let manual = |a: &&Automation| {
+            a.enabled
+                && a.when
+                    .iter()
+                    .any(|w| w.triggers.contains(&model::Trigger::Manual {}))
+        };
+        self.automations
+            .iter()
+            .filter(manual)
+            .map(|a| json!({ "id": a.id, "label": a.name, "shortcut": "" }))
+            .collect()
+    }
+
+    /// A program is about to start through Systems: runs what comes before.
+    fn prepare(&mut self, params: &Value) -> Result<Value, Failure> {
+        let program = params["id"].as_str().unwrap_or_default().to_string();
+        let pid = params["pid"]
+            .as_u64()
+            .and_then(|p| u32::try_from(p).ok())
+            .ok_or_else(|| live::on_field("pid", "`pid` is missing"))?;
+        let refused = self.enforcer.refusal(&program, &self.monitor);
+        let before = model::Trigger::Program {
+            program: program.clone(),
+            event: model::ProgramEvent::BeforeStart,
+        };
+        let mut waiting = HashMap::new();
+        if refused.is_none() {
+            let due: Vec<(String, bool)> = self
+                .automations
+                .iter()
+                .filter(|a| a.enabled)
+                .filter_map(|a| Some((a, a.when.as_ref()?)))
+                .filter(|(_, w)| {
+                    w.triggers.contains(&before)
+                        && w.conditions.iter().all(|c| engine::holds(c, &self.monitor))
+                })
+                .map(|(a, w)| {
+                    let required = w
+                        .actions
+                        .iter()
+                        .any(|x| matches!(x, Action::RunFile { required: true, .. }));
+                    (a.id.clone(), required)
+                })
+                .collect();
+            for (id, required) in due {
+                let fire = Fire {
+                    automation: id.clone(),
+                    event: "before_start".into(),
+                    program: Some(program.clone()),
+                    pid: Some(pid),
+                };
+                if self.fire(fire) {
+                    waiting.insert(id, required);
+                }
+            }
+        }
+        self.next_launch += 1;
+        let token = self.next_launch;
+        let end = Instant::now() + Duration::from_secs(30);
+        self.launches
+            .retain(|_, l| l.end + Duration::from_secs(60) > Instant::now());
+        self.launches.insert(
+            token,
+            Launch {
+                program,
+                pid,
+                waiting,
+                end,
+                limits: None,
+                refused,
+            },
+        );
+        self.launch_status(token)
+    }
+
+    fn launch_status(&mut self, token: u64) -> Result<Value, Failure> {
+        let l = self.launches.get_mut(&token).ok_or("unknown start")?;
+        if let Some(reason) = l.refused {
+            let (program, reason) = (l.program.clone(), reason);
+            self.launches.remove(&token);
+            let name = self.monitor.program_name(&program);
+            crate::enforce::notify(&name, format!("Not started: {reason}"));
+            self.monitor.log(
+                "start-refused",
+                &format!("prog:{program}"),
+                json!({ "name": name, "reason": reason }),
+                &self.clients,
+            );
+            return Ok(json!({ "state": "refused", "reason": reason }));
+        }
+        if !l.waiting.is_empty() && Instant::now() < l.end {
+            return Ok(json!({ "state": "waiting", "token": token }));
+        }
+        if l.limits.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            l.limits = Some(rx);
+            self.enforcer.launch(&l.program, l.pid, &self.monitor, tx);
+        }
+        if l.limits.as_ref().is_some_and(|r| r.try_recv().is_err()) && Instant::now() < l.end {
+            return Ok(json!({ "state": "waiting", "token": token }));
+        }
+        let program = l.program.clone();
+        let capture = self
+            .enforcer
+            .desired
+            .capture
+            .contains(&program)
+            .then(|| self.output_file(&program))
+            .flatten();
+        self.launches.remove(&token);
+        Ok(json!({ "state": "ready", "capture": capture }))
+    }
+
+    /// Where the output of a program is kept.
+    fn output_file(&self, program: &str) -> Option<std::path::PathBuf> {
+        let dir = self.roots.data.join("output");
+        std::fs::create_dir_all(&dir).ok()?;
+        config::valid_id(program).then(|| dir.join(format!("{program}.log")))
+    }
+
     /// Handles what a running automation reports.
     fn report(&mut self, r: Report) {
         match r {
@@ -450,7 +700,16 @@ impl Service {
                 let result = self.program_request(method, &json!({ "id": id }));
                 let _ = reply.send(result.map(|_| ()).map_err(|f| f.message));
             }
-            Report::Done { automation, run } => {
+            Report::Done {
+                automation,
+                run,
+                ok,
+            } => {
+                for l in self.launches.values_mut() {
+                    if l.waiting.remove(&automation) == Some(true) && !ok {
+                        l.refused = Some("script-failed");
+                    }
+                }
                 if let Some((a, fire)) = self.runner.done(&automation, run) {
                     let folder = crate::act::folder(&self.roots.config, &a.id);
                     self.runner.start(&a, fire, folder, &self.send);
@@ -473,6 +732,8 @@ impl Service {
         Document { items }
             .save(&config::automations_file(&self.roots.config))
             .map_err(|e| format!("could not save the automations: {e}"))?;
+        self.sync_entries();
+        self.clients.notify("shortcuts", self.shortcuts());
         self.clients.notify("automations-changed", json!({}));
         Ok(())
     }
@@ -486,7 +747,7 @@ impl Service {
             "disabled"
         } else if self.engine.is_stopped(&a.id) {
             "loop-stopped"
-        } else if a.when.actions.iter().any(missing) {
+        } else if a.when.iter().flat_map(|w| &w.actions).any(missing) {
             "missing-file"
         } else {
             "ok"
@@ -513,6 +774,13 @@ impl Service {
                         let mut v = json!(a);
                         v["state"] = json!(self.automation_state(a));
                         v["running"] = json!(self.runner.is_running(&a.id));
+                        if let Some(h) = &a.hold {
+                            v["active"] = json!(self.enforcer.desired.active.contains(&a.id));
+                            v["conflict"] = json!(self.enforcer.desired.conflicts.contains(&a.id));
+                            v["error"] = json!(self.enforcer.error(&h.keep));
+                        }
+                        let about = a.when.iter().flat_map(|w| &w.triggers).any(|t| matches!(t, model::Trigger::Program { program, event: model::ProgramEvent::BeforeStart } if self.no_entry.contains(program)));
+                        v["no_entry"] = json!(about);
                         v["last"] = json!(self.monitor.last_event(&format!("auto:{}", a.id)));
                         v
                     })
@@ -738,12 +1006,14 @@ impl Service {
                     .iter()
                     .find(|p| p.id == id)
                     .ok_or_else(|| live::on_field("id", "unknown program"))?;
-                let (program, args) = p
-                    .command
-                    .split_first()
-                    .ok_or("this program has no start command")?;
-                let mut cmd = std::process::Command::new(program);
-                cmd.args(args)
+                if p.command.is_empty() {
+                    return Err("this program has no start command".into());
+                }
+                // Through `launch`, like a start from the menu.
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let mut cmd = std::process::Command::new(exe);
+                cmd.args(["launch", &p.id, "--"])
+                    .args(&p.command)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null());
@@ -786,7 +1056,13 @@ impl Service {
             return self.automation_request(method, &params);
         }
         match method {
-            "hello" => live::hello(&params),
+            "hello" => {
+                let answer = live::hello(&params)?;
+                // tuxhub registers the hotkeys right away.
+                self.clients
+                    .notify_one(client, "shortcuts", self.shortcuts());
+                Ok(answer)
+            }
             "schema" => Ok(live::schema(locale())),
             "get" => Ok(json!({ "values": live::values(&self.settings) })),
             "set" => {
@@ -804,13 +1080,38 @@ impl Service {
                 self.set_settings(next, None)?;
                 Ok(json!(self.settings))
             }
+            "systems.launch.prepare" => self.prepare(&params),
+            "systems.launch.status" => self.launch_status(params["token"].as_u64().unwrap_or(0)),
+            "systems.programs.output" => {
+                let path = self.output_file(params["id"].as_str().unwrap_or_default());
+                let text = path.and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+                let end = &text[text.len().saturating_sub(64 * 1024)..];
+                Ok(json!({ "output": String::from_utf8_lossy(end) }))
+            }
+            "systems.helper.status" => Ok(crate::helper::status()),
+            "systems.helper.setup" | "systems.helper.remove" => {
+                // The password dialog can take a while.
+                let (setup, clients) = (method.ends_with("setup"), self.clients.clone());
+                std::thread::spawn(move || {
+                    let result = if setup {
+                        crate::helper::setup()
+                    } else {
+                        crate::helper::remove()
+                    };
+                    std::thread::sleep(Duration::from_millis(500));
+                    let mut status = crate::helper::status();
+                    status["failed"] = json!(result.err());
+                    clients.notify("helper-changed", status);
+                });
+                Ok(json!(true))
+            }
             "systems.overview" => Ok(self.overview()),
             "backup.describe" => Ok(backup::describe(locale())),
             "backup.export" => backup::export(&self.roots, &params),
             "backup.import" => self.import(&params),
             "action" => {
                 let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
-                Err(format!("unknown action {id:?}").into())
+                self.automation_request("systems.automations.run", &json!({ "id": id }))
             }
             other => Err(format!("unknown method {other:?}").into()),
         }

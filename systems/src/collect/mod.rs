@@ -208,6 +208,11 @@ pub struct Battery {
     pub charging: bool,
 }
 
+/// Whether the PC runs on its battery.
+pub fn on_battery() -> bool {
+    os::battery().is_some_and(|b| !b.charging && b.level < 99.0)
+}
+
 /// A memory module.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Module {

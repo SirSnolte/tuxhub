@@ -32,6 +32,7 @@ pub enum Report {
     Done {
         automation: String,
         run: u64,
+        ok: bool,
     },
 }
 
@@ -86,7 +87,9 @@ impl Runner {
                     data,
                 })
             };
-            match actions(&a, &fire, &folder, &cancel, &send) {
+            let result = actions(&a, &fire, &folder, &cancel, &send);
+            let ok = result.is_ok();
+            match result {
                 Ok(()) => event(
                     "automation-finished",
                     json!({ "name": a.name, "event": fire.event }),
@@ -99,6 +102,7 @@ impl Runner {
             send(Report::Done {
                 automation: a.id.clone(),
                 run,
+                ok,
             });
         });
     }
@@ -140,12 +144,14 @@ fn actions(
             data,
         })
     };
-    for action in &a.when.actions {
+    for action in a.when.iter().flat_map(|w| &w.actions) {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
         match action {
-            Action::RunFile { file, timeout_s } => {
+            Action::RunFile {
+                file, timeout_s, ..
+            } => {
                 let env = [
                     ("TUXHUB_SYSTEMS_EVENT", fire.event.clone()),
                     (

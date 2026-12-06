@@ -138,6 +138,8 @@ pub fn uninstall(purge: bool) -> io::Result<Vec<PathBuf>> {
     let root = tool_root();
     let standalone = standalone_dir()?;
     client::stop_service();
+    // Menu entries that start through Systems get their originals back.
+    crate::redirect::sync(&[], Path::new(""))?;
     let mut removed = remove_integration(root.as_deref(), &standalone)?;
     if root.as_deref() == Some(standalone.as_path()) {
         std::fs::remove_dir_all(&standalone)?;
@@ -199,8 +201,7 @@ fn bin_link() -> io::Result<PathBuf> {
 }
 
 /// Quotes a path for the `Exec` key of a desktop entry.
-#[cfg(unix)]
-fn desktop_quote(path: &Path) -> String {
+pub fn desktop_quote(path: &Path) -> String {
     let mut out = String::from("\"");
     for c in path.to_string_lossy().chars() {
         if matches!(c, '"' | '`' | '$' | '\\') {
@@ -267,6 +268,8 @@ fn refresh_at(root: &Path, settings: &Settings) -> io::Result<()> {
              ExecStart={} daemon\n\
              Restart=on-failure\n\
              RestartSec=5\n\
+             # Programs started by Systems outlive it.\n\
+             KillMode=process\n\
              \n\
              [Install]\n\
              WantedBy=default.target\n",

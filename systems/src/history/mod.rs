@@ -376,6 +376,38 @@ impl History {
         .unwrap_or_default()
     }
 
+    /// Run time of a program since `from_ms`.
+    pub fn runtime_since(&self, program: &str, from_ms: i64, now_ms: i64) -> i64 {
+        self.conn
+            .as_ref()
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT SUM(MIN(COALESCE(end, ?3), ?3) - MAX(start, ?2)) FROM runs
+                     WHERE program = ?1 AND COALESCE(end, ?3) > ?2",
+                    params![program, from_ms, now_ms],
+                    |r| r.get::<_, Option<i64>>(0),
+                )
+                .ok()
+            })
+            .flatten()
+            .unwrap_or(0)
+    }
+
+    /// Sum of the minute means of a metric since `from_ms`.
+    pub fn sum_since(&self, subject: &str, metric: &str, from_ms: i64) -> f64 {
+        self.conn
+            .as_ref()
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT TOTAL(avg) FROM samples WHERE subject = ?1 AND metric = ?2 AND minute >= ?3",
+                    params![subject, metric, from_ms / MINUTE_MS],
+                    |r| r.get(0),
+                )
+                .ok()
+            })
+            .unwrap_or(0.0)
+    }
+
     /// Run time per local day for the last `days` days: `[day start, ms]`.
     /// `offset_ms` is the local time zone's offset from UTC.
     pub fn runtime_per_day(
