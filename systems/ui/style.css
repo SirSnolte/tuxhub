@@ -16,6 +16,11 @@ body {
   background: var(--wa-color-surface-lowered);
 }
 
+/* Layout classes set `display`; hidden elements stay hidden. */
+[hidden] {
+  display: none !important;
+}
+
 .app {
   display: flex;
   height: 100%;
@@ -87,9 +92,6 @@ section {
   display: flex;
   flex-direction: column;
   gap: var(--tuxhub-card-gap);
-}
-section[hidden] {
-  display: none;
 }
 h1 {
   font-size: var(--wa-font-size-xl);

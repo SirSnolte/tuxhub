@@ -20,8 +20,8 @@ Systems is part of the [tuxhub](https://github.com/SirSnolte/tuxhub) family
 of tools. It runs on Linux and Windows, on its own and inside tuxhub, with the
 same interface and the same state.
 
-> **Status:** in development towards 0.1.0. The service, live interface,
-> backups, settings and the interface frame work; programs, hardware and
+> **Status:** in development towards 0.1.0. The service, backups, settings
+> and the hardware pages (specs, live values, history) work; programs and
 > automations follow. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
@@ -56,6 +56,7 @@ open window.
 |---|---|
 | `tuxhub-systems` | Open the window |
 | `tuxhub-systems status` | Show whether the service runs |
+| `tuxhub-systems specs [--json]` | Print the specs of this PC: system, mainboard, processor, graphics, memory modules, drives, network, sensors |
 | `tuxhub-systems backup export <dir> [--groups …]` | Write settings, programs, automations and scripts to a private folder |
 | `tuxhub-systems backup import <dir> [--groups …]` | Restore them from such a folder, all or nothing |
 | `tuxhub-systems daemon` | Run the service in the foreground |
@@ -82,6 +83,14 @@ Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
   `~/.config/tuxhub-systems/` (Windows: `%APPDATA%\tuxhub-systems\`), the
   history in `~/.local/share/tuxhub-systems/` (Windows:
   `%LOCALAPPDATA%\tuxhub-systems\`).
+- Values are measured every second (adjustable). The last 15 minutes stay
+  in memory; the history keeps one mean and maximum per minute for 30 days
+  (1–365) and never grows beyond 500 MB.
+- Linux reads hardware without administrator rights from `/sys`, the udev
+  database (memory modules), `pci.ids` and udisks2 (drive health). Windows
+  reads the SMBIOS tables, the registry and performance counters; values
+  Windows cannot give yet (temperatures, drive health) show as not
+  available, never as 0.
 - Systems never connects to the internet.
 
 ## Building

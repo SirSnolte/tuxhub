@@ -20,3 +20,12 @@ All notable changes are documented in this file. The format follows
 - Window and tuxhub page with the areas Overview, Programs, Hardware and
   Automations, search, settings, light and dark mode, English and German.
 - Installation without tuxhub (`install`, `uninstall [--purge]`).
+- Hardware: specs of system, mainboard, processor, graphics cards, memory
+  modules, drives with partitions and health, network adapters, sensors,
+  fans and battery; `tuxhub-systems specs [--json]` and "Copy as text".
+- Live values for the pages that are open (`systems.subscribe`), a history
+  per minute in `history.sqlite` and graphs for 1 minute to 7 days. Sleep
+  leaves a gap, a removed drive stays listed as disconnected, a damaged
+  history is set aside and started anew.
+- Overview with tiles for processor, graphics, memory and network, drive
+  bars, warnings (drive almost full, hardware too hot) and recent events.
