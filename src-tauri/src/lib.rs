@@ -2238,7 +2238,9 @@ pub fn run() {
             let handle = app.handle().clone();
             app.state::<Hub>()
                 .live
-                .set_on_hello(std::sync::Arc::new(move |id: &str| hub_apps::send_to(&handle, id)));
+                .set_on_hello(std::sync::Arc::new(move |id: &str| {
+                    hub_apps::send_to(&handle, id)
+                }));
             backup::commands::spawn_scheduler(app.handle().clone());
 
             if let Err(e) = system::setup_tray(app.handle()) {
@@ -2444,7 +2446,9 @@ mod tests {
     /// are made by the hub's own writers.
     #[test]
     fn every_hub_file_belongs_to_a_backup_group() {
-        use backup::collect::{HUB_SETTINGS_FILES, HubFile, SIDEBAR_FILE, classify_config, classify_data};
+        use backup::collect::{
+            HUB_SETTINGS_FILES, HubFile, SIDEBAR_FILE, classify_config, classify_data,
+        };
         let base = std::env::temp_dir().join(format!("tuxhub-hubfiles-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (config, data) = (base.join("config"), base.join("data"));
@@ -2453,17 +2457,42 @@ mod tests {
         std::fs::create_dir_all(&tools_dir).unwrap();
         let hub = Hub::for_test(tools_dir.clone(), config.join("settings"));
 
-        system::HubSettings::default().save(&config.join("hub.json")).unwrap();
-        sidebar::save(&sidebar::path(&config), &sidebar::Sidebar { order: vec!["fliq".into()], ..Default::default() }).unwrap();
+        system::HubSettings::default()
+            .save(&config.join("hub.json"))
+            .unwrap();
+        sidebar::save(
+            &sidebar::path(&config),
+            &sidebar::Sidebar {
+                order: vec!["fliq".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
         system::record_version(&config.join("version"), "0.15.0");
         // The backup state of the running hub keeps its files in the config folder.
-        let state = backup::commands::BackupState::new(config.clone(), base.join("cache"), data.clone(), false);
-        backup::schedule::BackupSettings::default().save(&state.settings_path()).unwrap();
-        backup::schedule::Status::default().save(&state.status_path()).unwrap();
+        let state = backup::commands::BackupState::new(
+            config.clone(),
+            base.join("cache"),
+            data.clone(),
+            false,
+        );
+        backup::schedule::BackupSettings::default()
+            .save(&state.settings_path())
+            .unwrap();
+        backup::schedule::Status::default()
+            .save(&state.status_path())
+            .unwrap();
         // Settings tuxhub keeps for a level 2 tool, and runtime hotkeys.
         std::fs::write(hub.settings_path("gif-color-changer"), "{}").unwrap();
-        assert!(save_dyn_shortcuts(&hub, "autoclicker", &json!([{"id":"m1","label":"Macro","shortcut":"F8"}])));
-        let entry: Entry = serde_json::from_value(json!({"id":"fliq","name":"Fliq","source":{"type":"github-release","asset":"x"}})).unwrap();
+        assert!(save_dyn_shortcuts(
+            &hub,
+            "autoclicker",
+            &json!([{"id":"m1","label":"Macro","shortcut":"F8"}])
+        ));
+        let entry: Entry = serde_json::from_value(
+            json!({"id":"fliq","name":"Fliq","source":{"type":"github-release","asset":"x"}}),
+        )
+        .unwrap();
         std::fs::create_dir_all(tools_dir.join("fliq")).unwrap();
         tools::save(&tools_dir, &tools::Installed::new(entry)).unwrap();
         // Program files of an installation, an embedded session, a local backup.
@@ -2475,14 +2504,21 @@ mod tests {
         std::fs::write(data.join("backups/x.tuxhub-backup"), "").unwrap();
 
         let walk = |root: &Path| -> Vec<String> {
-            backup::paths::walk(root, "", &[]).unwrap().into_iter().map(|f| f.rel).collect()
+            backup::paths::walk(root, "", &[])
+                .unwrap()
+                .into_iter()
+                .map(|f| f.rel)
+                .collect()
         };
         let mut seen = 0;
         for rel in walk(&config) {
-            let class = classify_config(&rel).unwrap_or_else(|| panic!("{rel} belongs to no backup group"));
+            let class =
+                classify_config(&rel).unwrap_or_else(|| panic!("{rel} belongs to no backup group"));
             if let HubFile::Group(item, group) = &class {
                 match (item.as_str(), *group) {
-                    ("hub", "settings") => assert!(HUB_SETTINGS_FILES.contains(&rel.as_str()), "{rel}"),
+                    ("hub", "settings") => {
+                        assert!(HUB_SETTINGS_FILES.contains(&rel.as_str()), "{rel}")
+                    }
                     ("hub", "sidebar") => assert_eq!(rel, SIDEBAR_FILE),
                     (_, "hub-settings") => assert!(rel.starts_with("settings/")),
                     other => panic!("unexpected group {other:?}"),
@@ -2507,7 +2543,12 @@ mod tests {
         let file = base.join("script.sh");
         std::fs::write(&file, "echo").unwrap();
         let s = |p: &Path| p.display().to_string();
-        let mut input = vec![s(&file), s(&base.join("dir")), s(&base.join("missing")), "relative.sh".into()];
+        let mut input = vec![
+            s(&file),
+            s(&base.join("dir")),
+            s(&base.join("missing")),
+            "relative.sh".into(),
+        ];
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&file, base.join("link")).unwrap();

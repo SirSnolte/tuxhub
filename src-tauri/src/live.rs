@@ -1820,7 +1820,9 @@ mod conn_tests {
         let (live, _) = app.live();
         let seen: Arc<Mutex<Vec<String>>> = Default::default();
         let sink = seen.clone();
-        live.set_on_hello(Arc::new(move |id: &str| sink.lock().unwrap().push(id.to_string())));
+        live.set_on_hello(Arc::new(move |id: &str| {
+            sink.lock().unwrap().push(id.to_string())
+        }));
         assert!(live.status("demo", "en").await.running);
         assert!(live.status("demo", "en").await.running);
         assert_eq!(*seen.lock().unwrap(), ["demo"]);

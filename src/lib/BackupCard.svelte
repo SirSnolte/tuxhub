@@ -132,7 +132,6 @@
       >
         <wa-input
           label={t("backup.folder")}
-          hint={t("backup.folderHint")}
           spellcheck="false"
           autocomplete="off"
           value={folder}
@@ -142,6 +141,7 @@
           {t("backup.folderSave")}
         </wa-button>
       </form>
+      <p class="muted small hint">{t("backup.folderHint")}</p>
       {#if settings.folder && !status.folder_available}
         <wa-callout variant="warning">{t("backup.folderMissing")}</wa-callout>
       {/if}
@@ -159,6 +159,7 @@
       {#if settings.frequency !== "off"}
         <div class="row">
           <wa-input
+            class="time"
             type="time"
             label={t("backup.time")}
             value={settings.time}
@@ -177,7 +178,7 @@
         <p class="muted small">{t("backup.scheduleHint")}</p>
       {/if}
 
-      <h3>{t("backup.password")}</h3>
+      {#if status.keyring}<h3>{t("backup.password")}</h3>{/if}
       {#if status.password_set && !changing}
         <p class="small">{t("backup.passwordSet")}</p>
         <div><wa-button size="small" appearance="outlined" onclick={() => (changing = true)}>{t("backup.passwordChange")}</wa-button></div>
@@ -279,6 +280,12 @@
   }
   .row wa-input {
     flex: 1 1 14rem;
+  }
+  .row wa-input.time {
+    flex: 0 1 10rem;
+  }
+  .hint {
+    margin: calc(-1 * var(--wa-space-2xs)) 0 0;
   }
   .password {
     display: grid;

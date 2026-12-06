@@ -106,7 +106,12 @@ struct HubLink<'a> {
 
 /// A tool's error text is its code (`backup.too-new`, …) where it has one.
 fn live_error(e: crate::live::LiveError) -> BackupError {
-    let first = e.message.split_whitespace().next().unwrap_or("").to_string();
+    let first = e
+        .message
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
     if first.starts_with("backup.") && first.len() <= 64 {
         BackupError::new(first.trim_end_matches(':'), e.message)
     } else {
@@ -115,7 +120,13 @@ fn live_error(e: crate::live::LiveError) -> BackupError {
 }
 
 impl ToolLink for HubLink<'_> {
-    async fn call(&self, id: &str, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+    async fn call(
+        &self,
+        id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         // A tool with a `[live]` command is started; others must run.
         if let Err(e) = crate::ensure_live(self.hub, id).await {
             return Err(BackupError::new("not-running", e));
@@ -526,23 +537,7 @@ impl Host for HubHost<'_> {
     }
 
     fn save_record(&self, record: &Installed) -> Result<()> {
-        let rec = match tools::load(&self.hub.tools_dir, &record.entry.id) {
-            // Keep the installation tuxhub made; take the sidebar choices.
-            Ok(mut existing)
-                if self
-                    .hub
-                    .tools_dir
-                    .join(&record.entry.id)
-                    .join("tool.json")
-                    .is_file() =>
-            {
-                existing.pinned = record.pinned;
-                existing.window = record.window;
-                existing
-            }
-            _ => record.clone(),
-        };
-        tools::save(&self.hub.tools_dir, &rec).map_err(|e| BackupError::new("backup.io", e))
+        save_restored_record(&self.hub.tools_dir, record)
     }
 
     fn merge_backup_settings(&self, restored: &Path) -> Result<()> {
@@ -572,6 +567,22 @@ impl Host for HubHost<'_> {
         }
         let _ = self.app.emit("backup-progress", task.clone());
     }
+}
+
+/// Saves the record of a restored app. An existing record keeps the
+/// installation tuxhub made and takes the sidebar choices.
+fn save_restored_record(tools_dir: &Path, record: &Installed) -> Result<()> {
+    let id = &record.entry.id;
+    let rec = match tools::load(tools_dir, id) {
+        Ok(mut existing) if tools_dir.join(id).join("tool.json").is_file() => {
+            existing.pinned = record.pinned;
+            existing.window = record.window;
+            existing
+        }
+        _ => record.clone(),
+    };
+    std::fs::create_dir_all(tools_dir.join(id)).map_err(BackupError::io)?;
+    tools::save(tools_dir, &rec).map_err(|e| BackupError::new("backup.io", e))
 }
 
 /// A choice of "Find…": item key -> id of the local store.
@@ -769,14 +780,14 @@ pub fn backup_status(app: AppHandle) -> StatusView {
     let hub = app.state::<Hub>();
     let settings = BackupSettings::load(&hub.backup.settings_path());
     let status = Status::load(&hub.backup.status_path());
-    let secret = hub.backup.secret.get();
+    let (password_set, keyring) = secret::state(&*hub.backup.secret);
     StatusView {
         last: status.last,
         next: schedule::next_slot(&settings, chrono::Local::now()).map(|t| t.to_rfc3339()),
         folder_available: settings.folder.as_ref().is_some_and(|f| f.is_dir()),
         folder: settings.folder.map(|f| f.display().to_string()),
-        password_set: matches!(secret, Ok(Some(_))),
-        keyring: secret.is_ok(),
+        password_set,
+        keyring,
         frequency: settings.frequency,
         running: hub.backup.busy.try_lock().is_err(),
     }
@@ -997,4 +1008,39 @@ pub fn spawn_scheduler(app: AppHandle) {
             tokio::time::sleep(TICK).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::collect::tests::installed;
+
+    /// On a fresh computer the record's folder does not exist yet; an
+    /// existing record keeps its installation and takes the sidebar choices.
+    #[test]
+    fn restored_records_are_saved_on_a_fresh_computer() {
+        let dir = std::env::temp_dir().join(format!("tuxhub-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut rec = installed(
+            "local.discord",
+            Source::Flatpak {
+                flatpak_id: "com.discordapp.Discord".into(),
+                remote: "flathub".into(),
+            },
+            true,
+        );
+        rec.pinned = false;
+        save_restored_record(&dir, &rec).unwrap();
+        assert!(!tools::load(&dir, "local.discord").unwrap().pinned);
+        let mut existing = tools::load(&dir, "local.discord").unwrap();
+        existing.installation = tools::Installation::System;
+        tools::save(&dir, &existing).unwrap();
+        rec.pinned = true;
+        save_restored_record(&dir, &rec).unwrap();
+        let after = tools::load(&dir, "local.discord").unwrap();
+        assert!(after.pinned);
+        assert_eq!(after.installation, tools::Installation::System);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

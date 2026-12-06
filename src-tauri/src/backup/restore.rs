@@ -277,7 +277,11 @@ pub fn allowed(preview: &Preview, selection: &Selection) -> Selection {
 pub trait Host: Sync {
     /// Installs workshop entry `id`, or updates it to its newest version
     /// when the installed one is older than `want` (the backup's version).
-    fn workshop_install(&self, id: &str, want: Option<&str>) -> impl Future<Output = Result<()>> + Send;
+    fn workshop_install(
+        &self,
+        id: &str,
+        want: Option<&str>,
+    ) -> impl Future<Output = Result<()>> + Send;
     /// Sends `method` to tool `id` over its live interface.
     fn call(
         &self,
@@ -538,7 +542,11 @@ fn needs_closed_app(item: &Item, groups: &BTreeSet<String>) -> bool {
 async fn run_install<H: Host>(job: &mut Job, i: usize, host: &H, installer: &Installer) {
     let key = job.tasks[i].key.clone();
     let plan = job.plans.get(&key).cloned().unwrap_or(Plan::Unknown);
-    let want = job.session.manifest.item(&key).and_then(|i| i.version.clone());
+    let want = job
+        .session
+        .manifest
+        .item(&key)
+        .and_then(|i| i.version.clone());
     set(host, &mut job.tasks[i], State::Installing);
     let outcome = match &plan {
         Plan::Workshop { id } => match host.workshop_install(id, want.as_deref()).await {
@@ -984,7 +992,11 @@ mod tests {
     }
 
     impl Host for FakeHost {
-        fn workshop_install(&self, id: &str, _want: Option<&str>) -> impl Future<Output = Result<()>> + Send {
+        fn workshop_install(
+            &self,
+            id: &str,
+            _want: Option<&str>,
+        ) -> impl Future<Output = Result<()>> + Send {
             self.installs.lock().unwrap().push(id.into());
             let fail = self.fail_install.lock().unwrap().contains(id);
             async move {
@@ -1162,7 +1174,7 @@ mod tests {
     async fn scripts_of_the_other_system_stay_off() {
         let made = make("rs-scripts", "linux").await;
         let s = open(&made, "open");
-                // Pretend the tool runs on both systems, as Systems does.
+        // Pretend the tool runs on both systems, as Systems does.
         let mut m = s.manifest.clone();
         m.items
             .iter_mut()
@@ -1553,14 +1565,21 @@ mod tests {
             key: "tool.fliq".into(),
             name: "Fliq".into(),
             kind: TaskKind::Install,
-            state: State::Skipped { reason: "cancelled".into() },
+            state: State::Skipped {
+                reason: "cancelled".into(),
+            },
             notes: vec![],
         };
         assert_eq!(
             serde_json::to_value(&t).unwrap(),
             json!({"key":"tool.fliq","name":"Fliq","kind":"install","state":"skipped","reason":"cancelled","notes":[]})
         );
-        let p = serde_json::to_value(Plan::Flatpak { id: "a.b".into(), remote: "flathub".into(), system: false }).unwrap();
+        let p = serde_json::to_value(Plan::Flatpak {
+            id: "a.b".into(),
+            remote: "flathub".into(),
+            system: false,
+        })
+        .unwrap();
         assert_eq!(p["kind"], "flatpak");
     }
 

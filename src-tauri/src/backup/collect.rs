@@ -776,7 +776,9 @@ pub fn classify_data(rel: &str) -> Option<HubFile> {
         return Some(Local("sessions of apps shown inside tuxhub"));
     }
     if rel.starts_with("backups/") {
-        return Some(Local("backups taken before a restore when no folder is set"));
+        return Some(Local(
+            "backups taken before a restore when no folder is set",
+        ));
     }
     let rest = rel.strip_prefix("tools/")?;
     let (id, file) = rest.split_once('/')?;

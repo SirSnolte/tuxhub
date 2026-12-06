@@ -6,8 +6,8 @@
 //! `rage -d file | tar xz`.
 
 pub mod archive;
-pub mod commands;
 pub mod collect;
+pub mod commands;
 pub mod create;
 pub mod format;
 pub mod install;

@@ -38,9 +38,15 @@ impl Root {
     }
 
     pub fn from_name(s: &str) -> Option<Self> {
-        [Self::Config, Self::Data, Self::Home, Self::Flatpak, Self::Hub]
-            .into_iter()
-            .find(|r| r.name() == s)
+        [
+            Self::Config,
+            Self::Data,
+            Self::Home,
+            Self::Flatpak,
+            Self::Hub,
+        ]
+        .into_iter()
+        .find(|r| r.name() == s)
     }
 }
 

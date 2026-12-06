@@ -51,7 +51,8 @@ export async function listenDrops(onrestore: (path: string) => void): Promise<()
   return getCurrentWebview().onDragDropEvent((e) => {
     const p = e.payload;
     const scale = window.devicePixelRatio || 1;
-    if (p.type === "enter") paths = p.paths;
+    // The drop carries its paths itself; "over" does not.
+    if (p.type === "enter" || p.type === "drop") paths = p.paths;
     if (p.type === "leave") {
       dropState.active = false;
       dropState.target = null;

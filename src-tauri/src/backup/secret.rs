@@ -15,6 +15,18 @@ pub trait SecretStore: Send + Sync {
     /// `backup.no-keyring` when there is no keyring.
     fn get(&self) -> Result<Option<String>>;
     fn set(&self, password: &str) -> Result<()>;
+    /// Whether the store can keep a password. Some systems answer "no
+    /// entry" to every read although nothing can be stored.
+    fn writable(&self) -> bool;
+}
+
+/// (a password is stored, there is a usable keyring).
+pub fn state(store: &dyn SecretStore) -> (bool, bool) {
+    match store.get() {
+        Ok(Some(_)) => (true, true),
+        Ok(None) => (false, store.writable()),
+        Err(_) => (false, false),
+    }
 }
 
 fn keyring_error(e: keyring::Error) -> BackupError {
@@ -51,6 +63,15 @@ impl SecretStore for Keyring {
         Self::entry()?.set_password(password).map_err(keyring_error)
     }
 
+    fn writable(&self) -> bool {
+        // A throwaway entry, removed again at once.
+        let Ok(probe) = keyring::Entry::new(SERVICE, "probe") else {
+            return false;
+        };
+        let ok = probe.set_password("probe").is_ok();
+        let _ = probe.delete_credential();
+        ok
+    }
 }
 
 /// Checks a new password: both entries match and it is long enough.
@@ -77,6 +98,8 @@ pub struct Memory {
     value: std::sync::Mutex<Option<String>>,
     /// Behaves like a computer without keyring.
     pub missing: bool,
+    /// Reads "no entry" but cannot store, like a missing Secret Service.
+    pub read_only: bool,
 }
 
 #[cfg(test)]
@@ -98,10 +121,19 @@ impl SecretStore for Memory {
                 "no keyring is available",
             ));
         }
+        if self.read_only {
+            return Err(BackupError::new(
+                "backup.no-keyring",
+                "no keyring is available",
+            ));
+        }
         *self.value.lock().unwrap() = Some(password.to_string());
         Ok(())
     }
 
+    fn writable(&self) -> bool {
+        !self.missing && !self.read_only
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +153,27 @@ mod tests {
         // Twelve characters, counted as characters, not bytes.
         assert!(check_new("äöüäöüäöüäöü", "äöüäöüäöüäöü").is_ok());
         assert!(check_new("äöüäöüäöüäö", "äöüäöüäöüäö").is_err());
+    }
+
+    /// Edge case 14: a keyring that reads "no entry" but cannot store counts
+    /// as no keyring.
+    #[test]
+    fn a_keyring_that_cannot_store_is_no_keyring() {
+        let m = Memory {
+            read_only: true,
+            ..Default::default()
+        };
+        assert_eq!(m.get().unwrap(), None);
+        assert_eq!(state(&m), (false, false));
+        let m = Memory::default();
+        assert_eq!(state(&m), (false, true));
+        m.set("a long password").unwrap();
+        assert_eq!(state(&m), (true, true));
+        let m = Memory {
+            missing: true,
+            ..Default::default()
+        };
+        assert_eq!(state(&m), (false, false));
     }
 
     #[test]
