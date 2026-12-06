@@ -28,4 +28,12 @@ All notable changes are documented in this file. The format follows
   leaves a gap, a removed drive stays listed as disconnected, a damaged
   history is set aside and started anew.
 - Overview with tiles for processor, graphics, memory and network, drive
-  bars, warnings (drive almost full, hardware too hot) and recent events.
+  bars, warnings (drive almost full, hardware too hot), recent events and
+  the busiest programs right now.
+- Programs: list with state, small graph and origin; "Add program" searches
+  installed apps, services and running processes; dropped launchers,
+  shortcuts and program files are added; the apps of the tuxhub sidebar are
+  taken over (`hub.apps`). Each program page shows a graph (processor,
+  memory, graphics, disk), its runs and run time per day, its processes,
+  open connections and its detection rule, which can be edited; Start and
+  Stop. A program that is no longer installed shows as not found.

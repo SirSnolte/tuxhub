@@ -1,38 +1,19 @@
 // Interface of Systems. It runs inside tuxhub and in the tool's own window;
 // both provide window.tuxhub. All state lives in the background service,
 // which notifies every open interface about changes. Texts are in
-// strings.js, the hardware pages in hardware.js.
+// strings.js, shared helpers in core.js, the pages in hardware.js and
+// programs.js; this file routes and starts.
 
 "use strict";
 
 const PAGES = ["overview", "programs", "hardware", "automations", "settings"];
 const SETTINGS = ["sample_interval_ms", "history_days", "start_at_login"];
 
-let locale = navigator.language?.toLowerCase().startsWith("de") ? "de" : "en";
-let status = { state: "offline" };
-let settings = null;
-
-const $ = (id) => document.getElementById(id);
-
-function t(key, vars = {}) {
-  let s = STRINGS[locale][key] ?? STRINGS.en[key] ?? key;
-  for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
-  return s;
-}
-
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  const { dataset, ...rest } = props;
-  Object.assign(node, rest);
-  Object.assign(node.dataset, dataset ?? {});
-  node.append(...children.filter((c) => c !== "" && c != null));
-  return node;
-}
-
 function translate() {
   document.documentElement.lang = locale;
   for (const n of document.querySelectorAll("[data-i18n]")) n.textContent = t(n.dataset.i18n);
   for (const n of document.querySelectorAll("[data-i18n-placeholder]")) n.placeholder = t(n.dataset.i18nPlaceholder);
+  for (const n of document.querySelectorAll("[data-i18n-label]")) n.label = t(n.dataset.i18nLabel);
   for (const n of document.querySelectorAll("[data-i18n-aria-label]"))
     n.setAttribute("aria-label", t(n.dataset.i18nAriaLabel));
   // Tooltips for the sidebar, where narrow windows show only icons.
@@ -56,8 +37,10 @@ function showPage() {
   const [page, sub] = route();
   const visible = query ? "results" : page;
   for (const s of document.querySelectorAll("main > section")) s.hidden = s.dataset.section !== visible;
-  $("hw-list").hidden = Boolean(sub);
-  $("hw-detail").hidden = !sub;
+  $("hw-list").hidden = page === "hardware" && Boolean(sub);
+  $("hw-detail").hidden = !(page === "hardware" && sub);
+  $("programs-page").hidden = page === "programs" && Boolean(sub);
+  $("program-detail").hidden = !(page === "programs" && sub);
   for (const a of document.querySelectorAll(".sidebar a")) {
     if (a.dataset.page === page && !query) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -71,6 +54,8 @@ async function loadPage() {
   try {
     if (page === "overview") await loadOverview();
     if (page === "hardware") await loadHardware(sub);
+    if (page === "programs") await loadPrograms(sub);
+    if (page !== "hardware" && page !== "programs") closeGraph();
     await subscribeFor(page, sub);
   } catch (e) {
     showError(e);
@@ -89,6 +74,7 @@ window.addEventListener("hashchange", () => {
 // Everything the search finds: the areas, the hardware and the settings.
 function searchIndex() {
   const areas = PAGES.map((p) => ({ title: t(`nav.${p}`), detail: "", href: `#${p}` }));
+  const programs = (prog.list ?? []).map((p) => ({ title: p.name, detail: t("nav.programs"), href: `#programs/${p.id}` }));
   const hardware = (hw.overview?.items ?? []).map((i) => ({
     title: itemName(i),
     detail: t(`kind.${i.kind}`),
@@ -99,7 +85,7 @@ function searchIndex() {
     ["settings.history", "settings.history.help"],
     ["settings.login", "settings.login.help"],
   ].map(([title, help]) => ({ title: t(title), detail: t(help), href: "#settings" }));
-  return [...areas, ...hardware, ...fields];
+  return [...areas, ...programs, ...hardware, ...fields];
 }
 
 function renderResults(query) {
@@ -167,6 +153,8 @@ function render() {
   renderOverview();
   renderHardwareList();
   if (hw.detail) renderDetail();
+  renderProgramList();
+  if (prog.detail && currentPage() === "programs") renderProgram();
   showPage();
 }
 
@@ -189,7 +177,7 @@ function applyTheme(dark) {
   document.documentElement.classList.toggle("wa-dark", dark);
   document.documentElement.classList.toggle("wa-light", !dark);
   // Charts take their colors from the theme.
-  if (hw.detail?.chart) loadGraph();
+  if (activeGraph?.chart) loadGraph(activeGraph);
 }
 
 // The live connection of tuxhub ended (service quit or restarted after an
@@ -216,8 +204,9 @@ async function load() {
   }
   render();
   await loadPage();
-  // The search also finds hardware, which the overview lists.
+  // The search also finds hardware and programs.
   if (!hw.overview) loadOverview().catch(() => {});
+  if (!prog.list) loadPrograms(null).catch(() => {});
 }
 
 if (tuxhub.standalone) document.documentElement.dataset.standalone = "";

@@ -20,9 +20,9 @@ Systems is part of the [tuxhub](https://github.com/SirSnolte/tuxhub) family
 of tools. It runs on Linux and Windows, on its own and inside tuxhub, with the
 same interface and the same state.
 
-> **Status:** in development towards 0.1.0. The service, backups, settings
-> and the hardware pages (specs, live values, history) work; programs and
-> automations follow. See [CHANGELOG.md](CHANGELOG.md).
+> **Status:** in development towards 0.1.0. The service, backups, settings,
+> hardware and programs work; automations and the helper follow. See
+> [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
@@ -91,6 +91,14 @@ Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
   reads the SMBIOS tables, the registry and performance counters; values
   Windows cannot give yet (temperatures, drive health) show as not
   available, never as 0.
+- Programs: the apps of the tuxhub sidebar appear by themselves; any app,
+  service, running process or dropped launcher, shortcut or program file
+  can be added. A program is detected by a rule per system (Flatpak id,
+  program file, file name, process name or menu entry) and includes the
+  child processes it starts. Every start and end is kept as a run.
+- In the background Systems reads only new processes once and the values
+  of watched programs; all processes are measured only while a window shows
+  them. Measured: below 0.5 % of one core and 50 MB with ~680 processes.
 - Systems never connects to the internet.
 
 ## Building

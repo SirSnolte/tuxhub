@@ -22,8 +22,9 @@ function rgba([r, g, b], a = 1) {
   return `rgba(${r}, ${g}, ${b}, ${a})`;
 }
 
-// Creates a chart in `container`. `format(value)` writes the axis labels.
-function createChart(container, format) {
+// Creates a chart in `container` over the last `spanSeconds`.
+// `format(value)` writes the axis labels.
+function createChart(container, format, spanSeconds) {
   const brand = themeRgb("--wa-color-brand-fill-loud", "#36a466");
   const quiet = rgba(themeRgb("--wa-color-text-quiet", "#888888"));
   const grid = rgba(themeRgb("--wa-color-surface-border", "#dddddd"));
@@ -38,7 +39,8 @@ function createChart(container, format) {
     height: 220,
     legend: { show: false },
     cursor: { y: false, points: { size: 6 } },
-    scales: { x: { time: true }, y: { range: (u, min, max) => [Math.min(0, min), max > 0 ? max * 1.1 : 1] } },
+    // The time axis always shows the whole period, also with few values.
+    scales: { x: { time: true, range: (u, min, max) => [Math.max(max, Date.now() / 1000) - spanSeconds, Math.max(max, Date.now() / 1000)] }, y: { range: (u, min, max) => [Math.min(0, min), max > 0 ? max * 1.1 : 1] } },
     axes: [axis, { ...axis, size: 72, values: (u, ticks) => ticks.map((v) => format(v)) }],
     series: [
       {},

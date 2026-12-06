@@ -73,6 +73,15 @@
             <div class="tiles" id="tiles"></div>
             <wa-card>
               <div class="wa-stack">
+                <div class="wa-split">
+                  <h2 data-i18n="overview.top"></h2>
+                  <div id="top-by"></div>
+                </div>
+                <div id="top"></div>
+              </div>
+            </wa-card>
+            <wa-card>
+              <div class="wa-stack">
                 <h2 data-i18n="overview.drives"></h2>
                 <div class="wa-stack" id="drives"></div>
               </div>
@@ -86,19 +95,28 @@
           </section>
 
           <section data-section="programs" hidden>
-            <h1 data-i18n="nav.programs"></h1>
-            <wa-card class="empty-state">
-              <div class="wa-stack wa-align-items-center">
-                <wa-icon class="empty-icon" src="icons/layout-grid.svg" aria-hidden="true"></wa-icon>
-                <h2 data-i18n="programs.empty.title"></h2>
-                <p class="muted" data-i18n="programs.empty.text"></p>
-                <wa-button variant="brand" disabled>
+            <div class="wa-stack" id="programs-page">
+              <div class="wa-split">
+                <h1 data-i18n="nav.programs"></h1>
+                <wa-button variant="brand" data-add-program>
                   <wa-icon slot="start" src="icons/plus.svg" aria-hidden="true"></wa-icon>
                   <span data-i18n="programs.add"></span>
                 </wa-button>
-                <p class="muted small" data-i18n="soon"></p>
               </div>
-            </wa-card>
+              <wa-card class="empty-state" id="programs-empty" hidden>
+                <div class="wa-stack wa-align-items-center">
+                  <wa-icon class="empty-icon" src="icons/layout-grid.svg" aria-hidden="true"></wa-icon>
+                  <h2 data-i18n="programs.empty.title"></h2>
+                  <p class="muted" data-i18n="programs.empty.text"></p>
+                </div>
+              </wa-card>
+              <div class="list" id="programs-list"></div>
+              <p class="muted small drop-hint">
+                <wa-icon src="icons/upload.svg" aria-hidden="true"></wa-icon>
+                <span data-i18n="programs.drop"></span>
+              </p>
+            </div>
+            <div class="wa-stack" id="program-detail" hidden></div>
           </section>
 
           <section data-section="hardware" hidden>
@@ -157,10 +175,25 @@
         </main>
       </div>
     </div>
+    <wa-dialog id="add-dialog" data-i18n-label="programs.add">
+      <div class="wa-stack">
+        <wa-input id="add-search" type="search" with-clear data-i18n-placeholder="program.add.search" data-i18n-aria-label="search.label">
+          <wa-icon slot="start" src="icons/search.svg" aria-hidden="true"></wa-icon>
+        </wa-input>
+        <div class="list candidates" id="add-results"></div>
+      </div>
+    </wa-dialog>
+    <wa-dialog id="remove-dialog" data-i18n-label="program.remove">
+      <p><span data-i18n="program.remove.text"></span> <strong id="remove-name"></strong></p>
+      <wa-button slot="footer" appearance="outlined" data-dialog="close" data-i18n="program.cancel"></wa-button>
+      <wa-button slot="footer" variant="danger" id="remove-confirm" data-i18n="program.remove"></wa-button>
+    </wa-dialog>
     <script src="vendor/uplot.js"></script>
     <script src="strings.js"></script>
+    <script src="core.js"></script>
     <script src="chart.js"></script>
     <script src="hardware.js"></script>
+    <script src="programs.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

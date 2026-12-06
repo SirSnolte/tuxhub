@@ -112,6 +112,14 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     cmd.spawn()
 }
 
+/// Asks a process to end (SIGTERM).
+pub fn terminate(pid: u32) {
+    if let Ok(pid) = i32::try_from(pid) {
+        // SAFETY: kill has no memory effects.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+}
+
 /// Opens an `https://` link in the browser.
 pub fn open_url(url: &str) {
     if url.starts_with("https://") {

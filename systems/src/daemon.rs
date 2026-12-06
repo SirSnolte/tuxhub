@@ -9,11 +9,13 @@
 //! talk to it over the live socket or pipe, one JSON object per line.
 
 use crate::backup::{self, Roots};
+use crate::collect::apps;
 use crate::config::{self, Document, Settings};
 use crate::integration;
 use crate::live::{self, Failure};
 use crate::monitor::Monitor;
 use crate::platform::{self, InstanceLock, Listener, Stream};
+use crate::programs::{self, Program};
 use crate::service::{Clients, Writer, read_line};
 use serde_json::{Value, json};
 use std::io::{self, BufReader, Write};
@@ -23,6 +25,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const EXE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Methods answered by `Service::program_request`.
+const PROGRAM_METHODS: [&str; 10] = [
+    "systems.programs.list",
+    "systems.programs.add",
+    "systems.programs.add_file",
+    "systems.programs.update",
+    "systems.programs.remove",
+    "systems.programs.candidates",
+    "systems.programs.start",
+    "systems.programs.stop",
+    "systems.icon",
+    "hub.apps",
+];
 
 enum Msg {
     Request {
@@ -220,7 +236,7 @@ impl Exe {
 struct Service {
     roots: Roots,
     settings: Settings,
-    programs: Document,
+    programs: Vec<Program>,
     automations: Document,
     clients: Clients,
     exe: Exe,
@@ -232,7 +248,7 @@ impl Service {
         let mut service = Self {
             monitor: Monitor::new(&roots.data),
             settings: Settings::default(),
-            programs: Document::default(),
+            programs: Vec::new(),
             automations: Document::default(),
             roots,
             clients,
@@ -245,7 +261,9 @@ impl Service {
     /// Reads all files again, after the start or an import.
     fn reload(&mut self) {
         self.settings = Settings::load(&self.roots.config);
-        self.programs = Document::load(&config::programs_file(&self.roots.config));
+        self.programs =
+            programs::from_document(&Document::load(&config::programs_file(&self.roots.config)));
+        self.monitor.set_programs(&self.programs);
         self.automations = Document::load(&config::automations_file(&self.roots.config));
     }
 
@@ -316,10 +334,9 @@ impl Service {
     /// Hardware, live values, warnings and recent events for the overview.
     fn overview(&self) -> Value {
         let mut out = self.monitor.overview();
-        out["programs"] = json!(self.programs.items.len());
+        out["programs"] = json!(self.programs.len());
         out["automations"] = json!(self.automations.items.len());
-        out["first_run"] =
-            json!(self.programs.items.is_empty() && self.automations.items.is_empty());
+        out["first_run"] = json!(self.programs.is_empty() && self.automations.items.is_empty());
         out
     }
 
@@ -345,7 +362,137 @@ impl Service {
         Ok(result)
     }
 
+    /// Saves the programs after a change and tells everyone.
+    fn save_programs(&mut self) -> Result<(), Failure> {
+        programs::to_document(&self.programs)
+            .save(&config::programs_file(&self.roots.config))
+            .map_err(|e| format!("could not save the programs: {e}"))?;
+        self.monitor.set_programs(&self.programs);
+        self.clients.notify("programs-changed", json!({}));
+        Ok(())
+    }
+
+    /// Answers the methods that change or start programs.
+    fn program_request(&mut self, method: &str, params: &Value) -> Result<Value, Failure> {
+        let id = || {
+            params
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| live::on_field("id", "`id` is missing"))
+        };
+        match method {
+            "systems.programs.list" => Ok(json!({ "programs": self.monitor.programs_json() })),
+            "systems.programs.add" => {
+                let (p, new) = programs::add(&mut self.programs, params)?;
+                if new {
+                    self.save_programs()?;
+                }
+                Ok(json!({ "program": p, "new": new }))
+            }
+            "systems.programs.add_file" => {
+                let path = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(std::path::PathBuf::from)
+                    .ok_or_else(|| live::on_field("path", "`path` is missing"))?;
+                let c = apps::from_file(&path).map_err(|code| live::on_field("path", code))?;
+                let key = if cfg!(windows) { "windows" } else { "linux" };
+                let (p, new) = programs::add(
+                    &mut self.programs,
+                    &json!({ "name": c.name, key: c.detection, "icon": c.icon, "command": c.command }),
+                )?;
+                if new {
+                    self.save_programs()?;
+                }
+                Ok(json!({ "program": p, "new": new }))
+            }
+            "systems.programs.update" => {
+                let p = programs::update(&mut self.programs, params)?;
+                self.save_programs()?;
+                Ok(json!({ "program": p }))
+            }
+            "systems.programs.remove" => {
+                let id = id()?;
+                let before = self.programs.len();
+                self.programs.retain(|p| p.id != id);
+                if self.programs.len() == before {
+                    return Err(live::on_field("id", "unknown program"));
+                }
+                self.save_programs()?;
+                Ok(json!(true))
+            }
+            "systems.programs.candidates" => {
+                let query = params
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_lowercase();
+                let mut list = apps::installed();
+                list.extend(apps::services());
+                list.extend(self.monitor.process_candidates());
+                list.retain(|c| {
+                    query.is_empty()
+                        || c.name.to_lowercase().contains(&query)
+                        || c.detail.to_lowercase().contains(&query)
+                });
+                list.truncate(300);
+                Ok(json!({ "candidates": list }))
+            }
+            "systems.icon" => {
+                let icon = params
+                    .get("icon")
+                    .and_then(Value::as_str)
+                    .filter(|i| i.len() <= 4096)
+                    .ok_or_else(|| live::on_field("icon", "`icon` is missing"))?;
+                Ok(json!({ "url": apps::icon_data_url(icon) }))
+            }
+            "systems.programs.start" => {
+                let id = id()?;
+                let p = self
+                    .programs
+                    .iter()
+                    .find(|p| p.id == id)
+                    .ok_or_else(|| live::on_field("id", "unknown program"))?;
+                let (program, args) = p
+                    .command
+                    .split_first()
+                    .ok_or("this program has no start command")?;
+                let mut cmd = std::process::Command::new(program);
+                cmd.args(args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let mut child = platform::spawn_detached(&mut cmd)
+                    .map_err(|e| format!("could not start {}: {e}", p.name))?;
+                std::thread::spawn(move || child.wait());
+                Ok(json!(true))
+            }
+            "systems.programs.stop" => {
+                let id = id()?;
+                let pids = self.monitor.program_pids(id);
+                // Edge case 6: processes of other users are only watched.
+                if pids.iter().any(|(_, own)| !own) {
+                    return Err("some processes belong to another user".into());
+                }
+                for (pid, _) in pids {
+                    platform::terminate(pid);
+                }
+                Ok(json!(true))
+            }
+            "hub.apps" => {
+                if programs::apply_hub_apps(&mut self.programs, params)? {
+                    self.save_programs()?;
+                }
+                Ok(json!(true))
+            }
+            other => Err(format!("unknown method {other:?}").into()),
+        }
+    }
+
     fn request(&mut self, client: u64, method: &str, params: Value) -> Result<Value, Failure> {
+        if PROGRAM_METHODS.contains(&method) {
+            return self.program_request(method, &params);
+        }
         if let Some(result) = self.monitor.request(client, method, &params) {
             return result;
         }

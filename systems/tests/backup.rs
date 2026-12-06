@@ -25,7 +25,7 @@ fn fill(env: &Env) {
     .unwrap();
     std::fs::write(
         cfg.join("programs.json"),
-        r#"{"format":1,"items":[{"id":"steam","name":"Steam"}]}"#,
+        r#"{"format":1,"items":[{"id":"steam","name":"Steam","origin":"added","linux":{"exe_name":"steam"}}]}"#,
     )
     .unwrap();
     std::fs::write(
@@ -233,7 +233,18 @@ fn invalid_backups_change_nothing() {
     let before = tree(&target.config_dir());
 
     type Spoil = fn(&Path);
-    let cases: [(&str, Spoil, &str); 10] = [
+    let cases: [(&str, Spoil, &str); 11] = [
+        (
+            "program",
+            |d| {
+                std::fs::write(
+                    d.join("programs/programs.json"),
+                    r#"{"format":1,"items":[{"id":"x","name":"X","origin":"added"}]}"#,
+                )
+                .unwrap()
+            },
+            "backup.invalid:programs",
+        ),
         (
             "missing",
             |d| std::fs::remove_dir_all(d.join("programs")).unwrap(),

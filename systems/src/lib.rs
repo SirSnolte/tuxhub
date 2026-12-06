@@ -11,5 +11,6 @@ pub mod live;
 pub(crate) mod monitor;
 pub mod paths;
 pub mod platform;
+pub mod programs;
 pub mod service;
 pub mod window;

@@ -17,10 +17,13 @@
 //! | `net:<name>` | `rx`, `tx` (bytes/s) |
 //! | `battery` | `level` (%) |
 
+pub mod apps;
+pub mod conns;
 #[cfg(unix)]
 mod linux;
 #[cfg(unix)]
 use linux as os;
+pub mod procs;
 mod smbios;
 #[cfg(windows)]
 mod windows;

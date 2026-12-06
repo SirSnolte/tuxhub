@@ -494,6 +494,16 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
         .spawn()
 }
 
+/// Asks a process to end, as when its windows are closed.
+pub fn terminate(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
 /// Opens an `https://` link in the browser.
 pub fn open_url(url: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;

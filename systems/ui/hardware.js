@@ -238,7 +238,32 @@ function renderOverview() {
   }
   $("drives").replaceChildren(...bars);
   $("events").replaceChildren(eventList(o.events));
+  renderTop(o.top);
   section.dataset.loaded = "";
+}
+
+let topBy = "cpu";
+
+function renderTop(top) {
+  if (!$("top-by").firstChild) {
+    $("top-by").append(
+      radioGroup(t("overview.top.by"), [["cpu", t("metric.cpu")], ["ram", t("metric.ram")], ["gpu", t("metric.gpu")]], topBy, async (v) => {
+        topBy = v;
+        const r = await tuxhub.call("systems.programs.top", { by: v }).catch(showError);
+        if (r) renderTop(r.top);
+      }),
+    );
+  }
+  const unit = { cpu: "%", ram: "bytes", gpu: "%" }[topBy];
+  $("top").replaceChildren(
+    el(
+      "dl",
+      { className: "specs" },
+      ...(top ?? []).slice(0, 5).map((x) =>
+        el("div", { className: "spec-row" }, el("dt", { textContent: x.processes > 1 ? `${x.name} (${x.processes})` : x.name }), el("dd", { textContent: fmtUnit(x[topBy], unit) })),
+      ),
+    ),
+  );
 }
 
 // Updates the values in place, without rebuilding the page.
@@ -327,20 +352,11 @@ async function copySummary() {
   setTimeout(() => (label.textContent = t("hardware.copy")), 2000);
 }
 
-function radioGroup(id, label, options, value) {
-  return el(
-    "wa-radio-group",
-    { id, label, orientation: "horizontal", value: String(value) },
-    ...options.map(([v, text]) => el("wa-radio", { value: String(v), appearance: "button", textContent: text })),
-  );
-}
-
 function renderDetail() {
   const d = hw.detail;
   const box = $("hw-detail");
-  d?.chart?.destroy();
   if (!d) return;
-  d.chart = null;
+  closeGraph();
   const item = d.item;
   if (!item) {
     box.replaceChildren(backLink(), el("p", { className: "muted", textContent: t("hardware.unknown") }));
@@ -355,16 +371,7 @@ function renderDetail() {
   );
   const parts = [backLink(), head];
 
-  if (item.metrics?.length) {
-    d.metric ??= item.metrics[0];
-    const metricPicker = item.metrics.length > 1 ? radioGroup("metric", t("metric.label"), item.metrics.map((m) => [m, t(`metric.${m}`)]), d.metric) : "";
-    const rangePicker = radioGroup("range", t("range.label"), RANGES.map((r) => [r, t(`range.${r}`)]), d.range);
-    const graph = el("div", { className: "graph", id: "graph" });
-    const note = el("p", { className: "muted small", id: "graph-note" });
-    parts.push(
-      el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.graph") }), el("div", { className: "wa-cluster pickers" }, metricPicker, rangePicker), graph, note)),
-    );
-  }
+  if (item.metrics?.length) parts.push(graphCard(d));
   parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t(item.kind === "sensors" ? "hardware.sensors" : "hardware.specs") }), specTable(item.specs))));
 
   const children = item.children ?? [];
@@ -393,70 +400,116 @@ function renderDetail() {
   }
   box.replaceChildren(...parts);
 
-  $("metric")?.addEventListener("change", (e) => {
-    d.metric = e.target.value;
-    loadGraph();
-  });
-  $("range")?.addEventListener("change", (e) => {
-    d.range = Number(e.target.value);
-    loadGraph();
-  });
-  if (item.metrics?.length) loadGraph();
+  if (item.metrics?.length) loadGraph(d);
 }
 
 function backLink() {
   return el("a", { href: "#hardware", className: "back" }, el("wa-icon", { src: "icons/arrow-left.svg", ariaHidden: "true" }), el("span", { textContent: t("back") }));
 }
 
-async function loadGraph() {
-  const d = hw.detail;
-  if (!d?.item?.subject) return;
-  const metric = d.metric;
-  const note = $("graph-note");
-  d.chart?.destroy();
-  d.chart = null;
-  const container = $("graph");
-  container.replaceChildren();
-  const reason = d.item.na?.[metric];
+// The view whose chart takes the live values.
+let activeGraph = null;
+
+function radioGroup(label, options, value, onChange) {
+  const group = el(
+    "wa-radio-group",
+    { label, orientation: "horizontal", value: String(value) },
+    ...options.map(([v, text]) => el("wa-radio", { value: String(v), appearance: "button", textContent: text })),
+  );
+  group.addEventListener("change", (e) => onChange(e.target.value));
+  return group;
+}
+
+// A card with the graph of `view.item` (subject, metrics, na), with
+// pickers for value and period. `view` keeps metric, range and chart.
+function graphCard(view) {
+  const item = view.item;
+  view.metric ??= item.metrics[0];
+  view.range ??= 60;
+  const metricPicker =
+    item.metrics.length > 1
+      ? radioGroup(t("metric.label"), item.metrics.map((m) => [m, t(`metric.${m}`)]), view.metric, (v) => {
+          view.metric = v;
+          loadGraph(view);
+        })
+      : "";
+  const rangePicker = radioGroup(t("range.label"), RANGES.map((r) => [r, t(`range.${r}`)]), view.range, (v) => {
+    view.range = Number(v);
+    loadGraph(view);
+  });
+  view.graph = el("div", { className: "graph" });
+  view.note = el("p", { className: "muted small" });
+  return el(
+    "wa-card",
+    {},
+    el(
+      "div",
+      { className: "wa-stack" },
+      el("h2", { textContent: t("hardware.graph") }),
+      el("div", { className: "wa-cluster pickers" }, metricPicker, rangePicker),
+      view.graph,
+      view.note,
+    ),
+  );
+}
+
+async function loadGraph(view) {
+  if (!view?.item?.subject || !view.graph) return;
+  const metric = view.metric;
+  view.chart?.destroy();
+  view.chart = null;
+  activeGraph = view;
+  view.graph.replaceChildren();
+  const reason = view.item.na?.[metric];
   if (reason) {
-    note.textContent = t(`na.${reason}`);
+    view.note.textContent = t(`na.${reason}`);
     return;
   }
-  d.chart = createChart(container, (v) => fmtMetric(metric, v));
+  view.chart = createChart(view.graph, (v) => fmtMetric(metric, v), view.range);
   const to = Date.now();
   try {
-    const r = await tuxhub.call("systems.history.query", { subject: d.item.subject, metric, from: to - d.range * 1000, to });
-    if (hw.detail !== d || d.metric !== metric) return;
-    d.chart.setPoints(r.points);
-    note.textContent = r.points.length ? "" : t("hardware.nodata");
+    const r = await tuxhub.call("systems.history.query", { subject: view.item.subject, metric, from: to - view.range * 1000, to });
+    if (activeGraph !== view || view.metric !== metric) return;
+    view.chart.setPoints(r.points);
+    view.note.textContent = r.points.length ? "" : t(view.emptyNote ?? "hardware.nodata");
   } catch (e) {
     showError(e);
   }
 }
 
+function closeGraph() {
+  activeGraph?.chart?.destroy();
+  activeGraph = null;
+}
+
 // ------------------------------------------------------------ Live values
 
 function onSamples(s) {
+  if (hw.overview && currentPage() === "overview" && s.ts - (hw.topAt ?? 0) > 3000) {
+    hw.topAt = s.ts;
+    tuxhub.call("systems.programs.top", { by: topBy }).then((r) => renderTop(r.top)).catch(() => {});
+  }
   if (hw.overview) {
     const values = hw.overview.values?.values ?? {};
     Object.assign(values, s.values);
     hw.overview.values = { ts: s.ts, values };
     if (currentPage() === "overview") updateTiles();
   }
-  const d = hw.detail;
-  if (d?.chart && d.range === 60 && d.item?.subject && !d.item.na?.[d.metric]) {
-    const v = s.values?.[d.item.subject]?.[d.metric];
+  const g = activeGraph;
+  if (g?.chart && g.range === 60 && !g.item.na?.[g.metric]) {
+    const v = s.values?.[g.item.subject]?.[g.metric];
     if (v !== undefined) {
-      d.chart.append(s.ts, v, 60);
-      $("graph-note").textContent = "";
+      g.chart.append(s.ts, v, 60);
+      g.note.textContent = "";
     }
   }
+  if (typeof onProgramSamples === "function") onProgramSamples(s);
 }
 
 // Asks for the live values the visible page shows.
 async function subscribeFor(page, sub) {
   let subjects = null;
-  if (page === "overview") subjects = ["*"];
+  if (page === "overview" || page === "programs") subjects = ["*"];
   if (page === "hardware" && sub && hw.detail?.item?.subject) subjects = [hw.detail.item.subject];
   try {
     if (subjects) await tuxhub.call("systems.subscribe", { subjects });
@@ -473,7 +526,7 @@ async function loadOverview() {
 
 async function loadHardware(sub) {
   if (!sub) {
-    hw.detail?.chart?.destroy();
+    closeGraph();
     hw.detail = null;
     hw.summary = await tuxhub.call("systems.specs");
     renderHardwareList();
@@ -489,7 +542,6 @@ async function loadHardware(sub) {
     item = null;
   }
   const keep = hw.detail?.id === sub ? hw.detail : null;
-  hw.detail?.chart?.destroy();
   hw.detail = { id: sub, item, events, metric: keep?.metric ?? null, range: keep?.range ?? 60, chart: null };
   renderDetail();
 }

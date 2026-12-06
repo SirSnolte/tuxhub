@@ -70,6 +70,7 @@ pub fn run() -> io::Result<()> {
     let ipc_socket = socket.clone();
     let ipc_proxy = proxy.clone();
     let load_proxy = proxy.clone();
+    let drop_proxy = proxy.clone();
     {
         let proxy = proxy.clone();
         std::thread::spawn(move || {
@@ -87,6 +88,13 @@ pub fn run() -> io::Result<()> {
             }
         })
         .with_ipc_handler(move |req: Request<String>| ipc(&ipc_socket, &ipc_proxy, req.body()))
+        .with_drag_drop_handler(move |event| {
+            if let wry::DragDropEvent::Drop { paths, position } = event {
+                let _ = drop_proxy.send_event(UserEvent::Deliver(dropped(&paths, position)));
+            }
+            // The page never navigates to a dropped file.
+            true
+        })
         .with_navigation_handler(|url| url.starts_with(&format!("{ORIGIN}/")))
         .with_new_window_req_handler(|url, _| {
             // Links open in the browser, never inside the window.
@@ -269,6 +277,19 @@ fn ipc(socket: &Socket, proxy: &EventLoopProxy<UserEvent>, body: &str) {
     }
 }
 
+/// The `files-dropped` notification, as tuxhub sends it: absolute paths of
+/// regular files that exist (no links, no folders), at most 100.
+fn dropped(paths: &[PathBuf], (x, y): (i32, i32)) -> String {
+    let files: Vec<String> = paths
+        .iter()
+        .filter(|p| p.is_absolute())
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+        .take(100)
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    json!({ "method": "files-dropped", "params": { "paths": files, "x": x, "y": y } }).to_string()
+}
+
 /// Serves files of the interface and the bridge script.
 fn serve(ui: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().trim_start_matches('/');
@@ -319,6 +340,28 @@ mod tests {
             .body(Vec::new())
             .unwrap();
         serve(ui, &req)
+    }
+
+    #[test]
+    fn only_regular_files_are_passed_on() {
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!("tuxhub-systems-drop-{}", std::process::id()));
+        std::fs::write(&file, "x").unwrap();
+        let msg: Value = serde_json::from_str(&dropped(
+            &[
+                file.clone(),
+                dir.clone(),
+                PathBuf::from("relative"),
+                dir.join("missing"),
+            ],
+            (3, 4),
+        ))
+        .unwrap();
+        assert_eq!(msg["params"]["paths"], json!([file.to_string_lossy()]));
+        assert_eq!(
+            (msg["params"]["x"].clone(), msg["params"]["y"].clone()),
+            (json!(3), json!(4))
+        );
     }
 
     #[test]

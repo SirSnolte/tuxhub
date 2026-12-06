@@ -5,7 +5,7 @@
 set -euo pipefail
 
 LUCIDE_VERSION=1.61.0
-ICONS=(activity arrow-left battery copy cpu gauge hard-drive layout-grid memory-stick monitor network plus search settings thermometer triangle-alert workflow)
+ICONS=(activity app-window arrow-left battery copy cpu gauge hard-drive layout-grid memory-stick monitor network play plus search settings square thermometer trash-2 triangle-alert upload workflow)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/ui/icons"

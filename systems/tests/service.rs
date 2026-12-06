@@ -421,3 +421,142 @@ fn hardware_live_values_and_history() {
     let json: Value = serde_json::from_str(&out).unwrap();
     assert!(ok && json["items"].is_array());
 }
+
+/// Polls `systems.programs.list` until `program` has `state`.
+fn wait_state(c: &mut common::Conn, program: &str, state: &str) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let list = c.call("systems.programs.list", json!({})).unwrap();
+        let p = list["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == program)
+            .cloned()
+            .unwrap();
+        if p["state"] == state {
+            return p;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{program} is {}, not {state}",
+            p["state"]
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// M3: adding programs, detecting their start and end, runs, stopping,
+/// sidebar apps and dropped files.
+#[test]
+fn programs_are_detected_and_their_runs_kept() {
+    let env = Env::new("programs");
+    let _service = env.daemon();
+    let mut c = env.connect();
+    // A unique program file, so no other process of the machine matches.
+    let exe = env.root.join("tsy-sleeper");
+    std::fs::copy("/usr/bin/sleep", &exe).unwrap();
+    let exe_text = exe.to_str().unwrap();
+    let added = c
+        .call(
+            "systems.programs.add",
+            json!({ "name": "Sleeper", "linux": { "exe": exe_text }, "command": [exe_text, "30"] }),
+        )
+        .unwrap();
+    assert_eq!(added["new"], json!(true));
+    let id = added["program"]["id"].as_str().unwrap().to_string();
+    let again = c
+        .call(
+            "systems.programs.add",
+            json!({ "name": "Other", "linux": { "exe": exe_text } }),
+        )
+        .unwrap();
+    assert_eq!(
+        (again["new"].clone(), again["program"]["id"].clone()),
+        (json!(false), json!(id))
+    );
+    let e = c
+        .call(
+            "systems.programs.add",
+            json!({ "name": "X", "linux": { "exe": "relative" } }),
+        )
+        .unwrap_err();
+    assert_eq!(e["field"], json!("linux"));
+    assert!(env.config_dir().join("programs.json").is_file());
+    wait_state(&mut c, &id, "stopped");
+
+    // Started through Systems: detected, with a run and an event.
+    c.call("systems.programs.start", json!({ "id": id }))
+        .unwrap();
+    let p = wait_state(&mut c, &id, "running");
+    assert_eq!(p["processes"], json!(1));
+    let details = c.call("systems.programs.get", json!({ "id": id })).unwrap();
+    assert_eq!(details["runs"][0]["end"], Value::Null);
+    assert_eq!(details["processes"][0]["own"], json!(true));
+
+    c.call("systems.programs.stop", json!({ "id": id }))
+        .unwrap();
+    wait_state(&mut c, &id, "stopped");
+    let details = c.call("systems.programs.get", json!({ "id": id })).unwrap();
+    assert_eq!(details["runs"][0]["how"], json!("exit"));
+    let kinds: Vec<Value> = details["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].clone())
+        .collect();
+    assert!(
+        kinds.contains(&json!("program-started")) && kinds.contains(&json!("program-exited")),
+        "{kinds:?}"
+    );
+
+    // Edge case 4: the program file is gone.
+    std::fs::remove_file(&exe).unwrap();
+    wait_state(&mut c, &id, "not-found");
+
+    // Sidebar apps, edge case 25.
+    let apps = json!({ "apps": [{ "key": "app.flatpak.org.example.App", "name": "Example", "source": "flatpak", "command": [] }] });
+    c.call("hub.apps", apps).unwrap();
+    let list = c.call("systems.programs.list", json!({})).unwrap();
+    let example = list["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Example")
+        .unwrap()
+        .clone();
+    assert_eq!(example["origin"], json!("tuxhub"));
+    c.call("hub.apps", json!({ "apps": [] })).unwrap();
+    let list = c.call("systems.programs.list", json!({})).unwrap();
+    assert!(
+        list["programs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["origin"] == "removed-from-tuxhub")
+    );
+
+    // Dropped files.
+    let e = c
+        .call(
+            "systems.programs.add_file",
+            json!({ "path": env.root.to_str().unwrap() }),
+        )
+        .unwrap_err();
+    assert_eq!(
+        (e["field"].clone(), e["message"].clone()),
+        (json!("path"), json!("files.not-a-file"))
+    );
+    let candidates = c
+        .call("systems.programs.candidates", json!({ "query": "" }))
+        .unwrap();
+    assert!(!candidates["candidates"].as_array().unwrap().is_empty());
+
+    c.call("systems.programs.remove", json!({ "id": id }))
+        .unwrap();
+    assert!(c.call("systems.programs.get", json!({ "id": id })).is_err());
+    let top = c
+        .call("systems.programs.top", json!({ "by": "ram" }))
+        .unwrap();
+    assert!(!top["top"].as_array().unwrap().is_empty());
+}

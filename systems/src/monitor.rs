@@ -2,9 +2,11 @@
 //! the history, sends live values to the clients that asked for them, and
 //! notices removed drives, warnings and sleep.
 
-use crate::collect::{self, Collector, Item, Snapshot, Spec};
+use crate::collect::procs::{self, Proc, Totals, Tracker};
+use crate::collect::{self, Collector, Item, Metrics, Snapshot, Spec};
 use crate::history::{self, History};
 use crate::live::{Failure, on_field};
+use crate::programs::{Detection, Program};
 use crate::service::Clients;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +38,13 @@ pub struct Monitor {
     /// Keys of the warnings that are active, to log each one once.
     warned: BTreeSet<String>,
     health: Health,
+    tracker: Tracker,
+    programs: Vec<Program>,
+    rules: Vec<Option<Detection>>,
+    procs: Vec<Proc>,
+    totals: Vec<Totals>,
+    /// Open run of each running program: id in the history.
+    runs: BTreeMap<String, i64>,
 }
 
 impl Monitor {
@@ -76,7 +85,232 @@ impl Monitor {
             clock: (now, t),
             warned: BTreeSet::new(),
             health,
+            tracker: Tracker::new(),
+            programs: Vec::new(),
+            rules: Vec::new(),
+            procs: Vec::new(),
+            totals: Vec::new(),
+            runs: BTreeMap::new(),
         }
+    }
+
+    /// The programs to watch, after a change of the list.
+    pub fn set_programs(&mut self, programs: &[Program]) {
+        self.programs = programs.to_vec();
+        self.rules = procs::resolve_rules(programs);
+        self.assign();
+    }
+
+    fn assign(&mut self) {
+        let assigned = procs::assign(&self.procs, &self.rules);
+        self.totals = procs::totals(&self.procs, &assigned, self.programs.len());
+    }
+
+    /// Watches the programs: values for the history, and a run in the
+    /// history (with an event) when one starts or ends.
+    fn track(&mut self, snap: &mut Snapshot, clients: &Clients) {
+        let watched: Vec<u32> = self
+            .totals
+            .iter()
+            .flat_map(|t| t.pids.iter().map(|(p, _)| *p))
+            .collect();
+        // Values of every process only while an interface shows them.
+        let all_values = !self.subs.is_empty();
+        self.procs = self.tracker.scan(&watched, all_values);
+        self.assign();
+        for (p, t) in self.programs.iter().zip(&self.totals) {
+            let running = !t.pids.is_empty();
+            if running {
+                snap.subjects.insert(
+                    format!("prog:{}", p.id),
+                    Metrics::from([
+                        ("cpu", Some(t.cpu)),
+                        ("ram", Some(t.memory as f64)),
+                        ("gpu", t.gpu),
+                        ("read", Some(t.read)),
+                        ("write", Some(t.write)),
+                    ]),
+                );
+            }
+            let subject = format!("prog:{}", p.id);
+            match (running, self.runs.get(&p.id).copied()) {
+                (true, None) => {
+                    if let Some(id) = self.history.run_started(&p.id, snap.ts_ms, &t.pids) {
+                        self.runs.insert(p.id.clone(), id);
+                    }
+                    let e = self.history.event(
+                        snap.ts_ms,
+                        "program-started",
+                        Some(&subject),
+                        json!({ "name": p.name }),
+                    );
+                    clients.notify("event", e);
+                    clients.notify("programs-changed", json!({}));
+                }
+                (false, Some(id)) => {
+                    self.runs.remove(&p.id);
+                    self.history.run_ended(id, snap.ts_ms);
+                    let e = self.history.event(
+                        snap.ts_ms,
+                        "program-exited",
+                        Some(&subject),
+                        json!({ "name": p.name }),
+                    );
+                    clients.notify("event", e);
+                    clients.notify("programs-changed", json!({}));
+                }
+                _ => {}
+            }
+        }
+        // Programs removed from the list end their run too.
+        let ids: BTreeSet<&str> = self.programs.iter().map(|p| p.id.as_str()).collect();
+        let gone: Vec<(String, i64)> = self
+            .runs
+            .iter()
+            .filter(|(k, _)| !ids.contains(k.as_str()))
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        for (k, id) in gone {
+            self.runs.remove(&k);
+            self.history.run_ended(id, snap.ts_ms);
+        }
+    }
+
+    /// State of a program: `running`, `stopped` or `not-found` (no longer
+    /// installed; its properties pause).
+    fn state(&self, i: usize) -> &'static str {
+        if !self.totals.get(i).is_none_or(|t| t.pids.is_empty()) {
+            return "running";
+        }
+        let installed = match self.programs[i].detection() {
+            Some(d) => collect::apps::installed_target(d) && self.rules[i].is_some(),
+            None => false,
+        };
+        if installed { "stopped" } else { "not-found" }
+    }
+
+    /// The programs with state and current values.
+    pub fn programs_json(&self) -> Vec<Value> {
+        self.programs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let t = self.totals.get(i).cloned().unwrap_or_default();
+                let mut m = crate::programs::to_json(p);
+                m.insert("state".into(), json!(self.state(i)));
+                m.insert("subject".into(), json!(format!("prog:{}", p.id)));
+                m.insert("processes".into(), json!(t.pids.len()));
+                m.insert("foreign".into(), json!(t.foreign));
+                m.insert(
+                    "values".into(),
+                    json!({ "cpu": t.cpu, "ram": t.memory, "gpu": t.gpu }),
+                );
+                m.insert("supported".into(), json!(p.detection().is_some()));
+                Value::Object(m)
+            })
+            .collect()
+    }
+
+    /// Details of one program: values, processes, runs and run time per day.
+    pub fn program(&self, params: &Value) -> Result<Value, Failure> {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| on_field("id", "`id` is missing"))?;
+        let i = self
+            .programs
+            .iter()
+            .position(|p| p.id == id)
+            .ok_or_else(|| on_field("id", "unknown program"))?;
+        let offset = params
+            .get("offset_min")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .clamp(-840, 840)
+            * 60_000;
+        let t = self.totals.get(i).cloned().unwrap_or_default();
+        let processes: Vec<Value> = self
+            .procs
+            .iter()
+            .filter(|p| t.pids.contains(&(p.pid, p.start)))
+            .map(|p| json!({ "pid": p.pid, "name": p.name, "exe": p.exe, "own": p.own, "cpu": p.cpu, "ram": p.memory }))
+            .collect();
+        let now = collect::now_ms();
+        Ok(json!({
+            "program": self.programs_json()[i],
+            "processes": processes,
+            "runs": self.history.runs(id, 20),
+            "per_day": self.history.runtime_per_day(id, now, 7, offset),
+            "events": self.history.events(20, Some(&format!("prog:{id}"))),
+            "resolved": self.rules[i],
+        }))
+    }
+
+    /// Processes of a program as `(pid, own)`.
+    pub fn program_pids(&self, id: &str) -> Vec<(u32, bool)> {
+        let Some(i) = self.programs.iter().position(|p| p.id == id) else {
+            return Vec::new();
+        };
+        let t = &self.totals[i];
+        self.procs
+            .iter()
+            .filter(|p| t.pids.contains(&(p.pid, p.start)))
+            .map(|p| (p.pid, p.own))
+            .collect()
+    }
+
+    /// The busiest programs right now, grouped by name, by `cpu`, `ram` or
+    /// `gpu`.
+    pub fn top(&self, by: &str, limit: usize) -> Vec<Value> {
+        let mut groups: BTreeMap<String, (f64, u64, f64, usize)> = BTreeMap::new();
+        for p in &self.procs {
+            let g = groups.entry(p.display_name()).or_default();
+            g.0 += p.cpu;
+            g.1 += p.memory;
+            g.2 += p.gpu.unwrap_or(0.0);
+            g.3 += 1;
+        }
+        let mut list: Vec<(String, (f64, u64, f64, usize))> = groups.into_iter().collect();
+        list.sort_by(|a, b| {
+            let key = |v: &(f64, u64, f64, usize)| match by {
+                "ram" => v.1 as f64,
+                "gpu" => v.2,
+                _ => v.0,
+            };
+            key(&b.1).total_cmp(&key(&a.1))
+        });
+        list.into_iter()
+            .take(limit)
+            .map(|(name, (cpu, ram, gpu, n))| json!({ "name": name, "cpu": cpu, "ram": ram, "gpu": gpu, "processes": n }))
+            .collect()
+    }
+
+    /// Running processes as candidates for "Add program", one per program.
+    pub fn process_candidates(&self) -> Vec<collect::apps::Candidate> {
+        let mut out: Vec<collect::apps::Candidate> = Vec::new();
+        for p in self.procs.iter().filter(|p| p.own) {
+            let detection = match (&p.flatpak, &p.exe) {
+                (Some(f), _) => Detection::Flatpak(f.clone()),
+                (None, Some(e)) => Detection::Exe(e.clone()),
+                (None, None) => continue,
+            };
+            if out.iter().any(|c| c.detection == detection) {
+                continue;
+            }
+            out.push(collect::apps::Candidate {
+                name: p.display_name(),
+                source: "process",
+                icon: None,
+                detail: match &detection {
+                    Detection::Flatpak(f) | Detection::Exe(f) => f.clone(),
+                    _ => String::new(),
+                },
+                detection,
+                command: Vec::new(),
+            });
+        }
+        out.sort_by_key(|c| c.name.to_lowercase());
+        out
     }
 
     pub fn next_due(&self) -> Instant {
@@ -113,6 +347,8 @@ impl Monitor {
             clients.notify("event", e);
         }
         self.clock = (snap.ts_ms, Instant::now());
+        let mut snap = snap;
+        self.track(&mut snap, clients);
         self.history.record(&snap);
         self.warn(&snap, clients);
         self.subs.retain(|id, _| clients.contains(*id));
@@ -207,6 +443,16 @@ impl Monitor {
                 Ok(json!({ "system": system, "items": items, "text": text }))
             }
             "systems.history.query" => self.query(params),
+            "systems.programs.top" => {
+                let by = params.get("by").and_then(Value::as_str).unwrap_or("cpu");
+                Ok(json!({ "top": self.top(by, 8) }))
+            }
+            "systems.programs.get" => self.program(params),
+            "systems.programs.connections" => {
+                let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
+                let pids: Vec<u32> = self.program_pids(id).into_iter().map(|(p, _)| p).collect();
+                Ok(json!({ "connections": collect::conns::of(&pids) }))
+            }
             "systems.events.query" => {
                 let limit = params
                     .get("limit")
@@ -244,6 +490,7 @@ impl Monitor {
             "values": self.last.to_json(None),
             "warnings": self.collector.warnings(&self.last),
             "events": self.history.events(20, None),
+            "top": self.top("cpu", 5),
         })
     }
 

@@ -397,6 +397,11 @@ fn check_group(g: Group, dir: &Path) -> Result<(Staged, String), Failure> {
                 DocumentError::TooNew => too_new(),
                 DocumentError::Invalid(_) => invalid(g),
             })?;
+            // Every program must be valid, not only well-formed.
+            if g == Group::Programs && crate::programs::from_document(&doc).len() != doc.items.len()
+            {
+                return Err(invalid(g));
+            }
             Staged::Bytes(doc.to_bytes())
         }
         Group::Scripts => Staged::Scripts(check_scripts(&content).ok_or_else(|| invalid(g))?),

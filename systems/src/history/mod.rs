@@ -55,7 +55,11 @@ fn prepare(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS events(
            id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL,
            subject TEXT, data TEXT);
-         CREATE INDEX IF NOT EXISTS events_ts ON events(ts);",
+         CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+         CREATE TABLE IF NOT EXISTS runs(
+           id INTEGER PRIMARY KEY, program TEXT NOT NULL, start INTEGER NOT NULL,
+           end INTEGER, how TEXT, pids TEXT);
+         CREATE INDEX IF NOT EXISTS runs_program ON runs(program, start);",
     )?;
     conn.execute(
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('format', ?1)",
@@ -72,6 +76,17 @@ fn open_checked(path: &Path) -> rusqlite::Result<Connection> {
         return Err(rusqlite::Error::InvalidQuery);
     }
     prepare(&conn)?;
+    // Runs that were open when the service stopped end with it.
+    conn.execute(
+        "UPDATE runs SET end = (SELECT MAX(minute) * 60000 FROM samples
+           WHERE subject = 'prog:' || runs.program), how = 'service-stopped'
+         WHERE end IS NULL",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE runs SET end = start WHERE end IS NULL OR end < start",
+        [],
+    )?;
     let format: Option<String> = conn
         .query_row("SELECT value FROM meta WHERE key = 'format'", [], |r| {
             r.get(0)
@@ -292,6 +307,10 @@ impl History {
             params![cutoff / MINUTE_MS],
         );
         let _ = conn.execute("DELETE FROM events WHERE ts < ?1", params![cutoff]);
+        let _ = conn.execute(
+            "DELETE FROM runs WHERE end IS NOT NULL AND end < ?1",
+            params![cutoff],
+        );
         for _ in 0..365 {
             if size_of(conn) <= MAX_BYTES {
                 break;
@@ -312,6 +331,85 @@ impl History {
             let _ = conn.execute_batch("PRAGMA incremental_vacuum;");
         }
         let _ = conn.execute_batch("PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
+    /// Starts a run of a program; returns its id.
+    pub fn run_started(&mut self, program: &str, ts_ms: i64, pids: &[(u32, u64)]) -> Option<i64> {
+        let c = self.conn.as_ref()?;
+        let pids = json!(pids).to_string();
+        c.execute(
+            "INSERT INTO runs(program, start, pids) VALUES (?1, ?2, ?3)",
+            params![program, ts_ms, pids],
+        )
+        .ok()?;
+        Some(c.last_insert_rowid())
+    }
+
+    pub fn run_ended(&mut self, id: i64, ts_ms: i64) {
+        if let Some(c) = &self.conn {
+            let _ = c.execute(
+                "UPDATE runs SET end = ?2, how = 'exit' WHERE id = ?1",
+                params![id, ts_ms],
+            );
+        }
+    }
+
+    /// The newest runs of a program: `{start, end, how}`; `end` is null
+    /// while it runs.
+    pub fn runs(&self, program: &str, limit: u32) -> Vec<Value> {
+        let Some(c) = &self.conn else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = c.prepare(
+            "SELECT start, end, how FROM runs WHERE program = ?1 ORDER BY start DESC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map(params![program, limit], |r| {
+            Ok(json!({
+                "start": r.get::<_, i64>(0)?,
+                "end": r.get::<_, Option<i64>>(1)?,
+                "how": r.get::<_, Option<String>>(2)?,
+            }))
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    /// Run time per local day for the last `days` days: `[day start, ms]`.
+    /// `offset_ms` is the local time zone's offset from UTC.
+    pub fn runtime_per_day(
+        &self,
+        program: &str,
+        now_ms: i64,
+        days: i64,
+        offset_ms: i64,
+    ) -> Vec<Value> {
+        let day = 24 * 3600 * 1000;
+        let today = (now_ms + offset_ms).div_euclid(day) * day - offset_ms;
+        let first = today - (days - 1) * day;
+        let mut totals = vec![0i64; days as usize];
+        if let Some(c) = &self.conn
+            && let Ok(mut stmt) = c.prepare(
+                "SELECT start, COALESCE(end, ?2) FROM runs WHERE program = ?1 AND COALESCE(end, ?2) > ?3",
+            )
+        {
+            let rows = stmt
+                .query_map(params![program, now_ms, first], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+                .map(|rows| rows.flatten().collect::<Vec<_>>())
+                .unwrap_or_default();
+            for (start, end) in rows {
+                for (i, total) in totals.iter_mut().enumerate() {
+                    let (a, b) = (first + i as i64 * day, first + (i as i64 + 1) * day);
+                    *total += (end.min(b) - start.max(a)).max(0);
+                }
+            }
+        }
+        totals
+            .iter()
+            .enumerate()
+            .map(|(i, ms)| json!([first + i as i64 * day, ms]))
+            .collect()
     }
 
     /// Size of the database file in bytes.
@@ -449,6 +547,32 @@ mod tests {
                 .iter()
                 .all(|p| p[0].as_i64().unwrap() >= T0 - 30 * 86_400_000)
         );
+    }
+
+    #[test]
+    fn runs_give_history_and_time_per_day() {
+        let path = temp("runs");
+        let mut h = History::open(&path, T0);
+        let day = 86_400_000;
+        let a = h
+            .run_started("steam", T0 - 2 * 3_600_000, &[(10, 5)])
+            .unwrap();
+        h.run_ended(a, T0 - 3_600_000);
+        let b = h.run_started("steam", T0 - 60_000, &[(11, 6)]).unwrap();
+        let runs = h.runs("steam", 10);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0]["end"], Value::Null);
+        assert_eq!(runs[1]["how"], json!("exit"));
+        let per_day = h.runtime_per_day("steam", T0, 7, 0);
+        assert_eq!(per_day.len(), 7);
+        let total: i64 = per_day.iter().map(|d| d[1].as_i64().unwrap()).sum();
+        assert_eq!(total, 3_600_000 + 60_000);
+        assert!(per_day.iter().all(|d| d[0].as_i64().unwrap() % day == 0));
+        // A run left open when the service stopped is closed on the next start.
+        h.close();
+        let h = History::open(&path, T0);
+        assert_eq!(h.runs("steam", 1)[0]["how"], json!("service-stopped"));
+        let _ = b;
     }
 
     #[test]
