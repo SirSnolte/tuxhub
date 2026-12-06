@@ -251,12 +251,23 @@ async fn run_create(
     folder: &Path,
     kind: FileKind,
     password: &SecretString,
+    undo: Option<(&Selection, Vec<restore::Undo>)>,
 ) -> Result<Created> {
     let _busy = hub.backup.busy.lock().await;
     let w = world(hub).await?;
     let link = HubLink { hub };
     let ctx = ctx(hub, &w, &link, locale);
-    let candidates: Vec<Candidate> = collect::candidates(&ctx).await;
+    let mut candidates: Vec<Candidate> = collect::candidates(&ctx).await;
+    let mut selection = selection;
+    if let Some((restored, files)) = undo {
+        restore::add_undo(&mut candidates, files);
+        // Everything on by default, and what the restore replaces.
+        let mut all = collect::default_selection(&candidates);
+        for (key, groups) in restored {
+            all.entry(key.clone()).or_default().extend(groups.clone());
+        }
+        selection = Some(all);
+    }
     let selection = selection.unwrap_or_else(|| collect::default_selection(&candidates));
     // Only keys and groups that exist.
     let selection: Selection = selection
@@ -329,6 +340,7 @@ pub async fn backup_create(
         &folder,
         FileKind::Manual,
         &pw,
+        None,
     )
     .await;
     record_status(&app, &hub, &result, false);
@@ -670,7 +682,8 @@ pub async fn backup_restore(
     locale: String,
 ) -> std::result::Result<Vec<Task>, BackupError> {
     let hub = app.state::<Hub>();
-    let (password, folder) = {
+    let (registry, _) = registries().await;
+    let (password, folder, undo) = {
         let open = hub.backup.open.lock().await;
         let o = open
             .as_ref()
@@ -689,7 +702,11 @@ pub async fn backup_restore(
                 hub.backup.local_backups.clone()
             }
         };
-        (o.password.clone(), folder)
+        let undo = match &o.session {
+            Some(s) => restore::undo_files(s, &selection, &hub.backup.roots()?, &registry)?,
+            None => vec![],
+        };
+        (o.password.clone(), folder, undo)
     };
     // The undo: a backup of everything as it is now.
     run_create(
@@ -699,6 +716,7 @@ pub async fn backup_restore(
         &folder,
         FileKind::BeforeRestore,
         &password,
+        Some((&selection, undo)),
     )
     .await
     .map_err(|e| BackupError::new("backup.before-restore", e.message))?;
@@ -750,7 +768,7 @@ pub async fn backup_restore(
         .filter(|(k, _)| plans.get(k) != Some(&Plan::Unknown) || k == "hub")
         .collect();
     let mut job = Job::new(session, selection, plans);
-    job.registry = registries().await.0;
+    job.registry = registry;
     *hub.backup.cancel.lock().unwrap() = Some(job.cancel.clone());
     let tasks = job.tasks.clone();
     *hub.backup.tasks.lock().unwrap() = tasks.clone();
@@ -1042,6 +1060,7 @@ async fn scheduled(app: &AppHandle) {
                 folder,
                 FileKind::Auto,
                 &pw,
+                None,
             )
             .await;
             if r.is_ok()

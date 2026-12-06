@@ -6,7 +6,9 @@
 //! to close. Cancelling leaves what is done; running again (Retry) does only
 //! what is open. Writing the same backup twice gives the same result.
 
-use super::collect::{RECORDS, SIDEBAR_FILE, SOCKET_FILE, Selection, TRANSFER_TIMEOUT};
+use super::collect::{
+    Candidate, Fetch, RECORDS, SIDEBAR_FILE, SOCKET_FILE, Selection, TRANSFER_TIMEOUT,
+};
 use super::format::{self, Item, Kind, Manifest, Method};
 use super::install::{self, Installer, Outcome, Plan};
 use super::paths::RootPath;
@@ -787,6 +789,114 @@ pub fn declared_ok(item: &Item, group: &str, pattern: &str, registry: &BackupReg
 /// Whether `rel` lies at or below `base` (component-wise).
 fn below(base: &str, rel: &str) -> bool {
     base.is_empty() || rel == base || rel.starts_with(&format!("{base}/"))
+}
+
+/// Files of this computer a restore would replace, for the backup taken
+/// before it.
+pub struct Undo {
+    item: Item,
+    group: format::Group,
+    files: Vec<RootPath>,
+}
+
+/// What the chosen `paths` groups would replace here, file by file. It does
+/// not matter whether the app is in tuxhub on this computer.
+pub fn undo_files(
+    session: &Session,
+    selection: &Selection,
+    roots: &Roots,
+    registry: &BackupRegistry,
+) -> Result<Vec<Undo>> {
+    let mut out = vec![];
+    for item in &session.manifest.items {
+        let flatpak = item
+            .install
+            .linux
+            .as_ref()
+            .and_then(|l| l.flatpak.as_deref());
+        for g in &item.groups {
+            let ours = selection.get(&item.key).is_some_and(|s| s.contains(&g.id))
+                && g.method == Method::Paths
+                && !g.paths.is_empty()
+                && g.paths
+                    .iter()
+                    .all(|p| declared_ok(item, &g.id, p, registry));
+            if !ours {
+                continue;
+            }
+            let dir = session.group_dir(&item.key, &g.id);
+            let mut files = vec![];
+            for f in paths::walk(&dir, "", &[])? {
+                let Some((root, rel)) = f.rel.split_once('/') else {
+                    continue;
+                };
+                let Some(root) = Root::from_name(root).filter(|r| *r != Root::Hub) else {
+                    continue;
+                };
+                let path = RootPath {
+                    root,
+                    rel: rel.into(),
+                };
+                let there = roots
+                    .resolve(&path, flatpak)
+                    .is_some_and(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()));
+                if there {
+                    files.push(path);
+                }
+            }
+            if !files.is_empty() {
+                let mut item = item.clone();
+                item.groups.clear();
+                item.error = None;
+                out.push(Undo {
+                    item,
+                    group: format::Group {
+                        error: None,
+                        default: true,
+                        ..g.clone()
+                    },
+                    files,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Adds to `candidates` what they do not hold already.
+pub fn add_undo(candidates: &mut Vec<Candidate>, undo: Vec<Undo>) {
+    for u in undo {
+        let at = candidates
+            .iter()
+            .position(|c| c.item.key == u.item.key)
+            .unwrap_or_else(|| {
+                candidates.push(Candidate {
+                    item: u.item.clone(),
+                    fetch: BTreeMap::new(),
+                });
+                candidates.len() - 1
+            });
+        let c = &mut candidates[at];
+        let mut group = u.group;
+        if c.item.groups.iter().any(|g| g.paths == group.paths) {
+            continue;
+        }
+        // Another added folder has this number here.
+        let mut n = 1;
+        while c.item.group(&group.id).is_some() {
+            group.id = format!("custom-{n}");
+            n += 1;
+        }
+        c.fetch.insert(
+            group.id.clone(),
+            Fetch::Paths {
+                paths: u.files,
+                exclude: vec![],
+                flatpak: u.item.install.linux.and_then(|l| l.flatpak),
+            },
+        );
+        c.item.groups.push(group);
+    }
 }
 
 /// Writes the files of a `paths` group back to their roots: only below the
@@ -1986,6 +2096,78 @@ mod tests {
         assert!(trusted_record("app.flatpak.a.b", &f, &[], Platform::Windows).is_none());
         f.entry.id = "push-to-mute".into();
         assert!(trusted_record("app.flatpak.a.b", &f, &[], Platform::Linux).is_none());
+    }
+
+    /// The backup before a restore holds what the restore replaces, also of
+    /// apps that are not in tuxhub here, so it can be undone.
+    #[tokio::test]
+    async fn replaced_files_are_saved_before_the_restore() {
+        let made = make("rs-undo", "linux").await;
+        let s = open(&made, "o1");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let sel = allowed(&p, &sel_of(&p));
+        let b = made.dir.join("b");
+        let app = b.join("home/.var/app/com.discordapp.Discord/config");
+        write(&app.join("discord/settings.json"), b"mine");
+        write(&app.join("discord/untouched.bin"), b"not replaced");
+        let undo = undo_files(&s, &sel, &roots(&b), &BackupRegistry::default()).unwrap();
+        let mut c = vec![];
+        add_undo(&mut c, undo);
+        assert_eq!(c.len(), 1, "only the app with a file to replace");
+        let (r, none) = (roots(&b), BTreeMap::new());
+        let (w, reg, am, link) = (
+            BTreeSet::new(),
+            BackupRegistry::default(),
+            map(),
+            FakeLink::default(),
+        );
+        let ctx = collect::Ctx {
+            roots: &r,
+            tools: vec![],
+            workshop: &w,
+            registry: &reg,
+            app_map: &am,
+            custom: &none,
+            link: &link,
+            locale: "en",
+        };
+        let chosen = collect::default_selection(&c);
+        let staging = made.dir.join("undo");
+        let items = collect::collect(&ctx, c, &chosen, &staging).await.unwrap();
+        assert_eq!(items[0].groups[0].files, 1);
+        // Restoring it brings the old file back.
+        write(&app.join("discord/settings.json"), b"replaced");
+        let g = &items[0].groups[0];
+        let dir = staging.join("items").join(&items[0].key).join(&g.id);
+        restore_paths(&dir, &items[0], g, Some("com.discordapp.Discord"), &r, &reg).unwrap();
+        assert_eq!(
+            std::fs::read(app.join("discord/settings.json")).unwrap(),
+            b"mine"
+        );
+    }
+
+    /// A folder added under the same number here gets its own group.
+    #[test]
+    fn undo_keeps_both_added_folders() {
+        let mut item = format::tests::sample().items[1].clone();
+        let custom = |p: &str| format::Group {
+            id: "custom-1".into(),
+            paths: vec![p.into()],
+            ..format::tests::sample().items[0].groups[0].clone()
+        };
+        item.groups = vec![custom("{home}/a")];
+        let mut c = vec![Candidate {
+            item: item.clone(),
+            fetch: BTreeMap::new(),
+        }];
+        let undo = |p: &str| Undo {
+            item: item.clone(),
+            group: custom(p),
+            files: vec![],
+        };
+        add_undo(&mut c, vec![undo("{home}/a"), undo("{home}/b")]);
+        let ids: Vec<_> = c[0].item.groups.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["custom-1", "custom-2"]);
     }
 
     /// Edge case 3: a damaged group is off and never written.
