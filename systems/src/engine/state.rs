@@ -30,8 +30,8 @@ pub struct Desired {
     pub tools: BTreeSet<String>,
     pub blocked: BTreeSet<String>,
     pub single: BTreeSet<String>,
-    /// Minutes and whether they count per run.
-    pub time: BTreeMap<String, (u32, bool)>,
+    /// Minutes by program and whether they count per run.
+    pub time: BTreeMap<(String, bool), u32>,
     pub capture: BTreeSet<String>,
     pub pinned: BTreeSet<String>,
     pub hosts: BTreeSet<String>,
@@ -57,7 +57,8 @@ pub fn resolve(list: &[Automation], w: &dyn World) -> Desired {
                 Keep::CpuCores { .. } => "cores",
                 Keep::Priority { .. } => "priority",
                 Keep::Network { .. } => "net",
-                Keep::TimeLimit { .. } => "time",
+                Keep::TimeLimit { per_run: true, .. } => "time-run",
+                Keep::TimeLimit { .. } => "time-day",
                 Keep::PowerProfile { .. } => "profile",
                 _ => "",
             };
@@ -104,9 +105,9 @@ pub fn resolve(list: &[Automation], w: &dyn World) -> Desired {
                 } => {
                     let t = d
                         .time
-                        .entry(program.clone())
-                        .or_insert((*minutes, *per_run));
-                    *t = (*t).min((*minutes, *per_run));
+                        .entry((program.clone(), *per_run))
+                        .or_insert(*minutes);
+                    *t = (*t).min(*minutes);
                 }
                 Keep::KeepAwake {} => _ = d.holds.insert(Hold::Awake),
                 Keep::DoNotDisturb {} => _ = d.holds.insert(Hold::DoNotDisturb),
@@ -196,6 +197,27 @@ mod tests {
             )
         );
         assert_eq!(d.conflicts, ["a", "b", "c"].map(String::from).into());
+    }
+
+    /// A limit per day and one per run count different things.
+    #[test]
+    fn daily_and_per_run_time_limits_both_hold() {
+        let k =
+            |m, r| json!([{ "type": "time_limit", "program": "g", "minutes": m, "per_run": r }]);
+        let l = [
+            keep("a", json!([]), k(120, false)),
+            keep("b", json!([]), k(30, true)),
+            keep("c", json!([]), k(60, false)),
+        ];
+        let d = resolve(&l, &Fake(true));
+        assert_eq!(
+            d.time,
+            BTreeMap::from([
+                (("g".to_string(), false), 60),
+                (("g".to_string(), true), 30)
+            ])
+        );
+        assert_eq!(d.conflicts, ["a", "c"].map(String::from).into());
     }
 
     #[test]

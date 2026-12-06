@@ -12,11 +12,17 @@ pub mod rules;
 /// Shown when the helper is not set up.
 pub const MISSING: &str = "needs-helper";
 
+/// Tests name another socket, so they never reach the real helper.
+pub fn test_socket() -> Option<PathBuf> {
+    std::env::var_os("TUXHUB_SYSTEMS_TEST_HELPER").map(PathBuf::from)
+}
+
 #[cfg(unix)]
 fn request(r: &rules::Request) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Write};
-    let stream = std::os::unix::net::UnixStream::connect(rules::SOCKET).map_err(|_| MISSING)?;
-    let t = Some(std::time::Duration::from_secs(5));
+    let socket = test_socket().unwrap_or_else(|| rules::SOCKET.into());
+    let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|_| MISSING)?;
+    let t = Some(std::time::Duration::from_secs(2));
     let _ = (stream.set_read_timeout(t), stream.set_write_timeout(t));
     let mut line = serde_json::to_string(r).map_err(|e| e.to_string())?;
     line.push('\n');
@@ -142,13 +148,18 @@ SystemCallArchitectures=native
 WantedBy=multi-user.target
 ";
 
-/// The fixed script that installs the helper; the program file and the
-/// user id are arguments, the unit comes on standard input.
+/// The fixed script that installs the helper. The program comes on standard
+/// input, read before the password dialog, so it cannot be exchanged while
+/// the dialog is open; user id and unit are arguments.
 const SETUP: &str = r#"set -eu
-install -D -m 0755 -o root -g root -- "$1" /usr/local/libexec/tuxhub-systems-helper
-cat > /etc/systemd/system/tuxhub-systems-helper.service
+mkdir -p /usr/local/libexec
+new=$(mktemp /usr/local/libexec/.tuxhub-systems-helper.XXXXXX)
+cat > "$new"
+chmod 0755 "$new"
+mv -f "$new" /usr/local/libexec/tuxhub-systems-helper
+printf %s "$2" > /etc/systemd/system/tuxhub-systems-helper.service
 touch /etc/tuxhub-systems-helper.conf
-grep -qx -- "$2" /etc/tuxhub-systems-helper.conf || echo "$2" >> /etc/tuxhub-systems-helper.conf
+grep -qx -- "$1" /etc/tuxhub-systems-helper.conf || echo "$1" >> /etc/tuxhub-systems-helper.conf
 chmod 0644 /etc/tuxhub-systems-helper.conf /etc/systemd/system/tuxhub-systems-helper.service
 if command -v restorecon >/dev/null; then restorecon /usr/local/libexec/tuxhub-systems-helper /etc/systemd/system/tuxhub-systems-helper.service; fi
 systemctl daemon-reload
@@ -168,7 +179,8 @@ pub fn setup() -> Result<(), String> {
         return Err("The helper is not available on Windows yet.".into());
     }
     let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
-    as_root(SETUP, &[program.as_path(), Path::new(&own_uid())], UNIT)
+    let program = std::fs::read(program).map_err(|e| e.to_string())?;
+    as_root(SETUP, &[&own_uid(), UNIT], &program)
 }
 
 /// Removes the helper, its rules and its files.
@@ -176,7 +188,7 @@ pub fn remove() -> Result<(), String> {
     if status()["state"] == "missing" && !Path::new("/etc/tuxhub-systems-helper.conf").exists() {
         return Ok(());
     }
-    as_root(REMOVE, &[], "")
+    as_root(REMOVE, &[], b"")
 }
 
 fn own_uid() -> String {
@@ -187,7 +199,7 @@ fn own_uid() -> String {
     String::new()
 }
 
-fn as_root(script: &str, args: &[&Path], input: &str) -> Result<(), String> {
+fn as_root(script: &str, args: &[&str], input: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut child = std::process::Command::new("pkexec")
         .args(["/bin/sh", "-c", script, "sh"])
@@ -196,11 +208,7 @@ fn as_root(script: &str, args: &[&Path], input: &str) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let _ = child
-        .stdin
-        .take()
-        .expect("piped")
-        .write_all(input.as_bytes());
+    let _ = child.stdin.take().expect("piped").write_all(input);
     match child.wait() {
         Ok(s) if s.success() => Ok(()),
         _ => Err("cancelled or failed".into()),

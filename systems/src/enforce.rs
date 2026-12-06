@@ -96,9 +96,8 @@ impl Enforcer {
         if self.desired.blocked.contains(program) {
             return Some("blocked");
         }
-        let (minutes, per_run) = self.desired.time.get(program)?;
-        (!per_run && m.used_ms(program, false) >= i64::from(*minutes) * 60_000)
-            .then_some("time-limit")
+        let minutes = self.desired.time.get(&(program.to_string(), false))?;
+        (m.used_ms(program, false) >= i64::from(*minutes) * 60_000).then_some("time-limit")
     }
 
     pub fn update(&mut self, desired: Desired, m: &mut Monitor, clients: &Clients) {
@@ -118,7 +117,7 @@ impl Enforcer {
             .iter()
             .map(|p| (p.clone(), "blocked"))
             .collect();
-        for (p, (minutes, per_run)) in &self.desired.time {
+        for ((p, per_run), minutes) in &self.desired.time {
             if m.program_pids(p).is_empty() {
                 continue;
             }
@@ -176,6 +175,16 @@ impl Enforcer {
                 platform::terminate(pid);
             }
         }
+    }
+
+    /// Bytes per program counted by the helper, and when.
+    pub fn traffic(&self) -> Option<(Instant, BTreeMap<String, f64>)> {
+        self.limiter.traffic()
+    }
+
+    /// The service restarts after an update: network rules stay meanwhile.
+    pub fn keep_network(&mut self) {
+        self.limiter.keep_network();
     }
 
     /// Why the state of an automation could not be reached.

@@ -31,7 +31,7 @@ mod linux {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const USERS: &str = "/etc/tuxhub-systems-helper.conf";
     const MAX_REQUEST: u64 = 1 << 20;
@@ -63,6 +63,20 @@ mod linux {
         Ok(())
     }
 
+    /// Reads until a point in time.
+    struct Within<'a>(&'a UnixStream, Instant);
+
+    impl Read for Within<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let left = self.1.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.0.set_read_timeout(Some(left))?;
+            self.0.read(buf)
+        }
+    }
+
     /// User id of the other side, from the kernel.
     fn peer(stream: &UnixStream) -> Option<u32> {
         let mut c = libc::ucred {
@@ -91,10 +105,10 @@ mod linux {
     fn handle(stream: &UnixStream, state: &mut State) -> Result<Value, String> {
         let uid = peer(stream).filter(|u| allowed(*u)).ok_or("not allowed")?;
         // One slow client must not stop the others for long.
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
         let mut line = String::new();
-        BufReader::new(stream.take(MAX_REQUEST))
+        // The whole request within a second, not each part of it.
+        BufReader::new(Within(stream, Instant::now() + Duration::from_secs(1)).take(MAX_REQUEST))
             .read_line(&mut line)
             .map_err(|e| e.to_string())?;
         match serde_json::from_str(&line).map_err(|e| format!("invalid request: {e}"))? {

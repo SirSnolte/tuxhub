@@ -10,9 +10,11 @@ use crate::engine::model::{NetMode, Priority};
 use crate::engine::state::Limits;
 use crate::helper;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Network rules are renewed this often, for new ports and after a restart
 /// of the helper.
@@ -20,10 +22,15 @@ const RENEW: Duration = Duration::from_secs(10);
 
 /// Limits and own processes of each program.
 pub type Wanted = BTreeMap<String, (Limits, Vec<u32>)>;
+type Traffic = Arc<Mutex<Option<(Instant, BTreeMap<String, f64>)>>>;
 type Errors = Arc<Mutex<BTreeMap<String, String>>>;
 
 pub struct Limiter {
-    tx: Sender<(Wanted, Option<Sender<()>>)>,
+    /// `None` once the limiter ends.
+    tx: Option<Sender<(Wanted, Option<Sender<()>>)>>,
+    thread: Option<JoinHandle<()>>,
+    keep_net: Arc<AtomicBool>,
+    traffic: Traffic,
     last: Wanted,
     errors: Errors,
 }
@@ -33,8 +40,10 @@ impl Default for Limiter {
         let (tx, rx) = channel::<(Wanted, Option<Sender<()>>)>();
         let errors = Errors::default();
         let shared = errors.clone();
-        std::thread::spawn(move || {
-            let mut os = os::Os::default();
+        let (traffic, keep_net) = (Traffic::default(), Arc::new(AtomicBool::new(false)));
+        let (counted, keep) = (traffic.clone(), keep_net.clone());
+        let thread = std::thread::spawn(move || {
+            let mut os = os::Os::start();
             let mut wanted = Wanted::new();
             let mut had_net = true;
             loop {
@@ -50,7 +59,16 @@ impl Default for Limiter {
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        // The service ends: take everything back.
+                        for p in os.programs().collect::<Vec<_>>() {
+                            let _ = os.apply(&p, &Limits::default(), &[]);
+                        }
+                        if had_net && !keep.load(Ordering::Relaxed) {
+                            let _ = helper::apply_net(&[]);
+                        }
+                        return;
+                    }
                 }
                 let mut failed = BTreeMap::new();
                 let known: Vec<String> =
@@ -76,6 +94,18 @@ impl Default for Limiter {
                         }
                     }
                 }
+                let sum = |v: &serde_json::Value| {
+                    v["in"].as_f64().unwrap_or(0.0) + v["out"].as_f64().unwrap_or(0.0)
+                };
+                *counted.lock().unwrap() = had_net.then(helper::counters).flatten().and_then(|c| {
+                    Some((
+                        Instant::now(),
+                        c.as_object()?
+                            .iter()
+                            .map(|(k, v)| (k.clone(), sum(v)))
+                            .collect(),
+                    ))
+                });
                 *shared.lock().unwrap() = failed;
                 for a in acks {
                     let _ = a.send(());
@@ -83,7 +113,10 @@ impl Default for Limiter {
             }
         });
         Self {
-            tx,
+            tx: Some(tx),
+            thread: Some(thread),
+            keep_net,
+            traffic,
             last: Wanted::new(),
             errors,
         }
@@ -95,13 +128,34 @@ impl Limiter {
     pub fn set(&mut self, wanted: Wanted, ack: Option<Sender<()>>) {
         if ack.is_some() || wanted != self.last {
             self.last = wanted.clone();
-            let _ = self.tx.send((wanted, ack));
+            if let Some(tx) = &self.tx {
+                let _ = tx.send((wanted, ack));
+            }
         }
+    }
+
+    pub fn traffic(&self) -> Option<(Instant, BTreeMap<String, f64>)> {
+        self.traffic.lock().unwrap().clone()
+    }
+
+    pub fn keep_network(&mut self) {
+        self.keep_net.store(true, Ordering::Relaxed);
     }
 
     /// Why the limits of programs could not be applied.
     pub fn errors(&self) -> BTreeMap<String, String> {
         self.errors.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Limiter {
+    /// Gives the thread a moment to take the limits back.
+    fn drop(&mut self) {
+        self.tx = None;
+        let end = Instant::now() + Duration::from_secs(3);
+        while self.thread.as_ref().is_some_and(|t| !t.is_finished()) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -146,7 +200,41 @@ mod os {
         Some(text.trim().ends_with(&format!("/{unit}")))
     }
 
+    /// Folder of a program's scope.
+    fn folder(program: &str) -> std::path::PathBuf {
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        std::path::Path::new("/sys/fs/cgroup").join(helper::rules::cgroup(uid, program))
+    }
+
     impl Os {
+        /// Knows the scopes a crashed service left, so they are reset when
+        /// no automation wants them.
+        pub fn start() -> Self {
+            let mut os = Self::default();
+            // A test must not touch the scopes of the real service.
+            if helper::test_socket().is_some() {
+                return os;
+            }
+            let scopes = folder("x").parent().map(std::fs::read_dir);
+            for e in scopes.into_iter().flatten().flatten().flatten() {
+                let name = e.file_name();
+                let program = name
+                    .to_str()
+                    .and_then(|n| n.strip_prefix("tuxhub-prog-")?.strip_suffix(".scope"));
+                if let Some(p) = program {
+                    os.done.insert(
+                        p.into(),
+                        Applied {
+                            props: vec![("", 0)],
+                            ..Applied::default()
+                        },
+                    );
+                }
+            }
+            os
+        }
+
         pub fn programs(&self) -> impl Iterator<Item = String> {
             self.done.keys().cloned().collect::<Vec<_>>().into_iter()
         }
@@ -197,7 +285,8 @@ mod os {
             if outside.is_empty() && props == done.props {
                 return Ok(());
             }
-            let exists = pids.iter().any(|p| in_unit(*p, &unit) == Some(true));
+            // Also when only a leftover process is in it.
+            let exists = folder(program).is_dir();
             if needed && outside.is_empty() && !exists {
                 // Not running: a new scope gets its properties later.
                 done.props.clear();
@@ -275,9 +364,11 @@ mod os {
     }
 
     fn set_cores(l: &Limits, pids: &[u32], done: &mut Applied) {
-        if l.cores != done.cores {
-            done.pinned.clear();
-        }
+        let old = if l.cores != done.cores {
+            std::mem::take(&mut done.pinned)
+        } else {
+            BTreeSet::new()
+        };
         if l.cores.is_none() && done.cores.is_none() {
             return;
         }
@@ -295,7 +386,9 @@ mod os {
                 .for_each(|c| libc::CPU_SET(usize::from(*c), &mut set));
             set
         };
-        for pid in pids {
+        // A release covers the processes that were pinned.
+        let targets: BTreeSet<u32> = pids.iter().copied().chain(old).collect();
+        for pid in &targets {
             if !done.pinned.insert(*pid) {
                 continue;
             }
@@ -327,6 +420,7 @@ mod os {
         job: OwnedHandle,
         limits: Limits,
         members: BTreeSet<u32>,
+        in_job: BTreeSet<u32>,
     }
 
     #[derive(Default)]
@@ -335,6 +429,10 @@ mod os {
     }
 
     impl Os {
+        pub fn start() -> Self {
+            Self::default()
+        }
+
         pub fn programs(&self) -> impl Iterator<Item = String> {
             self.done
                 .iter()
@@ -361,6 +459,7 @@ mod os {
                         job,
                         limits: Limits::default(),
                         members: BTreeSet::new(),
+                        in_job: BTreeSet::new(),
                     },
                 );
             }
@@ -399,7 +498,14 @@ mod os {
             }
             let changed = d.limits != *l;
             let mut result = Ok(());
-            for pid in pids {
+            // A release covers the processes that had limits.
+            let released = *l == Limits::default();
+            let targets: BTreeSet<u32> = pids
+                .iter()
+                .copied()
+                .chain(d.members.iter().copied().filter(|_| released))
+                .collect();
+            for pid in &targets {
                 let new = !d.members.contains(pid);
                 if !new && !changed {
                     continue;
@@ -415,14 +521,17 @@ mod os {
                         *pid,
                     );
                     if h.is_null() {
-                        result = Err(error("process"));
+                        if !released {
+                            result = Err(error("process"));
+                        }
                         continue;
                     }
                     let _close = OwnedHandle::from_raw_handle(h);
                     if (l.ram.is_some() || l.cpu.is_some())
-                        && new
+                        && d.in_job.insert(*pid)
                         && AssignProcessToJobObject(job, h) == 0
                     {
+                        d.in_job.remove(pid);
                         result = Err(error("limit"));
                     }
                     if l.priority != d.limits.priority || (new && l.priority.is_some()) {
@@ -452,12 +561,8 @@ mod os {
                     }
                 }
             }
-            // Processes are assigned again only when a limit needs the job.
-            d.members = if l.ram.is_some() || l.cpu.is_some() || *l == d.limits {
-                pids.iter().copied().collect()
-            } else {
-                BTreeSet::new()
-            };
+            d.members = pids.iter().copied().collect();
+            d.in_job.retain(|p| pids.contains(p));
             d.limits = l.clone();
             result
         }
@@ -496,7 +601,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(allowed(child.id()), "0");
-        os.apply("x", &Limits::default(), &[child.id()]).unwrap();
+        // As in the service: a released program comes without processes.
+        os.apply("x", &Limits::default(), &[]).unwrap();
         assert_eq!(allowed(child.id()), before);
         child.kill().unwrap();
         child.wait().unwrap();

@@ -7,8 +7,9 @@ use crate::engine::state::Hold;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+const RETRY: Duration = Duration::from_secs(20);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,7 +24,7 @@ type Latency = Arc<Mutex<BTreeMap<String, Option<f64>>>>;
 
 #[derive(Default)]
 pub struct Holds {
-    active: BTreeMap<Key, (Sender<()>, std::thread::JoinHandle<()>)>,
+    active: BTreeMap<Key, (Sender<()>, std::thread::JoinHandle<()>, Instant)>,
     errors: Errors,
     latency: Latency,
 }
@@ -42,7 +43,10 @@ impl Holds {
             .chain(hosts.iter().cloned().map(Key::Ping))
             .collect();
         // Dropping the sender releases the hold.
-        self.active.retain(|k, _| wanted.contains(k));
+        // One that failed is tried again later: its service may come up.
+        self.active.retain(|k, (_, t, since)| {
+            wanted.contains(k) && !(t.is_finished() && since.elapsed() >= RETRY)
+        });
         self.errors
             .lock()
             .unwrap()
@@ -66,11 +70,13 @@ impl Holds {
                         Ok(())
                     }
                 };
-                if let Err(e) = result {
-                    errors.lock().unwrap().insert(k, e);
-                }
+                let mut errors = errors.lock().unwrap();
+                match result {
+                    Ok(()) => errors.remove(&k),
+                    Err(e) => errors.insert(k, e),
+                };
             });
-            self.active.insert(key, (tx, thread));
+            self.active.insert(key, (tx, thread, Instant::now()));
         }
     }
 
@@ -96,7 +102,7 @@ impl Drop for Holds {
     fn drop(&mut self) {
         let threads: Vec<_> = std::mem::take(&mut self.active)
             .into_values()
-            .map(|(_, t)| t)
+            .map(|(_, t, _)| t)
             .collect();
         for _ in 0..50 {
             if threads.iter().all(|t| t.is_finished()) {

@@ -393,6 +393,32 @@ fn files_run_before_a_start_through_systems() {
     let (ok, _, err) = launch(&env, &program, &["true"]);
     assert!(!ok && err.contains("script-failed"), "{err}");
 
+    // A second start does not get around a check that still runs.
+    add_file(&mut c, "f", &script(&env, "slow.sh", "sleep 1; exit 1")).unwrap();
+    let required = json!([{ "type": "run_file", "file": "slow.sh", "required": true }]);
+    save(
+        &mut c,
+        "f",
+        json!([{ "type": "program", "program": program, "event": "before_start" }]),
+        required,
+    );
+    std::thread::scope(|s| {
+        let first = s.spawn(|| launch(&env, &program, &["true"]).0);
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(!launch(&env, &program, &["true"]).0);
+        assert!(!first.join().unwrap());
+    });
+    // A missing program is an error, not a silent start.
+    c.call(
+        "systems.programs.update",
+        json!({ "id": program, "command": ["/nowhere/x"] }),
+    )
+    .unwrap();
+    assert!(
+        c.call("systems.programs.start", json!({ "id": program }))
+            .is_err()
+    );
+
     // Output is kept for programs that ask for it.
     c.call("systems.automations.delete", json!({ "id": "f" }))
         .unwrap();

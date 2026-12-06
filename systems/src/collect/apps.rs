@@ -164,6 +164,16 @@ pub(crate) fn detection_for_command(args: &[String], flatpak: Option<&str>) -> O
     }
 }
 
+/// Whether a command names a program that exists.
+pub fn is_program(command: &str) -> bool {
+    let path = Path::new(command);
+    if path.is_absolute() {
+        path.is_file()
+    } else {
+        cfg!(windows) || find_in_path(command).is_some()
+    }
+}
+
 fn data_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(home) = crate::paths::data_home() {

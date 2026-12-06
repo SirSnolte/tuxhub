@@ -24,7 +24,7 @@ use crate::programs::{self, Program};
 use crate::runner::{self, Report, Runner};
 use crate::service::{Clients, Writer, read_line};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufReader, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -100,6 +100,9 @@ pub fn run() -> io::Result<bool> {
     platform::unlisten();
     drop(lock);
     let exe = std::mem::replace(&mut service.exe, Exe::new());
+    if restart {
+        service.enforcer.keep_network();
+    }
     // Undoes held states before the new version takes over.
     drop(service);
     if restart {
@@ -501,20 +504,7 @@ impl Service {
                     let _ = f.set_len(0);
                 }
             }
-            let mut bytes = BTreeMap::new();
-            if self
-                .enforcer
-                .desired
-                .limits
-                .values()
-                .any(|l| l.net.is_some())
-                && let Some(Value::Object(c)) = crate::helper::counters()
-            {
-                let sum =
-                    |v: &Value| v["in"].as_f64().unwrap_or(0.0) + v["out"].as_f64().unwrap_or(0.0);
-                bytes = c.iter().map(|(k, v)| (k.clone(), sum(v))).collect();
-            }
-            self.monitor.set_traffic(bytes);
+            self.monitor.set_traffic(self.enforcer.traffic());
         }
         if self.entries.elapsed() >= Duration::from_secs(60) {
             // An update may have changed the original entries.
@@ -583,7 +573,7 @@ impl Service {
             .as_u64()
             .and_then(|p| u32::try_from(p).ok())
             .ok_or_else(|| live::on_field("pid", "`pid` is missing"))?;
-        let refused = self.enforcer.refusal(&program, &self.monitor);
+        let mut refused = self.enforcer.refusal(&program, &self.monitor);
         let before = model::Trigger::Program {
             program: program.clone(),
             event: model::ProgramEvent::BeforeStart,
@@ -614,14 +604,30 @@ impl Service {
                     program: Some(program.clone()),
                     pid: Some(pid),
                 };
-                if self.fire(fire) {
+                // A run that is already under way counts as well.
+                if self.fire(fire) || (required && self.runner.is_running(&id)) {
                     waiting.insert(id, required);
+                } else if required {
+                    refused = Some("script-failed");
                 }
             }
         }
         self.next_launch += 1;
         let token = self.next_launch;
-        let end = Instant::now() + Duration::from_secs(30);
+        // A start that needs its files waits for their own time limits.
+        let needed = self
+            .automations
+            .iter()
+            .filter(|a| waiting.get(&a.id) == Some(&true));
+        let seconds: u64 = needed
+            .flat_map(|a| a.when.iter().flat_map(|w| &w.actions))
+            .map(|x| match x {
+                Action::RunFile { timeout_s, .. } => u64::from(*timeout_s),
+                Action::Wait { seconds } => u64::from(*seconds),
+                _ => 1,
+            })
+            .sum();
+        let end = Instant::now() + Duration::from_secs(30 + seconds);
         self.launches
             .retain(|_, l| l.end + Duration::from_secs(60) > Instant::now());
         self.launches.insert(
@@ -640,6 +646,9 @@ impl Service {
 
     fn launch_status(&mut self, token: u64) -> Result<Value, Failure> {
         let l = self.launches.get_mut(&token).ok_or("unknown start")?;
+        if Instant::now() >= l.end && l.waiting.values().any(|required| *required) {
+            l.refused = Some("script-failed");
+        }
         if let Some(reason) = l.refused {
             let (program, reason) = (l.program.clone(), reason);
             self.launches.remove(&token);
@@ -1011,6 +1020,11 @@ impl Service {
                     .ok_or_else(|| live::on_field("id", "unknown program"))?;
                 if p.command.is_empty() {
                     return Err("this program has no start command".into());
+                }
+                if !apps::is_program(&p.command[0]) {
+                    return Err(
+                        format!("could not start {}: {} is missing", p.name, p.command[0]).into(),
+                    );
                 }
                 // Through `launch`, like a start from the menu.
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;

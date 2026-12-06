@@ -332,8 +332,15 @@ impl Monitor {
     }
 
     /// Network use per program, from the counters of the helper.
-    pub fn set_traffic(&mut self, bytes: BTreeMap<String, f64>) {
-        let seconds = self.traffic.0.elapsed().as_secs_f64().max(0.1);
+    pub fn set_traffic(&mut self, counted: Option<(Instant, BTreeMap<String, f64>)>) {
+        let Some((at, bytes)) = counted else {
+            self.rates.clear();
+            return;
+        };
+        let seconds = at.saturating_duration_since(self.traffic.0).as_secs_f64();
+        if seconds < 1.0 {
+            return;
+        }
         self.rates = bytes
             .iter()
             .map(|(p, b)| {
@@ -346,7 +353,7 @@ impl Monitor {
                 (p.clone(), ((b - before).max(0.0) / seconds, today))
             })
             .collect();
-        self.traffic = (Instant::now(), bytes);
+        self.traffic = (at, bytes);
     }
 
     /// Program starts and ends since the last call.
