@@ -697,6 +697,25 @@ async fn tool_adopt(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Most files one drop forwards to a tool page.
+const MAX_DROPPED: usize = 100;
+
+/// The dropped paths a tool page gets (`files-dropped`): absolute paths of
+/// regular files that exist; links, folders and anything else are left out.
+#[tauri::command]
+fn files_check(paths: Vec<String>) -> Vec<String> {
+    paths
+        .into_iter()
+        .take(MAX_DROPPED)
+        .filter(|p| {
+            let path = Path::new(p);
+            path.is_absolute()
+                && p.len() <= 4096
+                && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------- Installed apps
 
 /// An app of the start menu with what tuxhub knows about it.
@@ -2297,6 +2316,7 @@ pub fn run() {
             live_set,
             live_action,
             live_call,
+            files_check,
             backup::commands::backup_plan_create,
             backup::commands::backup_create,
             backup::commands::backup_check_file,
@@ -2460,6 +2480,26 @@ mod tests {
             seen += 1;
         }
         assert!(seen >= 11, "{seen}");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Systems hook: a tool page gets only regular files that exist.
+    #[test]
+    fn dropped_files_are_checked() {
+        let base = std::env::temp_dir().join(format!("tuxhub-dropped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("dir")).unwrap();
+        let file = base.join("script.sh");
+        std::fs::write(&file, "echo").unwrap();
+        let s = |p: &Path| p.display().to_string();
+        let mut input = vec![s(&file), s(&base.join("dir")), s(&base.join("missing")), "relative.sh".into()];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&file, base.join("link")).unwrap();
+            input.push(s(&base.join("link")));
+        }
+        assert_eq!(files_check(input), [s(&file)]);
+        assert_eq!(files_check(vec![s(&file); 150]).len(), MAX_DROPPED);
         std::fs::remove_dir_all(&base).unwrap();
     }
 

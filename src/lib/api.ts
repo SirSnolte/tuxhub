@@ -336,6 +336,8 @@ export const api = {
   /** A request of tuxhub's own menu for the app: only `settings.get/set/reset`. */
   liveCall: (id: string, method: string, params: Record<string, unknown>) =>
     invoke<unknown>("live_call", { id, method, params }),
+  /** The dropped paths that are regular files and exist. */
+  filesCheck: (paths: string[]) => invoke<string[]>("files_check", { paths }),
 };
 
 export function isLiveError(e: unknown): e is LiveError {

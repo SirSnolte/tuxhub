@@ -31,7 +31,8 @@
   import type { RunState } from "./api";
   import type { MenuItem } from "./ToolMenu.svelte";
   import AppBackupCard from "./AppBackupCard.svelte";
-  import { itemKey } from "./backup-model";
+  import { isBackupPath, itemKey } from "./backup-model";
+  import { dropTarget } from "./drop.svelte";
 
   let {
     tool,
@@ -303,6 +304,17 @@
     frame?.contentWindow?.postMessage({ tuxhub: 1, ...msg }, "*");
   }
 
+  /** Files dropped on the tool's page go to the page as `files-dropped` (only regular files
+   * that exist; the backend checks them). */
+  async function filesDropped(paths: string[], x: number, y: number) {
+    try {
+      const files = await api.filesCheck(paths);
+      if (files.length) post({ event: "files-dropped", params: { paths: files, x: Math.round(x), y: Math.round(y) } });
+    } catch (e) {
+      toast(errText(e));
+    }
+  }
+
   function onmessage(ev: MessageEvent) {
     if (!frame || ev.source !== frame.contentWindow) return;
     const msg = ev.data;
@@ -490,6 +502,7 @@
       title={tool.entry.name}
       src={toolUrl(platform.os, id, m.ui)}
       onload={() => (frameLoaded = true)}
+      use:dropTarget={{ accepts: (p) => p.some((x) => !isBackupPath(x)), drop: filesDropped }}
       sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
     ></iframe>
   {:else if m.web_url}
