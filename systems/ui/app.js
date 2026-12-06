@@ -2,7 +2,7 @@
 // both provide window.tuxhub. All state lives in the background service,
 // which notifies every open interface about changes. Texts are in
 // strings.js, shared helpers in core.js, the pages in hardware.js and
-// programs.js; this file routes and starts.
+// programs.js and automations.js; this file routes and starts.
 
 "use strict";
 
@@ -41,6 +41,8 @@ function showPage() {
   $("hw-detail").hidden = !(page === "hardware" && sub);
   $("programs-page").hidden = page === "programs" && Boolean(sub);
   $("program-detail").hidden = !(page === "programs" && sub);
+  $("automations-page").hidden = page === "automations" && Boolean(sub);
+  $("automation-detail").hidden = !(page === "automations" && sub);
   for (const a of document.querySelectorAll(".sidebar a")) {
     if (a.dataset.page === page && !query) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -52,9 +54,11 @@ function showPage() {
 async function loadPage() {
   const [page, sub] = route();
   try {
+    if (!auto.list) await loadAutomationList();
     if (page === "overview") await loadOverview();
     if (page === "hardware") await loadHardware(sub);
     if (page === "programs") await loadPrograms(sub);
+    if (page === "automations") await loadAutomations(sub);
     if (page !== "hardware" && page !== "programs") closeGraph();
     await subscribeFor(page, sub);
   } catch (e) {
@@ -85,7 +89,8 @@ function searchIndex() {
     ["settings.history", "settings.history.help"],
     ["settings.login", "settings.login.help"],
   ].map(([title, help]) => ({ title: t(title), detail: t(help), href: "#settings" }));
-  return [...areas, ...programs, ...hardware, ...fields];
+  const automations = (auto.list ?? []).map((a) => ({ title: a.name ?? a.id, detail: t("nav.automations"), href: `#automations/${a.id}` }));
+  return [...areas, ...automations, ...programs, ...hardware, ...fields];
 }
 
 function renderResults(query) {
@@ -154,6 +159,8 @@ function render() {
   renderHardwareList();
   if (hw.detail) renderDetail();
   renderProgramList();
+  renderAutomationList();
+  if (auto.edit && currentPage() === "automations") renderEditor();
   if (prog.detail && currentPage() === "programs") renderProgram();
   showPage();
 }

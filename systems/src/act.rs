@@ -49,6 +49,47 @@ pub fn add_file(folder: &Path, source: &Path) -> Result<String, String> {
     copy().map_err(|e| format!("files.copy-failed: {e}"))
 }
 
+/// Stores file content sent by the interface (base64), like a dropped file.
+pub fn add_data(folder: &Path, name: &str, data: &str) -> Result<String, String> {
+    let data = decode_base64(data).ok_or("files.not-a-file")?;
+    if !valid_file_name(name) {
+        return Err("files.bad-name".into());
+    }
+    let dir =
+        std::env::temp_dir().join(format!("tuxhub-systems-{}-{:p}", std::process::id(), &data));
+    let store = || -> io::Result<()> {
+        crate::platform::create_private_dir(&dir)?;
+        std::fs::write(dir.join(name), &data)
+    };
+    let result = store()
+        .map_err(|e| format!("files.copy-failed: {e}"))
+        .and_then(|()| add_file(folder, &dir.join(name)));
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim_end_matches('=');
+    let (mut out, mut bits, mut n) = (Vec::with_capacity(text.len() * 3 / 4), 0u32, 0);
+    for b in text.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6 | u32::from(v)) & 0xFF_FFFF;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// The command that runs a file, by its ending or its first bytes. Files
 /// made for the other system are refused; unknown ones open in their app.
 fn command(path: &Path) -> Result<Command, String> {
@@ -233,6 +274,25 @@ mod tests {
             Duration::from_millis(ms),
             &AtomicBool::new(false),
         )
+    }
+
+    #[test]
+    fn content_from_the_interface_is_stored_like_a_dropped_file() {
+        let dir = temp("data");
+        for text in ["", "f", "fo", "foo", "foobar\u{fc}\n"] {
+            let data = crate::collect::apps::base64(text.as_bytes());
+            assert_eq!(decode_base64(&data).unwrap(), text.as_bytes());
+        }
+        assert_eq!(add_data(&dir, "a.sh", "ZWNobyBoaQ==").unwrap(), "a.sh");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.sh")).unwrap(),
+            "echo hi"
+        );
+        assert_eq!(add_data(&dir, "../a.sh", "").unwrap_err(), "files.bad-name");
+        assert_eq!(
+            add_data(&dir, "a.sh", "%%").unwrap_err(),
+            "files.not-a-file"
+        );
     }
 
     /// Edge case 7.

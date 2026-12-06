@@ -21,7 +21,8 @@ of tools. It runs on Linux and Windows, on its own and inside tuxhub, with the
 same interface and the same state.
 
 > **Status:** in development towards 0.1.0. The service, backups, settings,
-> hardware and programs work; automations and the helper follow. See
+> hardware, programs and event automations work; limits, scripts before the
+> start and the helper for network rules follow. See
 > [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation

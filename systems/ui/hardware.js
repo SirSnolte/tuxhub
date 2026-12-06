@@ -132,6 +132,8 @@ function warningText(w) {
 function eventText(e) {
   if (e.kind === "warning" && e.data) return warningText(e.data);
   const base = STRINGS.en[`event.${e.kind}`] ? t(`event.${e.kind}`) : e.kind;
+  if (e.subject?.startsWith("auto:")) return [e.data?.name, base, e.data?.error && (t(e.data.error)), e.data?.text, e.data?.file].filter(Boolean).join(" · ");
+  if (e.subject?.startsWith("prog:")) return `${base}: ${e.data?.name ?? e.subject.slice(5)}`;
   const subject = e.subject?.replace(/^drive:/, "");
   return subject ? `${base}: ${subject}` : base;
 }
@@ -392,13 +394,11 @@ function renderDetail() {
       ),
     );
   }
-  parts.push(
-    el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.properties") }), el("p", { className: "muted", textContent: t("hardware.properties.text") }))),
-  );
+  parts.push(propertiesCard({ kind: item.kind, ref: item.id, page: `hw:${item.id}`, name: itemName(item), values: item.subject, na: item.na }));
   if (d.events?.length) {
     parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.events") }), eventList(d.events))));
   }
-  box.replaceChildren(...parts);
+  box.replaceChildren(...parts.filter(Boolean));
 
   if (item.metrics?.length) loadGraph(d);
 }

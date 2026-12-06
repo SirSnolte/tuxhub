@@ -140,15 +140,24 @@
           </section>
 
           <section data-section="automations" hidden>
-            <h1 data-i18n="nav.automations"></h1>
-            <wa-card class="empty-state">
-              <div class="wa-stack wa-align-items-center">
-                <wa-icon class="empty-icon" src="icons/workflow.svg" aria-hidden="true"></wa-icon>
-                <h2 data-i18n="automations.empty.title"></h2>
-                <p class="muted" data-i18n="automations.empty.text"></p>
-                <p class="muted small" data-i18n="soon"></p>
+            <div class="wa-stack" id="automations-page">
+              <div class="wa-split">
+                <h1 data-i18n="nav.automations"></h1>
+                <wa-button variant="brand" href="#automations/new">
+                  <wa-icon slot="start" src="icons/plus.svg" aria-hidden="true"></wa-icon>
+                  <span data-i18n="automation.new"></span>
+                </wa-button>
               </div>
-            </wa-card>
+              <wa-card class="empty-state" id="automations-empty" hidden>
+                <div class="wa-stack wa-align-items-center">
+                  <wa-icon class="empty-icon" src="icons/workflow.svg" aria-hidden="true"></wa-icon>
+                  <h2 data-i18n="automations.empty.title"></h2>
+                  <p class="muted" data-i18n="automations.empty.text"></p>
+                </div>
+              </wa-card>
+              <div class="list" id="automations-list"></div>
+            </div>
+            <div class="wa-stack" id="automation-detail" hidden></div>
           </section>
 
           <section data-section="settings" hidden>
@@ -194,6 +203,7 @@
     <script src="chart.js"></script>
     <script src="hardware.js"></script>
     <script src="programs.js"></script>
+    <script src="automations.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

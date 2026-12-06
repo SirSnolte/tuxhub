@@ -37,3 +37,10 @@ All notable changes are documented in this file. The format follows
   memory, graphics, disk), its runs and run time per day, its processes,
   open connections and its detection rule, which can be edited; Start and
   Stop. A program that is no longer installed shows as not found.
+- Automations: triggers (program starts or ends, time, value over or under a
+  limit, login, by hand), conditions with groups, and actions (run file, show
+  message, start or close a program, wait, write to the history). Scripts and
+  programs are dropped or chosen, copied to Systems and run as the user with
+  a time limit; their output is kept. Ready-made properties on the pages of
+  programs and hardware. An automation that runs more than ten times a minute
+  is stopped.

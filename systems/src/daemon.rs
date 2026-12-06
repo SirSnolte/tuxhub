@@ -612,6 +612,13 @@ impl Service {
                 }
                 Ok(json!({ "files": files, "programs": started }))
             }
+            "systems.files.add_data" => {
+                let folder = crate::act::folder(&self.roots.config, &id("automation_id")?);
+                let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or_default();
+                let name = crate::act::add_data(&folder, text("name"), text("data"))
+                    .map_err(|e| live::on_field("name", e))?;
+                Ok(json!({ "files": [{ "name": name }] }))
+            }
             "systems.files.test" => {
                 let id = id("automation_id")?;
                 let a = Automation::parse(&json!({

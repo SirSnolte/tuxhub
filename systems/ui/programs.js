@@ -228,9 +228,7 @@ function renderProgram() {
   if (p.state === "not-found") parts.push(el("wa-callout", { variant: "warning", textContent: t("program.notfound") }));
   if (p.foreign) parts.push(el("wa-callout", { variant: "neutral", textContent: t("program.foreign") }));
   parts.push(graphCard(d));
-  parts.push(
-    el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.properties") }), el("p", { className: "muted", textContent: t("program.properties.text") }))),
-  );
+  parts.push(propertiesCard({ kind: "program", ref: p.id, page: `prog:${p.id}`, name: p.name, values: p.subject }));
 
   const maxDay = Math.max(1, ...d.data.per_day.map((x) => x[1]));
   const days = el(
@@ -317,7 +315,7 @@ function renderProgram() {
     ),
   );
   if (d.data.events?.length) parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.events") }), eventList(d.data.events))));
-  box.replaceChildren(...parts);
+  box.replaceChildren(...parts.filter(Boolean));
   loadGraph(d);
 }
 
