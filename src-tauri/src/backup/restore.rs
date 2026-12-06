@@ -345,6 +345,7 @@ pub struct Task {
     pub key: String,
     pub name: String,
     pub kind: TaskKind,
+    #[serde(flatten)]
     pub state: State,
     /// Notes of a finished task, e.g. groups a tool skipped.
     pub notes: Vec<String>,
@@ -1544,6 +1545,23 @@ mod tests {
             !b.join("home/.var/app/com.discordapp.Discord/config")
                 .exists()
         );
+    }
+
+    #[test]
+    fn tasks_serialize_flat_for_the_interface() {
+        let t = Task {
+            key: "tool.fliq".into(),
+            name: "Fliq".into(),
+            kind: TaskKind::Install,
+            state: State::Skipped { reason: "cancelled".into() },
+            notes: vec![],
+        };
+        assert_eq!(
+            serde_json::to_value(&t).unwrap(),
+            json!({"key":"tool.fliq","name":"Fliq","kind":"install","state":"skipped","reason":"cancelled","notes":[]})
+        );
+        let p = serde_json::to_value(Plan::Flatpak { id: "a.b".into(), remote: "flathub".into(), system: false }).unwrap();
+        assert_eq!(p["kind"], "flatpak");
     }
 
     #[tokio::test]
