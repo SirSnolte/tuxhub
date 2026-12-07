@@ -20,7 +20,10 @@ pub(crate) mod monitor;
 pub mod paths;
 pub mod platform;
 pub mod programs;
+#[cfg(unix)]
 pub mod redirect;
 pub(crate) mod runner;
 pub mod service;
+#[cfg(windows)]
+pub mod shortcuts;
 pub mod window;

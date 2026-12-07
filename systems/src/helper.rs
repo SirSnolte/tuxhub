@@ -3,9 +3,10 @@
 
 use crate::engine::model::NetMode;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-
 #[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+
 #[path = "../helper/rules.rs"]
 pub mod rules;
 
@@ -17,12 +18,28 @@ pub fn test_socket() -> Option<PathBuf> {
     std::env::var_os("TUXHUB_SYSTEMS_TEST_HELPER").map(PathBuf::from)
 }
 
-#[cfg(unix)]
+/// The pipe of the helper, without the right to create one.
+#[cfg(windows)]
+fn open() -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let name = test_socket().unwrap_or_else(|| rules::PIPE.into());
+    std::fs::OpenOptions::new()
+        .access_mode(0x0012_019B)
+        .security_qos_flags(0x0001_0000)
+        .open(name)
+}
+
 fn request(r: &rules::Request) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Write};
+    #[cfg(windows)]
+    let stream = open().map_err(|_| MISSING)?;
+    #[cfg(unix)]
     let socket = test_socket().unwrap_or_else(|| rules::SOCKET.into());
+    #[cfg(unix)]
     let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|_| MISSING)?;
+    #[cfg(unix)]
     let t = Some(std::time::Duration::from_secs(2));
+    #[cfg(unix)]
     let _ = (stream.set_read_timeout(t), stream.set_write_timeout(t));
     let mut line = serde_json::to_string(r).map_err(|e| e.to_string())?;
     line.push('\n');
@@ -39,19 +56,16 @@ fn request(r: &rules::Request) -> Result<Value, String> {
     }
 }
 
-/// `{state: "ready" | "missing" | "outdated" | "unsupported", version}`.
+/// `{state: "ready" | "missing" | "outdated", version}`.
 pub fn status() -> Value {
-    #[cfg(unix)]
-    return match request(&rules::Request::Status {}) {
+    match request(&rules::Request::Status {}) {
         Ok(v) if v["protocol"] == json!(rules::PROTOCOL) => {
             json!({ "state": "ready", "version": v["version"] })
         }
         Ok(v) => json!({ "state": "outdated", "version": v["version"] }),
         Err(e) if e == MISSING => json!({ "state": "missing" }),
         Err(e) => json!({ "state": "missing", "error": e }),
-    };
-    #[cfg(windows)]
-    json!({ "state": "unsupported" })
+    }
 }
 
 /// Sets the network rules of all programs. Connections that are already
@@ -95,13 +109,46 @@ pub fn apply_net(list: &[(&str, NetMode, &[u32])]) -> Result<(), String> {
     request(&rules::Request::Apply { rules }).map(|_| ())
 }
 
+/// Program files of each program, seen so far or from its rule.
+#[cfg(windows)]
+static FILES: std::sync::Mutex<
+    std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(windows)]
+pub fn learn(program: &str, file: &str) {
+    if rules::valid_program(file) {
+        FILES
+            .lock()
+            .unwrap()
+            .entry(program.into())
+            .or_default()
+            .insert(file.into());
+    }
+}
+
 #[cfg(windows)]
 pub fn apply_net(list: &[(&str, NetMode, &[u32])]) -> Result<(), String> {
-    if list.is_empty() {
-        Ok(())
-    } else {
-        Err(MISSING.into())
-    }
+    let files = FILES.lock().unwrap().clone();
+    let rules = list
+        .iter()
+        .filter_map(|(key, mode, _)| {
+            let mode = match mode {
+                NetMode::Block => rules::Net::Block,
+                NetMode::Lan => rules::Net::Lan,
+                NetMode::Count => return None,
+            };
+            let programs = files.get(*key)?.iter().take(50).cloned().collect();
+            Some(rules::Rule {
+                key: key.to_string(),
+                mode,
+                tcp: vec![],
+                udp: vec![],
+                programs,
+            })
+        })
+        .collect();
+    request(&rules::Request::Apply { rules }).map(|_| ())
 }
 
 /// Bytes sent and received per program: `{<id>: {out, in}}`.
@@ -115,10 +162,14 @@ pub fn counters() -> Option<Value> {
 /// The helper program next to this one.
 fn program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let p = exe.parent()?.join("tuxhub-systems-helper");
+    let p = exe.parent()?.join(format!(
+        "tuxhub-systems-helper{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     p.is_file().then_some(p)
 }
 
+#[cfg(unix)]
 const UNIT: &str = "[Unit]
 Description=Systems helper (network rules for programs)
 
@@ -151,6 +202,7 @@ WantedBy=multi-user.target
 /// The fixed script that installs the helper. The program comes on standard
 /// input, read before the password dialog, so it cannot be exchanged while
 /// the dialog is open; user id and unit are arguments.
+#[cfg(unix)]
 const SETUP: &str = r#"set -eu
 mkdir -p /usr/local/libexec
 new=$(mktemp /usr/local/libexec/.tuxhub-systems-helper.XXXXXX)
@@ -167,23 +219,40 @@ systemctl enable tuxhub-systems-helper.service
 systemctl restart tuxhub-systems-helper.service
 "#;
 
+#[cfg(unix)]
 const REMOVE: &str = "systemctl disable --now tuxhub-systems-helper.service || true
 rm -f /etc/systemd/system/tuxhub-systems-helper.service /etc/tuxhub-systems-helper.conf /usr/local/libexec/tuxhub-systems-helper
 nft delete table inet tuxhub_systems 2>/dev/null || true
 systemctl daemon-reload
 ";
 
-/// Installs the helper. Asks for the password in a system dialog.
+/// Installs the helper. Windows asks for the rights (UAC).
+#[cfg(windows)]
 pub fn setup() -> Result<(), String> {
-    if cfg!(windows) {
-        return Err("The helper is not available on Windows yet.".into());
+    let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
+    let sid = crate::platform::own_sid_string().map_err(|e| e.to_string())?;
+    crate::platform::run_elevated(&program, &format!("install {sid}"))
+}
+
+#[cfg(windows)]
+pub fn remove() -> Result<(), String> {
+    if test_socket().is_some() || open().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(());
     }
+    let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
+    crate::platform::run_elevated(&program, "uninstall")
+}
+
+/// Installs the helper. Asks for the password in a system dialog.
+#[cfg(unix)]
+pub fn setup() -> Result<(), String> {
     let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
     let program = std::fs::read(program).map_err(|e| e.to_string())?;
     as_root(SETUP, &[&own_uid(), UNIT], &program)
 }
 
 /// Removes the helper, its rules and its files.
+#[cfg(unix)]
 pub fn remove() -> Result<(), String> {
     if status()["state"] == "missing" && !Path::new("/etc/tuxhub-systems-helper.conf").exists() {
         return Ok(());
@@ -191,14 +260,13 @@ pub fn remove() -> Result<(), String> {
     as_root(REMOVE, &[], b"")
 }
 
+#[cfg(unix)]
 fn own_uid() -> String {
-    #[cfg(unix)]
     // SAFETY: getuid cannot fail.
-    return unsafe { libc::getuid() }.to_string();
-    #[cfg(windows)]
-    String::new()
+    unsafe { libc::getuid() }.to_string()
 }
 
+#[cfg(unix)]
 fn as_root(script: &str, args: &[&str], input: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut child = std::process::Command::new("pkexec")

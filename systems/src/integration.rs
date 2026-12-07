@@ -144,7 +144,10 @@ pub fn uninstall(purge: bool) -> io::Result<Vec<PathBuf>> {
         );
     }
     // Menu entries that start through Systems get their originals back.
+    #[cfg(unix)]
     crate::redirect::sync(&[], Path::new(""))?;
+    #[cfg(windows)]
+    crate::shortcuts::sync(&[], Path::new(""), &paths::data_dir()?)?;
     let mut removed = remove_integration(root.as_deref(), &standalone)?;
     if root.as_deref() == Some(standalone.as_path()) {
         std::fs::remove_dir_all(&standalone)?;

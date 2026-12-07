@@ -51,7 +51,7 @@ jobs:
           mkdir -p dist/$name
           cp -r tuxhub.toml ui assets README.md LICENSE CHANGELOG.md dist/$name/
           if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/$name.exe dist/$name/
+            cp target/release/$name.exe target/release/$name-helper.exe dist/$name/
             (cd dist && 7z a ../${{ matrix.archive }} $name)
           else
             cp target/release/$name target/release/$name-helper dist/$name/

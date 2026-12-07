@@ -3,6 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
+pub const PIPE: &str = r"\\.\pipe\tuxhub-systems-helper";
+#[cfg(unix)]
 pub const SOCKET: &str = "/run/tuxhub-systems-helper/helper.sock";
 /// Raised when the requests change.
 pub const PROTOCOL: u32 = 1;
@@ -42,6 +45,24 @@ pub struct Rule {
     pub tcp: Vec<u16>,
     #[serde(default)]
     pub udp: Vec<u16>,
+    /// Program files; Windows tells programs apart by them.
+    #[cfg(windows)]
+    #[serde(default)]
+    pub programs: Vec<String>,
+}
+
+/// A full path of a program file without wildcards.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub fn valid_program(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() > 7
+        && b.len() < 1000
+        && b[0].is_ascii_alphabetic()
+        && &b[1..3] == b":\\"
+        && p.to_ascii_lowercase().ends_with(".exe")
+        && !p[2..].contains(['*', '?', '"', '<', '>', '|', ':', '/', '%'])
+        && !p.contains(char::is_control)
 }
 
 pub fn valid_key(key: &str) -> bool {
@@ -53,16 +74,20 @@ pub fn valid_key(key: &str) -> bool {
 }
 
 /// The scope of a program below `/sys/fs/cgroup`.
+#[cfg(unix)]
 pub fn cgroup(uid: u32, key: &str) -> String {
     format!("user.slice/user-{uid}.slice/user@{uid}.service/app.slice/tuxhub-prog-{key}.scope")
 }
 
+#[cfg(unix)]
 const LAN4: &str =
     "{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 }";
+#[cfg(unix)]
 const LAN6: &str = "{ fe80::/10, fc00::/7, ff00::/8 }";
 
 /// The complete table for `nft -f`, replacing the old one in one step.
 /// `rules` are checked and their scopes exist.
+#[cfg(unix)]
 pub fn table(rules: &[(u32, Rule)]) -> String {
     let out = String::from("table inet tuxhub_systems\ndelete table inet tuxhub_systems\n");
     if rules.is_empty() {

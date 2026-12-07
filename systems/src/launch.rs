@@ -80,7 +80,14 @@ pub fn run(program: &str, command: &[OsString]) -> io::Result<()> {
     return Err(std::os::unix::process::CommandExt::exec(&mut cmd));
     #[cfg(windows)]
     {
-        let status = cmd.status()?;
+        let status = match cmd.status() {
+            // Needs administrator rights: Windows asks for them.
+            Err(e) if e.raw_os_error() == Some(740) => {
+                return crate::platform::shell_start(exe, &crate::platform::join_arguments(args))
+                    .map_err(io::Error::other);
+            }
+            s => s?,
+        };
         std::process::exit(status.code().unwrap_or(1));
     }
 }

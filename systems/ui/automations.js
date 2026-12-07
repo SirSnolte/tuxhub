@@ -47,7 +47,7 @@ const PARTS = {
     log: { make: () => ({ text: "" }), fields: ["text"] },
   },
   keep: {
-    network: { make: () => ({ program: firstProgram(), mode: "block" }), fields: ["program", "net"], helper: true },
+    network: { make: () => ({ program: firstProgram(), mode: "block" }), fields: ["program", "net"] },
     block_start: { make: () => ({ program: firstProgram() }), fields: ["program"] },
     time_limit: { make: () => ({ program: firstProgram(), minutes: 120, per_run: false }), fields: ["program", "minutes", "per_run"] },
     ram_limit: { make: () => ({ program: firstProgram(), bytes: 4 * GIB }), fields: ["program", "bytes"] },
@@ -67,7 +67,7 @@ const PARTS = {
 
 // Parts this system offers.
 function partTypes(part) {
-  return Object.keys(PARTS[part]).filter((k) => (status.focus || !PARTS[part][k].focus) && (status.os !== "windows" || !(PARTS[part][k].linux || PARTS[part][k].helper)));
+  return Object.keys(PARTS[part]).filter((k) => (status.focus || !PARTS[part][k].focus) && (status.os !== "windows" || !(PARTS[part][k].linux)));
 }
 
 function firstProgram() {
@@ -86,15 +86,15 @@ const PROPERTIES = [
   { id: "notify-exit", for: ["program"], make: (s) => when(exited(s), [{ type: "notify", title: s.name, text: t("property.notify-exit.message") }]) },
   { id: "run-after-start", for: ["program"], make: (s) => when(started(s), [{ type: "run_file", file: "", timeout_s: 300 }]) },
   { id: "run-on-exit", for: ["program"], make: (s) => when(exited(s), [{ type: "run_file", file: "", timeout_s: 300 }]) },
-  { id: "run-before-start", for: ["program"], linux: true, make: (s) => when([{ type: "program", program: s.ref, event: "before_start" }], [{ type: "run_file", file: "", timeout_s: 30 }]) },
+  { id: "run-before-start", for: ["program"], make: (s) => when([{ type: "program", program: s.ref, event: "before_start" }], [{ type: "run_file", file: "", timeout_s: 30 }]) },
   { id: "run-on-crash", for: ["program"], make: (s) => when([{ type: "program", program: s.ref, event: "crashed" }], [{ type: "run_file", file: "", timeout_s: 300 }]) },
   { id: "restart-crash", for: ["program"], make: (s) => when([{ type: "program", program: s.ref, event: "crashed" }], [{ type: "wait", seconds: 3 }, { type: "start_program", program: s.ref }]) },
   { id: "start-login", for: ["program"], make: (s) => when([{ type: "login" }], [{ type: "start_program", program: s.ref }]) },
   { id: "close-idle", for: ["program"], make: (s) => when([status.focus ? { type: "background", program: s.ref, minutes: 30, max_cpu: 1 } : { type: "threshold", subject: s.values, metric: "cpu", below: 0.5, for_s: 1800 }], [{ type: "stop_program", program: s.ref }]) },
   { id: "connection-alert", for: ["program"], make: (s) => when([{ type: "connection", program: s.ref }], [{ type: "notify", title: s.name, text: t("triggers.connection") }]) },
-  { id: "block-internet", for: ["program"], helper: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "block" }]) },
-  { id: "home-network", for: ["program"], helper: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "lan" }]) },
-  { id: "data-usage", for: ["program"], helper: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "count" }]) },
+  { id: "block-internet", for: ["program"], make: (s) => hold([{ type: "network", program: s.ref, mode: "block" }]) },
+  { id: "home-network", for: ["program"], make: (s) => hold([{ type: "network", program: s.ref, mode: "lan" }]) },
+  { id: "data-usage", for: ["program"], linux: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "count" }]) },
   { id: "time-limit", for: ["program"], make: (s) => hold([{ type: "time_limit", program: s.ref, minutes: 120, per_run: false }]) },
   { id: "allowed-hours", for: ["program"], make: (s) => hold([{ type: "block_start", program: s.ref }], [{ type: "not", of: [{ type: "time", from: "08:00", to: "22:00" }] }]) },
   { id: "block-start", for: ["program"], make: (s) => hold([{ type: "block_start", program: s.ref }]) },
@@ -107,7 +107,7 @@ const PROPERTIES = [
   { id: "power-profile", for: ["program", "cpu", "battery"], make: (s) => hold([{ type: "power_profile", profile: "performance" }], s.kind === "program" ? running(s) : []) },
   { id: "do-not-disturb", for: ["program"], linux: true, make: (s) => hold([{ type: "do_not_disturb" }], running(s)) },
   { id: "tool", for: ["program"], linux: true, make: (s) => hold([{ type: "tool", tool: "push-to-mute" }], running(s)) },
-  { id: "capture-output", for: ["program"], linux: true, make: (s) => hold([{ type: "capture_output", program: s.ref }]) },
+  { id: "capture-output", for: ["program"], make: (s) => hold([{ type: "capture_output", program: s.ref }]) },
   { id: "pin", for: ["program"], make: (s) => hold([{ type: "pin", program: s.ref }]) },
   { id: "ping", for: ["network"], make: () => hold([{ type: "ping", host: "" }]) },
   { id: "companion", for: ["program"], make: (s) => when(started(s), [{ type: "start_program", program: otherProgram(s) }]) },
@@ -129,7 +129,7 @@ const valueAlert = (s, metric, limit, for_s) =>
 
 // The card "Properties" of a page. `s`: { kind, ref, page, name, values, na }.
 function propertiesCard(s) {
-  const offered = PROPERTIES.filter((p) => p.for.includes(s.kind) && !(status.os === "windows" && (p.linux || p.helper)) && !(p.id === "temperature-alert" && s.na?.temp));
+  const offered = PROPERTIES.filter((p) => p.for.includes(s.kind) && !(status.os === "windows" && p.linux) && !(p.id === "temperature-alert" && s.na?.temp));
   const mine = (auto.list ?? []).filter((a) => a.subject === s.page);
   if (!offered.length && !mine.length) return "";
   const gallery = el("div", { className: "list", hidden: true });
@@ -361,7 +361,7 @@ function fields(x, names, changed) {
         if (x.program && !programs.some(([id]) => id === x.program)) programs.push([x.program, x.program]);
         return [select(t("field.program"), programs, x.program, set("program"))];
       case "event":
-        return [select(t("field.event"), ["before_start", "started", "exited", "crashed"].filter((e) => status.os !== "windows" || e !== "before_start").map((e) => [e, t(`when.${e}`)]), x.event, set("event"))];
+        return [select(t("field.event"), ["before_start", "started", "exited", "crashed"].map((e) => [e, t(`when.${e}`)]), x.event, set("event"))];
       case "connected":
         return [select(t("field.event"), [["true", t("when.online")], ["false", t("when.offline")]], x.connected, (v) => ((x.connected = v === "true"), changed()))];
       case "on":
@@ -369,7 +369,7 @@ function fields(x, names, changed) {
       case "max_cpu":
         return [input(t("field.max_cpu"), "number", x.max_cpu, set("max_cpu"), { min: 0, step: "any" })];
       case "net":
-        return [select(t("field.net"), ["block", "lan", "count"].map((m) => [m, t(`net.${m}`)]), x.mode, set("mode"))];
+        return [select(t("field.net"), ["block", "lan", "count"].filter((m) => status.os !== "windows" || m !== "count").map((m) => [m, t(`net.${m}`)]), x.mode, set("mode"))];
       case "level":
         return [select(t("field.level"), ["low", "below_normal", "above_normal", "high"].map((l) => [l, t(`level.${l}`)]), x.level, set("level"))];
       case "profile":
@@ -537,7 +537,7 @@ async function renderHelper() {
   if (!s) return;
   $("helper-state").textContent = t(`helper.state.${s.state}`);
   const ready = s.state === "ready";
-  const b = el("wa-button", { appearance: "outlined", hidden: s.state === "unsupported", textContent: t(ready ? "helper.remove" : "helper.setup") });
+  const b = el("wa-button", { appearance: "outlined", textContent: t(ready ? "helper.remove" : "helper.setup") });
   b.addEventListener("click", () => (ready ? tuxhub.call("systems.helper.remove").catch(showError) : ($("helper-dialog").open = true)));
   $("helper-button").replaceChildren(b);
 }

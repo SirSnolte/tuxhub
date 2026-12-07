@@ -210,13 +210,23 @@ pub fn desktop_files() -> Vec<(String, PathBuf)> {
             if let Some(id) = name.strip_suffix(".desktop")
                 && !out.iter().any(|(i, _)| i == id)
                 // Copies that start through Systems are not the original.
-                && !crate::redirect::is_copy(&path)
+                && !is_redirected(&path)
             {
                 out.push((id.to_string(), path));
             }
         }
     }
     out
+}
+
+#[cfg(unix)]
+fn is_redirected(path: &Path) -> bool {
+    crate::redirect::is_copy(path)
+}
+
+#[cfg(windows)]
+fn is_redirected(_path: &Path) -> bool {
+    false
 }
 
 fn lang() -> &'static str {
@@ -439,6 +449,9 @@ pub fn from_file(path: &Path) -> Result<Candidate, &'static str> {
         }
         let data = std::fs::read(path).map_err(|_| "files.not-a-program")?;
         let target = lnk_target(&data).ok_or("files.not-a-program")?;
+        if target.to_ascii_lowercase().ends_with("tuxhub-systems.exe") {
+            return Err("files.not-a-program");
+        }
         return Ok(Candidate {
             name: stem,
             source: "file",

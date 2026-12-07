@@ -203,6 +203,10 @@ impl Enforcer {
                 .get(program)
                 .filter(|e| *e != crate::helper::MISSING)
                 .cloned(),
+            Keep::Network {
+                mode: crate::engine::model::NetMode::Count,
+                ..
+            } if cfg!(windows) => Some("not available on Windows yet".into()),
             Keep::Network { program, .. } => limits.get(program).cloned(),
             _ => None,
         })

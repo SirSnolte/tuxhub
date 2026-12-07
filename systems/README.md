@@ -59,7 +59,7 @@ open window.
 | `tuxhub-systems specs [--json]` | Print the specs of this PC: system, mainboard, processor, graphics, memory modules, drives, network, sensors |
 | `tuxhub-systems programs list` / `add <file>` | List programs, or add one by its program file or menu entry |
 | `tuxhub-systems automations list` / `run <id>` | List automations, or run one |
-| `tuxhub-systems helper setup` / `status` / `remove` | Manage the helper for network rules (Linux) |
+| `tuxhub-systems helper setup` / `status` / `remove` | Manage the helper for network rules |
 | `tuxhub-systems backup export <dir> [--groups …]` | Write settings, programs, automations and scripts to a private folder |
 | `tuxhub-systems backup import <dir> [--groups …]` | Restore them from such a folder, all or nothing |
 | `tuxhub-systems daemon` | Run the service in the foreground |
@@ -107,8 +107,9 @@ Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
   limit wins, otherwise the one higher in the list; both get a badge.
 - Limits and priorities use a systemd scope per program (Linux) or a job
   object (Windows) and need no administrator rights.
-- "Before start" works by a copy of the menu entry that starts the program
-  through Systems. If the service does not answer, the program starts anyway
+- "Before start" works by a copy of the menu entry (Linux) or a changed
+  shortcut of the user (Windows) that starts the program through Systems.
+  Shortcuts shared by all users are never changed. If the service does not answer, the program starts anyway
   after two seconds.
 - Systems never connects to the internet, except to the host of a ping
   monitor you add.
@@ -128,10 +129,13 @@ administrator password once. It
 
 `tuxhub-systems helper remove` and `uninstall` remove it completely.
 
+On Windows the helper is a service that keeps outbound firewall rules in the
+group "tuxhub Systems". Each rule applies only to the programs of the user who
+asked for it. Windows asks for administrator rights once (UAC).
+
 ### Not on Windows yet
 
-Network rules, data usage, files before the start, do not disturb, captured
-output, temperatures and drive health.
+Data usage, do not disturb, tuxhub tools, temperatures and drive health.
 
 ## Building
 

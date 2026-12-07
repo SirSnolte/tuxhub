@@ -1,16 +1,20 @@
 //! The Systems helper: a small service with administrator rights that
 //! blocks, limits or counts the network access of programs. It knows three
-//! requests (see `rules.rs`), runs no scripts, takes no paths, and answers
-//! only the users listed in `/etc/tuxhub-systems-helper.conf`. A user can
+//! requests (see `rules.rs`), runs no scripts of the user, and answers only
+//! the users that were entered at setup. A user can
 //! only set rules for their own programs.
 
-#[cfg(unix)]
 mod rules;
 
 #[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
 fn main() {
-    eprintln!("The helper is not available on Windows yet.");
-    std::process::exit(1);
+    if let Err(e) = windows::run() {
+        eprintln!("tuxhub-systems-helper: {e}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(unix)]

@@ -257,7 +257,7 @@ unsafe fn account_of(process: HANDLE) -> Option<Vec<u8>> {
 }
 
 /// The own account as SID string, such as `S-1-5-21-…`.
-fn own_sid_string() -> io::Result<String> {
+pub fn own_sid_string() -> io::Result<String> {
     // SAFETY: the SID buffer lives during the call; the string returned by
     // ConvertSidToStringSidW is copied and then freed.
     unsafe {
@@ -556,6 +556,83 @@ impl ExitWatch {
             ok != 0 && code >= 0xC000_0000 && code != 0xC000_013A
         })
     }
+}
+
+/// Runs a program with administrator rights (UAC) and waits for it.
+pub fn run_elevated(program: &Path, arguments: &str) -> Result<(), String> {
+    shell_execute("runas", program.as_os_str(), arguments, true)
+}
+
+/// Starts a program as a double click would.
+pub fn shell_start(program: &OsStr, arguments: &str) -> Result<(), String> {
+    shell_execute("open", program, arguments, false)
+}
+
+fn shell_execute(verb: &str, program: &OsStr, arguments: &str, wait: bool) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    let (verb, file, args) = (wide(verb), wide(program), wide(arguments));
+    // SAFETY: the structure has its size, the texts are NUL-terminated, and
+    // the process handle is owned below.
+    unsafe {
+        let mut e: SHELLEXECUTEINFOW = std::mem::zeroed();
+        e.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        e.fMask = SEE_MASK_NOCLOSEPROCESS;
+        e.lpVerb = verb.as_ptr();
+        e.lpFile = file.as_ptr();
+        e.lpParameters = args.as_ptr();
+        e.nShow = i32::from(!wait);
+        if ShellExecuteExW(&mut e) == 0 {
+            return Err(last_error().to_string());
+        }
+        if !wait || e.hProcess.is_null() {
+            return Ok(());
+        }
+        let process = OwnedHandle::from_raw_handle(e.hProcess);
+        WaitForSingleObject(process.as_raw_handle(), 60_000);
+        let mut code = 1;
+        windows_sys::Win32::System::Threading::GetExitCodeProcess(
+            process.as_raw_handle(),
+            &mut code,
+        );
+        if code == 0 {
+            Ok(())
+        } else {
+            Err("cancelled or failed".into())
+        }
+    }
+}
+
+/// Joins arguments the way programs split them again.
+pub fn join_arguments(args: &[std::ffi::OsString]) -> String {
+    let quote = |a: &str| {
+        if !a.is_empty() && !a.contains([' ', '\t', '"']) {
+            return a.to_string();
+        }
+        let (mut out, mut slashes) = (String::from("\""), 0);
+        for c in a.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    out += &"\\".repeat(slashes * 2 + 1);
+                    slashes = 0;
+                }
+                _ => {
+                    out += &"\\".repeat(slashes);
+                    slashes = 0;
+                }
+            }
+            if c != '\\' {
+                out.push(c);
+            }
+        }
+        out + &"\\".repeat(slashes * 2) + "\""
+    };
+    args.iter()
+        .map(|a| quote(&a.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Opens an `https://` link in the browser.

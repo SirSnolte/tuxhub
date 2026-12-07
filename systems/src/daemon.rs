@@ -531,9 +531,6 @@ impl Service {
     /// Lets programs that need it start through Systems from the menu.
     fn sync_entries(&mut self) {
         self.entries = Instant::now();
-        if cfg!(windows) {
-            return;
-        }
         use model::{Keep, NetMode, ProgramEvent, Trigger};
         let mut ids = BTreeSet::new();
         for a in self.automations.iter().filter(|a| a.enabled) {
@@ -555,13 +552,21 @@ impl Service {
                 ids.extend(k.program().filter(|_| needs).map(str::to_string));
             }
         }
-        let wanted: Vec<(String, Option<String>)> = self
-            .programs
-            .iter()
-            .filter(|p| ids.contains(&p.id))
-            .map(|p| (p.id.clone(), p.menu_entry()))
-            .collect();
-        match std::env::current_exe().and_then(|exe| crate::redirect::sync(&wanted, &exe)) {
+        let programs = self.programs.iter().filter(|p| ids.contains(&p.id));
+        #[cfg(unix)]
+        let result = {
+            let wanted: Vec<_> = programs.map(|p| (p.id.clone(), p.menu_entry())).collect();
+            std::env::current_exe().and_then(|exe| crate::redirect::sync(&wanted, &exe))
+        };
+        #[cfg(windows)]
+        let result = {
+            let wanted: Vec<_> = programs
+                .map(|p| (p.id.clone(), p.windows.clone()))
+                .collect();
+            std::env::current_exe()
+                .and_then(|exe| crate::shortcuts::sync(&wanted, &exe, &self.roots.data))
+        };
+        match result {
             Ok(failed) => self.no_entry = failed,
             Err(e) => eprintln!("menu entries: {e}"),
         }

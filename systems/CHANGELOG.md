@@ -49,8 +49,9 @@ All notable changes are documented in this file. The format follows
   do not disturb, power profile, tuxhub tools, output, pinned programs and
   latency; with conflict badges and an order you can change by dragging.
 - Files that run before a program starts, restart after a crash, and triggers
-  for crashes, the network and new connections. Automations that run by hand
+  for crashes, the network, new connections, idle time, programs idle in
+  the background and tuxhub tools. Automations that run by hand
   can get a hotkey in tuxhub.
-- Helper for network rules on Linux: block the internet, home network only,
-  data usage.
+- Helper for network rules: block the internet, home network only, and data
+  usage (Linux).
 - Commands `programs`, `automations` and `helper`.
