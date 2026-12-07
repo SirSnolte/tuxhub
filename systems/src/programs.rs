@@ -299,6 +299,10 @@ fn hub_detection(app: &HubApp) -> Option<Detection> {
         return Some(Detection::Desktop(id.to_string()));
     }
     let program = app.command.first()?;
+    if cfg!(unix) && Path::new(program).is_file() {
+        // A launcher script is not the program file of its process.
+        return crate::collect::apps::detection_for_command(&app.command, None);
+    }
     if is_absolute_any(program) {
         Some(Detection::Exe(program.clone()))
     } else {
@@ -330,7 +334,10 @@ pub fn apply_hub_apps(programs: &mut Vec<Program>, params: &Value) -> Result<boo
         {
             return Err(on_field("apps", "invalid app"));
         }
-        apps.push(app);
+        // Systems does not watch itself.
+        if app.key != "tool.systems" {
+            apps.push(app);
+        }
     }
     let before = programs.clone();
     for app in &apps {
@@ -498,6 +505,7 @@ mod tests {
         let mut list = Vec::new();
         let apps = json!({ "apps": [
             { "key": "app.flatpak.com.discordapp.Discord", "name": "Discord", "icon": "com.discordapp.Discord", "source": "flatpak", "command": ["flatpak", "run", "com.discordapp.Discord"] },
+            { "key": "tool.systems", "name": "Systems", "source": "github-release", "command": ["/x/tuxhub-systems"] },
             { "key": "tool.push-to-mute", "name": "Push-to-Mute", "source": "github-release", "command": ["/home/u/.local/share/tuxhub/tools/push-to-mute/tuxhub-push-to-mute"] },
         ]});
         assert!(apply_hub_apps(&mut list, &apps).unwrap());
@@ -518,7 +526,7 @@ mod tests {
         }
         // Sending the same list again changes nothing.
         assert!(!apply_hub_apps(&mut list, &apps).unwrap());
-        let only = json!({ "apps": [apps["apps"][1]] });
+        let only = json!({ "apps": [apps["apps"][2]] });
         assert!(apply_hub_apps(&mut list, &only).unwrap());
         assert_eq!(list[0].origin, Origin::RemovedFromTuxhub);
         assert_eq!(list.len(), 2);
@@ -535,6 +543,23 @@ mod tests {
                 Some("apps")
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidebar_apps_that_are_scripts_are_found_by_name() {
+        let script =
+            std::env::temp_dir().join(format!("tuxhub-systems-hub-{}", std::process::id()));
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        let mut list = Vec::new();
+        apply_hub_apps(
+            &mut list,
+            &json!({ "apps": [{ "key": "tool.demo", "name": "Demo", "command": [script] }] }),
+        )
+        .unwrap();
+        let name = script.file_name().unwrap().to_str().unwrap().to_string();
+        assert_eq!(list[0].linux, Some(Detection::ExeName(name)));
+        std::fs::remove_file(script).unwrap();
     }
 
     #[test]
