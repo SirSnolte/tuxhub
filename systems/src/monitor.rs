@@ -57,6 +57,7 @@ pub struct Monitor {
     /// Ended programs whose core dump may still come.
     ended: Vec<(String, ExitWatch, Instant)>,
     online: Option<bool>,
+    pub desktop: crate::desktop::Desktop,
     latency: BTreeMap<String, Option<f64>>,
     /// Addresses each program of `watch_connections` used in this run.
     remotes: BTreeMap<String, BTreeSet<String>>,
@@ -114,6 +115,7 @@ impl Monitor {
             current: BTreeMap::new(),
             ended: Vec::new(),
             online: None,
+            desktop: Default::default(),
             latency: BTreeMap::new(),
             remotes: BTreeMap::new(),
             traffic: (t, BTreeMap::new()),
@@ -805,6 +807,25 @@ impl World for Monitor {
 
     fn online(&self) -> bool {
         self.online.unwrap_or(true)
+    }
+
+    fn idle_s(&self) -> Option<u64> {
+        self.desktop.idle_s()
+    }
+
+    fn foreground(&self, program: &str) -> Option<bool> {
+        let f = self.desktop.focus()?;
+        let entry = self.programs.iter().find(|p| p.id == program)?.menu_entry();
+        Some(
+            self.program_pids(program)
+                .iter()
+                .any(|(pid, _)| *pid == f.pid)
+                || (!f.entry.is_empty() && entry.as_ref() == Some(&f.entry)),
+        )
+    }
+
+    fn tool(&self, id: &str) -> Option<bool> {
+        self.desktop.tool(id)
     }
 
     fn on_battery(&self) -> bool {

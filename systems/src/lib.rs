@@ -6,6 +6,7 @@ pub mod client;
 pub mod collect;
 pub mod config;
 pub mod daemon;
+pub(crate) mod desktop;
 pub(crate) mod enforce;
 pub mod engine;
 pub mod helper;

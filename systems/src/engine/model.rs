@@ -199,6 +199,19 @@ pub enum Trigger {
         #[serde(default)]
         for_s: u32,
     },
+    /// No input for some minutes.
+    Idle { minutes: u32 },
+    /// A program was not in the foreground and hardly worked for some
+    /// minutes.
+    Background {
+        program: String,
+        minutes: u32,
+        /// More load than this (percent of the processor) is work.
+        #[serde(default = "default_load")]
+        max_cpu: f64,
+    },
+    /// A tuxhub tool is switched on or off.
+    Tool { tool: String, on: bool },
     /// The PC gets or loses its network.
     Network { connected: bool },
     /// A program connects to an address it did not use in this run.
@@ -242,6 +255,10 @@ pub enum Condition {
     Not {
         of: Vec<Condition>,
     },
+}
+
+fn default_load() -> f64 {
+    1.0
 }
 
 fn default_timeout() -> u32 {
@@ -386,6 +403,21 @@ impl When {
                     f,
                     "a threshold needs one limit and at most one day",
                 )?,
+                Trigger::Idle { minutes } => {
+                    check((1..=1440).contains(minutes), f, "1 to 1440 minutes")?
+                }
+                Trigger::Background {
+                    program,
+                    minutes,
+                    max_cpu,
+                } => check(
+                    valid_id(program)
+                        && (1..=1440).contains(minutes)
+                        && (0.0..=100.0).contains(max_cpu),
+                    f,
+                    "a program, 1 to 1440 minutes and 0 to 100 percent are needed",
+                )?,
+                Trigger::Tool { tool, .. } => check(valid_id(tool), f, "unknown tool id")?,
                 Trigger::Connection { program } => {
                     check(valid_id(program), f, "unknown program id")?
                 }

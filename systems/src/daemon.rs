@@ -402,6 +402,7 @@ impl Service {
             "state": "running",
             "version": env!("CARGO_PKG_VERSION"),
             "os": platform::OS,
+            "focus": crate::desktop::knows_focus(),
         })
     }
 
@@ -495,6 +496,21 @@ impl Service {
                 })
                 .collect();
             self.monitor.watch_connections(&watched);
+            let used = || {
+                self.automations
+                    .iter()
+                    .filter(|a| a.enabled)
+                    .flat_map(|a| a.when.iter().flat_map(|w| &w.triggers))
+            };
+            let idle = used().any(|t| matches!(t, model::Trigger::Idle { .. }));
+            let focus = used().any(|t| matches!(t, model::Trigger::Background { .. }));
+            let tools = used()
+                .filter_map(|t| match t {
+                    model::Trigger::Tool { tool, .. } => Some(tool.clone()),
+                    _ => None,
+                })
+                .collect();
+            self.monitor.desktop.need(idle, focus, tools);
             for p in self.enforcer.desired.capture.clone() {
                 // Programs append, so cutting the file is safe.
                 if let Some(path) = self.output_file(&p)

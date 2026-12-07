@@ -27,6 +27,18 @@ pub trait World {
     fn local(&self) -> LocalTime;
     fn running(&self, program: &str) -> bool;
     fn value(&self, subject: &str, metric: &str) -> Option<f64>;
+    /// Seconds without input, if the desktop tells.
+    fn idle_s(&self) -> Option<u64> {
+        None
+    }
+    /// Whether a program is in the foreground, if the desktop tells.
+    fn foreground(&self, _program: &str) -> Option<bool> {
+        None
+    }
+    /// Whether a tuxhub tool is switched on, if it runs.
+    fn tool(&self, _id: &str) -> Option<bool> {
+        None
+    }
     fn online(&self) -> bool {
         true
     }
@@ -105,6 +117,8 @@ pub fn holds(c: &Condition, w: &dyn World) -> bool {
 pub struct Engine {
     /// Since when a threshold holds, and whether it fired for that time.
     thresholds: HashMap<(String, usize), (i64, bool)>,
+    /// Last known state of the tools in triggers.
+    tools: HashMap<(String, usize), bool>,
     last: Option<LocalTime>,
     recent: HashMap<String, VecDeque<i64>>,
     stopped: std::collections::HashSet<String>,
@@ -114,6 +128,7 @@ impl Engine {
     /// Forgets the state of an automation that was changed or removed.
     pub fn reset(&mut self, id: &str) {
         self.thresholds.retain(|(a, _), _| a != id);
+        self.tools.retain(|(a, _), _| a != id);
         self.recent.remove(id);
         self.stopped.remove(id);
     }
@@ -193,15 +208,39 @@ impl Engine {
                         below,
                         for_s,
                     } => {
-                        let key = (a.id.clone(), i);
-                        if !within(w.value(subject, metric), *above, *below) {
-                            self.thresholds.remove(&key);
-                            continue;
-                        }
-                        let state = self.thresholds.entry(key).or_insert((now, false));
-                        if !state.1 && now - state.0 >= i64::from(*for_s) * 1000 {
-                            state.1 = true;
+                        let holds = within(w.value(subject, metric), *above, *below);
+                        if self.lasted((&a.id, i), holds, i64::from(*for_s) * 1000, now) {
                             fires.push(fire("threshold"));
+                        }
+                    }
+                    Trigger::Idle { minutes } => {
+                        let idle = w.idle_s().is_some_and(|s| s >= u64::from(*minutes) * 60);
+                        if self.lasted((&a.id, i), idle, 0, now) {
+                            fires.push(fire("idle"));
+                        }
+                    }
+                    Trigger::Background {
+                        program,
+                        minutes,
+                        max_cpu,
+                    } => {
+                        let load = w.value(&format!("prog:{program}"), "cpu").unwrap_or(0.0);
+                        let holds = w.running(program)
+                            && w.foreground(program) == Some(false)
+                            && load <= *max_cpu;
+                        if self.lasted((&a.id, i), holds, i64::from(*minutes) * 60_000, now) {
+                            fires.push(Fire {
+                                program: Some(program.clone()),
+                                ..fire("background")
+                            });
+                        }
+                    }
+                    Trigger::Tool { tool, on } => {
+                        if let Some(now_on) = w.tool(tool)
+                            && self.tools.insert((a.id.clone(), i), now_on) == Some(!now_on)
+                            && now_on == *on
+                        {
+                            fires.push(fire(if *on { "tool-on" } else { "tool-off" }));
                         }
                     }
                     Trigger::Network { .. } | Trigger::Login {} | Trigger::Manual {} => {}
@@ -212,6 +251,19 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// Whether a condition has now lasted long enough; true once each time.
+    fn lasted(&mut self, (id, i): (&str, usize), holds: bool, ms: i64, now: i64) -> bool {
+        let key = (id.to_string(), i);
+        if !holds {
+            self.thresholds.remove(&key);
+            return false;
+        }
+        let state = self.thresholds.entry(key).or_insert((now, false));
+        let due = !state.1 && now - state.0 >= ms;
+        state.1 |= due;
+        due
     }
 
     /// Counts a run. False when the automation ran too often and is (or
@@ -244,9 +296,21 @@ mod tests {
         local: LocalTime,
         running: Vec<&'static str>,
         cpu: Option<f64>,
+        idle: Option<u64>,
+        focus: Option<bool>,
+        tool: Option<bool>,
     }
 
     impl World for Fake {
+        fn idle_s(&self) -> Option<u64> {
+            self.idle
+        }
+        fn foreground(&self, _: &str) -> Option<bool> {
+            self.focus
+        }
+        fn tool(&self, _: &str) -> Option<bool> {
+            self.tool
+        }
         fn now_ms(&self) -> i64 {
             self.now
         }
@@ -402,6 +466,72 @@ mod tests {
         assert_eq!(step(31_000, None), 0);
         assert_eq!(step(32_000, Some(95.0)), 0);
         assert_eq!(step(42_000, Some(95.0)), 1);
+    }
+
+    #[test]
+    fn idle_and_tool_triggers_fire_once_per_change() {
+        let a = [automation(
+            json!([{ "type": "idle", "minutes": 5 }, { "type": "tool", "tool": "ptm", "on": true }]),
+            json!([]),
+        )];
+        let mut e = Engine::default();
+        let mut step = |idle, tool| -> Vec<String> {
+            e.tick(
+                &a,
+                &[],
+                &Fake {
+                    idle,
+                    tool,
+                    ..Fake::default()
+                },
+            )
+            .into_iter()
+            .map(|f| f.event)
+            .collect()
+        };
+        assert!(
+            step(Some(299), Some(true)).is_empty(),
+            "a tool that is already on did not just change"
+        );
+        assert_eq!(step(Some(300), Some(false)), ["idle"]);
+        assert_eq!(step(Some(400), Some(true)), ["tool-on"]);
+        assert!(step(Some(0), None).is_empty());
+        assert_eq!(step(Some(300), Some(true)), ["idle"]);
+        assert!(step(None, Some(true)).is_empty());
+    }
+
+    #[test]
+    fn background_means_not_focused_and_not_working() {
+        let a = [automation(
+            json!([{ "type": "background", "program": "g", "minutes": 10 }]),
+            json!([]),
+        )];
+        let mut e = Engine::default();
+        let mut step = |min: i64, focus| {
+            e.tick(
+                &a,
+                &[],
+                &Fake {
+                    now: min * 60_000,
+                    focus,
+                    running: vec!["g"],
+                    ..Fake::default()
+                },
+            )
+            .len()
+        };
+        assert_eq!((step(0, Some(false)), step(9, Some(false))), (0, 0));
+        assert_eq!(step(10, Some(true)), 0);
+        assert_eq!(
+            (
+                step(11, Some(false)),
+                step(20, Some(false)),
+                step(21, Some(false))
+            ),
+            (0, 0, 1)
+        );
+        // A desktop that does not tell never closes anything.
+        assert_eq!((step(30, None), step(60, None)), (0, 0));
     }
 
     #[test]

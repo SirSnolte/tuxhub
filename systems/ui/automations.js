@@ -22,6 +22,9 @@ const PARTS = {
     threshold: { make: () => ({ subject: "cpu", metric: "usage", above: 90, for_s: 30 }), fields: ["limit", "for_s"] },
     network: { make: () => ({ connected: true }), fields: ["connected"] },
     connection: { make: () => ({ program: firstProgram() }), fields: ["program"] },
+    idle: { make: () => ({ minutes: 10 }), fields: ["minutes"] },
+    background: { make: () => ({ program: firstProgram(), minutes: 30, max_cpu: 1 }), fields: ["program", "minutes", "max_cpu"], focus: true },
+    tool: { make: () => ({ tool: "push-to-mute", on: true }), fields: ["tool", "on"], linux: true },
     login: { make: () => ({}), fields: [] },
     manual: { make: () => ({}), fields: [] },
   },
@@ -64,7 +67,7 @@ const PARTS = {
 
 // Parts this system offers.
 function partTypes(part) {
-  return Object.keys(PARTS[part]).filter((k) => status.os !== "windows" || !(PARTS[part][k].linux || PARTS[part][k].helper));
+  return Object.keys(PARTS[part]).filter((k) => (status.focus || !PARTS[part][k].focus) && (status.os !== "windows" || !(PARTS[part][k].linux || PARTS[part][k].helper)));
 }
 
 function firstProgram() {
@@ -87,7 +90,7 @@ const PROPERTIES = [
   { id: "run-on-crash", for: ["program"], make: (s) => when([{ type: "program", program: s.ref, event: "crashed" }], [{ type: "run_file", file: "", timeout_s: 300 }]) },
   { id: "restart-crash", for: ["program"], make: (s) => when([{ type: "program", program: s.ref, event: "crashed" }], [{ type: "wait", seconds: 3 }, { type: "start_program", program: s.ref }]) },
   { id: "start-login", for: ["program"], make: (s) => when([{ type: "login" }], [{ type: "start_program", program: s.ref }]) },
-  { id: "close-idle", for: ["program"], make: (s) => when([{ type: "threshold", subject: s.values, metric: "cpu", below: 0.5, for_s: 1800 }], [{ type: "stop_program", program: s.ref }]) },
+  { id: "close-idle", for: ["program"], make: (s) => when([status.focus ? { type: "background", program: s.ref, minutes: 30, max_cpu: 1 } : { type: "threshold", subject: s.values, metric: "cpu", below: 0.5, for_s: 1800 }], [{ type: "stop_program", program: s.ref }]) },
   { id: "connection-alert", for: ["program"], make: (s) => when([{ type: "connection", program: s.ref }], [{ type: "notify", title: s.name, text: t("triggers.connection") }]) },
   { id: "block-internet", for: ["program"], helper: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "block" }]) },
   { id: "home-network", for: ["program"], helper: true, make: (s) => hold([{ type: "network", program: s.ref, mode: "lan" }]) },
@@ -361,6 +364,10 @@ function fields(x, names, changed) {
         return [select(t("field.event"), ["before_start", "started", "exited", "crashed"].filter((e) => status.os !== "windows" || e !== "before_start").map((e) => [e, t(`when.${e}`)]), x.event, set("event"))];
       case "connected":
         return [select(t("field.event"), [["true", t("when.online")], ["false", t("when.offline")]], x.connected, (v) => ((x.connected = v === "true"), changed()))];
+      case "on":
+        return [select(t("field.event"), [["true", t("when.on")], ["false", t("when.off")]], x.on, (v) => ((x.on = v === "true"), changed()))];
+      case "max_cpu":
+        return [input(t("field.max_cpu"), "number", x.max_cpu, set("max_cpu"), { min: 0, step: "any" })];
       case "net":
         return [select(t("field.net"), ["block", "lan", "count"].map((m) => [m, t(`net.${m}`)]), x.mode, set("mode"))];
       case "level":

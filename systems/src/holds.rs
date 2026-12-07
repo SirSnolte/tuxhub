@@ -118,6 +118,23 @@ fn wait(rx: &Receiver<()>) {
     let _ = rx.recv();
 }
 
+/// Asks a running tuxhub tool for its setting `enabled`.
+#[cfg(unix)]
+pub fn tool_enabled(id: &str) -> Option<bool> {
+    let path = crate::paths::runtime_dir()
+        .ok()?
+        .join(format!("tuxhub/{id}.sock"));
+    let s = std::os::unix::net::UnixStream::connect(path).ok()?;
+    let v = crate::client::request_on(&s, "get", serde_json::json!({})).ok()?;
+    v["values"]["enabled"].as_bool()
+}
+
+/// tuxhub tools run on Linux only.
+#[cfg(windows)]
+pub fn tool_enabled(_id: &str) -> Option<bool> {
+    None
+}
+
 /// Switches a tuxhub tool on (its setting `enabled`) and back off.
 #[cfg(unix)]
 fn tool(id: &str, rx: &Receiver<()>) -> Result<(), String> {
