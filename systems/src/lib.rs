@@ -2,6 +2,7 @@
 
 pub mod act;
 pub mod backup;
+pub mod cleanup;
 pub mod client;
 pub mod collect;
 pub mod config;

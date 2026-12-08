@@ -181,7 +181,14 @@ impl ExitWatch {
 /// Opens an `https://` link in the browser.
 pub fn open_url(url: &str) {
     if url.starts_with("https://") {
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        open_link(url);
+    }
+}
+
+/// Opens a link of any kind; only for links Systems builds itself.
+pub fn open_link(url: &str) {
+    if let Ok(mut child) = Command::new("xdg-open").arg(url).spawn() {
+        std::thread::spawn(move || child.wait());
     }
 }
 

@@ -560,15 +560,20 @@ impl ExitWatch {
 
 /// Runs a program with administrator rights (UAC) and waits for it.
 pub fn run_elevated(program: &Path, arguments: &str) -> Result<(), String> {
-    shell_execute("runas", program.as_os_str(), arguments, true)
+    run_elevated_for(program, arguments, 60)
+}
+
+/// Like `run_elevated`, for programs that may take longer.
+pub fn run_elevated_for(program: &Path, arguments: &str, seconds: u32) -> Result<(), String> {
+    shell_execute("runas", program.as_os_str(), arguments, seconds)
 }
 
 /// Starts a program as a double click would.
 pub fn shell_start(program: &OsStr, arguments: &str) -> Result<(), String> {
-    shell_execute("open", program, arguments, false)
+    shell_execute("open", program, arguments, 0)
 }
 
-fn shell_execute(verb: &str, program: &OsStr, arguments: &str, wait: bool) -> Result<(), String> {
+fn shell_execute(verb: &str, program: &OsStr, arguments: &str, wait_s: u32) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::{
         SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
     };
@@ -582,21 +587,22 @@ fn shell_execute(verb: &str, program: &OsStr, arguments: &str, wait: bool) -> Re
         e.lpVerb = verb.as_ptr();
         e.lpFile = file.as_ptr();
         e.lpParameters = args.as_ptr();
-        e.nShow = i32::from(!wait);
+        e.nShow = i32::from(wait_s == 0);
         if ShellExecuteExW(&mut e) == 0 {
             return Err(last_error().to_string());
         }
-        if !wait || e.hProcess.is_null() {
+        if wait_s == 0 || e.hProcess.is_null() {
             return Ok(());
         }
         let process = OwnedHandle::from_raw_handle(e.hProcess);
-        WaitForSingleObject(process.as_raw_handle(), 60_000);
+        WaitForSingleObject(process.as_raw_handle(), wait_s * 1000);
         let mut code = 1;
         windows_sys::Win32::System::Threading::GetExitCodeProcess(
             process.as_raw_handle(),
             &mut code,
         );
-        if code == 0 {
+        // 3010: done, complete after the next restart.
+        if code == 0 || code == 3010 {
             Ok(())
         } else {
             Err("cancelled or failed".into())
@@ -637,11 +643,15 @@ pub fn join_arguments(args: &[std::ffi::OsString]) -> String {
 
 /// Opens an `https://` link in the browser.
 pub fn open_url(url: &str) {
+    if url.starts_with("https://") {
+        open_link(url);
+    }
+}
+
+/// Opens a link of any kind; only for links Systems builds itself.
+pub fn open_link(url: &str) {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    if !url.starts_with("https://") {
-        return;
-    }
     let (op, file) = (wide("open"), wide(url));
     // SAFETY: both strings are NUL-terminated.
     unsafe {

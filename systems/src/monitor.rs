@@ -694,6 +694,13 @@ impl Monitor {
         })
     }
 
+    /// The partitions of all connected drives.
+    pub fn partitions(&self) -> Vec<collect::Partition> {
+        let drives = self.collector.drives_handle();
+        let drives = drives.lock().unwrap();
+        drives.iter().flat_map(|d| d.partitions.clone()).collect()
+    }
+
     /// Values and lists for the overview page.
     pub fn overview(&self) -> Value {
         let items: Vec<Value> = self

@@ -8,7 +8,7 @@ set -euo pipefail
 
 WA_VERSION=3.14.0
 ESBUILD_VERSION=0.28.2
-COMPONENTS=(badge button callout card dialog divider icon input option progress-bar radio radio-group select switch tag tooltip)
+COMPONENTS=(badge button callout card checkbox dialog divider icon input option progress-bar radio radio-group select switch tag tooltip)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/ui/vendor"

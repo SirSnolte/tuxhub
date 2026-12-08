@@ -31,6 +31,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show what uses the space of the drive with your home folder. Deletes
+    /// nothing
+    Cleanup,
     /// Start a program through Systems: first its automations, then the
     /// command after `--`
     #[command(hide = true)]
@@ -157,6 +160,7 @@ fn run(cmd: Command) -> io::Result<()> {
             );
             Ok(())
         }
+        Command::Cleanup => tuxhub_systems::cleanup::print().map_err(io::Error::other),
         Command::Specs { json } => {
             let specs = client::request("systems.specs", Value::Null)?;
             if json {
