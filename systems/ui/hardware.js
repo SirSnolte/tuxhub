@@ -220,6 +220,7 @@ function cleanupButton(part) {
 // A drive bar with the way to its cleanup.
 function partitionRow(part, connected) {
   const bar = partitionBar(part, connected);
+  if (currentPage() !== "hardware") bar.href = cleanupLink(part.id);
   return connected && canCleanUp(part) ? el("div", { className: "bar-row" }, bar, cleanupButton(part)) : bar;
 }
 
@@ -230,7 +231,10 @@ function partitionBar(part, connected) {
   const mount = specValue(part, "mount");
   const used = free != null ? Math.max(0, total - free) : null;
   const pct = used != null && total ? Math.round((used / total) * 100) : 0;
-  const label = mount ?? specValue(part, "device");
+  const device = specValue(part, "device");
+  const label = mount ?? device;
+  // Without a name of its own, the last folder says more than the device.
+  const name = part.name === device ? label.split(/[\\/]/).filter(Boolean).pop() ?? label : part.name;
   const detail = !connected
     ? t("hardware.disconnected")
     : free == null
@@ -239,7 +243,7 @@ function partitionBar(part, connected) {
   return el(
     "a",
     { className: "bar", href: `#hardware/${part.id}` },
-    el("span", { className: "wa-split" }, el("strong", { textContent: part.name === label ? label : `${part.name} · ${label}` }), el("span", { className: "muted small", textContent: detail })),
+    el("span", { className: "wa-split" }, el("span", {}, el("strong", { textContent: name }), name === label ? "" : el("span", { className: "muted small", textContent: ` ${label}` })), el("span", { className: "muted small", textContent: detail })),
     el("wa-progress-bar", { value: pct, className: pct >= 95 ? "full" : "", ariaLabel: `${label}: ${pct} %` }),
   );
 }
@@ -264,9 +268,15 @@ function renderOverview() {
   $("warnings").replaceChildren(
     ...(notes.length ? notes.map(([href, textContent]) => note("warning", "triangle-alert", el("a", { href, textContent }))) : [note("success", "circle-check", t("overview.fine"))]),
   );
-  const tiles = o.items.filter((i) => ["cpu", "gpu", "ram", "network", "battery"].includes(i.kind));
+  const tiles = o.items.filter((i) => ["cpu", "gpu", "network", "battery"].includes(i.kind));
   $("tiles").replaceChildren(...tiles.map(tile));
-  $("events").replaceChildren(eventList(o.events));
+  const bars = [];
+  for (const d of o.items.filter((i) => i.kind === "drive")) {
+    for (const p of d.partitions) if (d.connected && canCleanUp(p)) bars.push(partitionRow(p, true));
+  }
+  $("drives").replaceChildren(...bars);
+  renderMemory(o);
+  $("events").replaceChildren(eventList(o.events.slice(0, 6)));
   renderTop();
   const pinned = allPrograms().filter((p) => o.pinned?.includes(p.id));
   $("pinned-card").hidden = !pinned.length;
@@ -276,9 +286,41 @@ function renderOverview() {
   section.dataset.loaded = "";
 }
 
-// What a program receives and sends right now.
-function fmtFlow(v) {
-  return `↓ ${fmtMetric("rx", v.rx)} · ↑ ${fmtMetric("tx", v.tx)}`;
+// What fills the memory, program by program. A program keeps its color while
+// it is shown.
+const MEMORY_COLORS = ["games", "apps", "developer", "documents", "media"];
+const memoryColors = new Map();
+
+function renderMemory(o) {
+  const ram = o.items.find((i) => i.kind === "ram");
+  const total = ram && specValue(ram, "total");
+  const used = ram && latest(ram.subject, "used");
+  if (!total || used == null) return $("memory").replaceChildren();
+  const top = runningApps("ram").slice(0, MEMORY_COLORS.length);
+  for (const id of memoryColors.keys()) if (!top.some((p) => p.id === id)) memoryColors.delete(id);
+  for (const p of top) {
+    if (!memoryColors.has(p.id)) memoryColors.set(p.id, MEMORY_COLORS.find((c) => ![...memoryColors.values()].includes(c)));
+  }
+  // Processes share memory, so together they can seem to use more than is
+  // in use.
+  const sum = top.reduce((n, p) => n + p.values.ram, 0);
+  const scale = Math.min(1, used / (sum || 1));
+  const piece = (color, size) => {
+    const span = el("span", { className: `space-${color}` });
+    span.style.width = `${(size / total) * 100}%`;
+    return span;
+  };
+  const rest = Math.max(0, used - sum);
+  const key = (color, name, size, href) =>
+    el("li", {}, el("i", { className: `space-${color}`, ariaHidden: "true" }), href ? el("a", { href, textContent: name }) : el("span", { textContent: name }), el("span", { className: "muted", textContent: fmtBytes(size) }));
+  const box = $("memory");
+  const focus = box.contains(document.activeElement) ? document.activeElement.hash : null;
+  box.replaceChildren(
+    el("div", { className: "wa-split" }, el("strong", { textContent: t("kind.ram") }), el("span", { className: "muted small", textContent: t("overview.free", { free: fmtBytes(total - used), total: fmtBytes(total) }) })),
+    el("div", { className: "space-bar still", ariaHidden: "true" }, ...top.map((p) => piece(memoryColors.get(p.id), p.values.ram * scale)), piece("system", rest)),
+    el("ul", { className: "space-legend" }, ...top.map((p) => key(memoryColors.get(p.id), p.name, p.values.ram, `#programs/${p.id}`)), rest ? key("system", t("overview.memory.rest"), rest) : ""),
+  );
+  if (focus) [...box.querySelectorAll("a")].find((a) => a.hash === focus)?.focus();
 }
 
 // Updates the values in place, without rebuilding the page.
@@ -303,23 +345,31 @@ function findItem(items, id) {
   return null;
 }
 
+// The live value of a device in the list.
+function rowValue(item) {
+  if (!hw.overview?.values) return "";
+  if (item.kind === "ram") return tileValues(item).join(" ");
+  return item.kind === "cpu" || item.kind === "gpu" ? tileValues(item).filter(Boolean).join(", ").split(" · ")[0] : tileValues(item)[0];
+}
+
 function hardwareRow(item) {
   let detail = "";
   if (item.kind === "drive") detail = fmtBytes(specValue(item, "size"));
-  else if (item.kind === "ram") detail = fmtBytes(specValue(item, "total"));
+  else if (item.kind === "ram") detail = [fmtBytes(specValue(item, "total")), specValue(item, "type"), specValue(item, "speed") ? `${specValue(item, "speed")} MT/s` : ""].filter(Boolean).join(", ");
   else if (item.kind === "network") detail = specValue(item, "addresses") ?? "";
   else if (item.kind === "gpu") detail = specValue(item, "vendor") ?? "";
-  else if (item.kind === "cpu") detail = `${specValue(item, "cores") ?? "?"} / ${specValue(item, "threads") ?? "?"}`;
+  else if (item.kind === "cpu") detail = t("hardware.cores", { cores: specValue(item, "cores") ?? "?", threads: specValue(item, "threads") ?? "?" });
   return el(
     "a",
-    { href: `#hardware/${item.id}`, className: "row" },
+    { href: `#hardware/${item.id}`, className: "row", dataset: { id: item.id } },
     icon(item.kind),
     el(
       "span",
       { className: "row-text" },
       el("strong", { textContent: itemName(item) }),
-      el("span", { className: "muted small", textContent: [t(`kind.${item.kind}`), detail].filter(Boolean).join(" · ") }),
+      el("span", { className: "muted small", textContent: [itemName(item) === t(`kind.${item.kind}`) ? "" : t(`kind.${item.kind}`), detail].filter(Boolean).join(", ") }),
     ),
+    el("span", { className: "row-value", textContent: rowValue(item) }),
     item.connected ? "" : el("wa-badge", { variant: "neutral", textContent: t("hardware.disconnected") }),
   );
 }
@@ -327,21 +377,11 @@ function hardwareRow(item) {
 function renderHardwareList() {
   const s = hw.summary;
   if (!s) return;
-  const summary = s.system.slice();
-  const cpu = s.items.find((i) => i.kind === "cpu");
-  if (cpu) summary.push({ key: "kind.cpu", value: cpu.name });
-  for (const g of s.items.filter((i) => i.kind === "gpu")) summary.push({ key: "kind.gpu", value: g.name });
-  const ram = s.items.find((i) => i.kind === "ram");
-  if (ram) {
-    const type = specValue(ram, "type");
-    const speed = specValue(ram, "speed");
-    summary.push({ key: "kind.ram", value: [fmtBytes(specValue(ram, "total")), type, speed ? `${speed} MT/s` : ""].filter(Boolean).join(" · ") });
-  }
   const table = el(
     "dl",
     { className: "specs" },
-    ...summary.map((x) =>
-      el("div", { className: "spec-row" }, el("dt", { textContent: x.key.startsWith("kind.") ? t(x.key) : specLabel(x.key) }), el("dd", { textContent: fmtSpec(x) })),
+    ...s.system.map((x) =>
+      el("div", { className: "spec-row" }, el("dt", { textContent: specLabel(x.key) }), el("dd", { textContent: fmtSpec(x) })),
     ),
   );
   $("hw-summary").replaceChildren(table);
@@ -451,7 +491,7 @@ function graphCard(view) {
   view.range ??= 60;
   const metricPicker =
     item.metrics.length > 1
-      ? radioGroup(t("metric.label"), item.metrics.map((m) => [m, t(`metric.${m}`)]), view.metric, (v) => {
+      ? (item.metrics.length > 4 ? select : radioGroup)(t("metric.label"), item.metrics.map((m) => [m, t(`metric.${m}`)]), view.metric, (v) => {
           view.metric = v;
           loadGraph(view, activeGraph !== view);
         })
@@ -489,7 +529,7 @@ async function loadGraph(view, extra = false) {
     view.note.textContent = t(`na.${reason}`);
     return;
   }
-  view.chart = createChart(view.graph, (v) => fmtMetric(metric, v), view.range);
+  view.chart = createChart(view.graph, (v) => (METRIC_UNITS[metric] === "%" ? fmtLoad(v) : fmtMetric(metric, v)), view.range);
   const to = Date.now();
   try {
     const r = await tuxhub.call("systems.history.query", { subject: view.item.subject, metric, from: to - view.range * 1000, to });
@@ -514,6 +554,10 @@ function onSamples(s) {
     Object.assign(values, s.values);
     hw.overview.values = { ts: s.ts, values };
     if (currentPage() === "overview") updateTiles();
+    for (const row of document.querySelectorAll("#hw-items .row")) {
+      const item = hw.summary?.items.find((i) => i.id === row.dataset.id);
+      if (item) row.querySelector(".row-value").textContent = rowValue(item);
+    }
   }
   const g = activeGraph;
   if (g?.chart && g.range === 60 && !g.item.na?.[g.metric]) {
@@ -529,7 +573,7 @@ function onSamples(s) {
 // Asks for the live values the visible page shows.
 async function subscribeFor(page, sub) {
   let subjects = null;
-  if (page === "overview" || page === "programs") subjects = ["*"];
+  if (page === "overview" || page === "programs" || (page === "hardware" && !sub)) subjects = ["*"];
   if (page === "hardware" && sub && hw.detail?.item?.subject) subjects = [hw.detail.item.subject];
   try {
     if (subjects) await tuxhub.call("systems.subscribe", { subjects });

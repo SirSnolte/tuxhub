@@ -63,6 +63,29 @@ async function loadPage() {
   }
 }
 
+function openSearch(open) {
+  $("search").hidden = !open;
+  $("search-open").setAttribute("aria-expanded", String(open));
+  if (open) $("search").updateComplete.then(() => $("search").focus());
+}
+
+$("search-open").addEventListener("click", () => {
+  const open = $("search").hidden;
+  openSearch(open);
+  if (open || !$("search").value) return;
+  $("search").value = "";
+  showPage();
+});
+window.addEventListener("keydown", (e) => {
+  if (e.key === "f" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    openSearch(true);
+  } else if (e.key === "Escape" && e.target === $("search")) {
+    $("search-open").click();
+    $("search-open").focus();
+  }
+});
+
 $("tabs").addEventListener("click", (e) => {
   // Also leads from a detail page back to the start of its area.
   const tab = e.target.closest("wa-tab");
@@ -74,6 +97,7 @@ $("tabs").addEventListener("wa-tab-show", (e) => {
 
 window.addEventListener("hashchange", () => {
   $("search").value = "";
+  openSearch(false);
   showPage();
   document.querySelector(".content").scrollTop = 0;
   loadPage();

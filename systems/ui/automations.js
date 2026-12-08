@@ -233,6 +233,7 @@ function plain({ state, running, last, reason, active, conflict, error, no_entry
 function renderAutomationList() {
   if (!auto.list) return;
   $("automations-empty").hidden = auto.list.length > 0;
+  document.querySelector(".lead").hidden = !auto.list.length;
   const rows = auto.list.map((a) => {
     const row = automationRow(a);
     if (a.state === "invalid" || auto.list.length < 2) return row;

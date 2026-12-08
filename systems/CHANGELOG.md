@@ -15,8 +15,9 @@ All notable changes are documented in this file. The format follows
 - "Always watch" keeps a program listed while it does not run. The most
   wanted rules are switches on its page; a rule turns "Always watch" on.
 - Steam games are programs of their own, apart from Steam.
-- The overview says when everything is fine, and names the program that uses
-  the most memory when memory runs out.
+- The overview says when everything is fine, shows which programs fill the
+  memory and how full the drives are, and names the program that uses the
+  most memory when it runs out.
 
 ### Changed
 
@@ -24,6 +25,9 @@ All notable changes are documented in this file. The format follows
 - Clean up has its own tab.
 - Apps of the tuxhub sidebar are only listed while they run or are watched,
   instead of a second time in Systems.
+- Programs are listed in columns; a click on a column name sorts them.
+- The list of hardware shows live values, and nothing is listed twice.
+- The search opens with the magnifier or Ctrl+F.
 - Closing a program asks first.
 
 ### Fixed

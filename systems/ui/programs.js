@@ -15,8 +15,6 @@ const prog = {
   sort: "cpu",
   // The open program page: { id, data, item, metric, range, chart, … }.
   detail: null,
-  // Recent processor load per program, for the small graphs in the list.
-  spark: new Map(),
   icons: new Map(),
 };
 
@@ -52,23 +50,6 @@ function stateBadge(state) {
   return el("wa-badge", { variant, textContent: t(`program.state.${state}`) });
 }
 
-// A small line of the recent processor load.
-function sparkline(id) {
-  const values = prog.spark.get(id) ?? [];
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 60 20");
-  svg.setAttribute("class", "spark");
-  svg.setAttribute("aria-hidden", "true");
-  if (values.length > 1) {
-    const max = Math.max(5, ...values);
-    const points = values.map((v, i) => `${(i / (values.length - 1)) * 60},${20 - (v / max) * 18 - 1}`).join(" ");
-    const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
-    line.setAttribute("points", points);
-    svg.append(line);
-  }
-  return svg;
-}
-
 // Running programs and the others of the list, each once.
 function allPrograms() {
   const active = prog.active ?? [];
@@ -82,11 +63,19 @@ function runningApps(by = prog.sort) {
   return (prog.active ?? []).filter((p) => p.app || p.watched).sort((a, b) => sortValue[by](b.values) - sortValue[by](a.values) || a.name.localeCompare(b.name));
 }
 
-function programValues(p) {
-  if (p.state !== "running") return t(`program.state.${p.state}`);
-  const { cpu, ram, gpu, rx = 0, tx = 0 } = p.values;
-  return [`${fmtMetric("cpu", cpu)} ${t("metric.cpu.short")}`, fmtBytes(ram), gpu >= 1 ? `${fmtMetric("gpu", gpu)} GPU` : "", rx + tx > 0 ? fmtFlow({ rx, tx }) : ""].filter(Boolean).join(" · ");
+// Small loads need a digit after the point to differ from nothing.
+function fmtLoad(v) {
+  if (v == null) return "–";
+  return `${numberFormat(v < 9.95 ? 1 : 0).format(v)} %`;
 }
+
+const COLUMNS = {
+  cpu: (v) => fmtLoad(v.cpu),
+  ram: (v) => fmtBytes(v.ram),
+  gpu: (v) => fmtLoad(v.gpu),
+  net: (v) => (v.rx || v.tx ? fmtMetric("rx", v.rx + v.tx) : "–"),
+};
+const columns = () => Object.keys(COLUMNS).filter((c) => c !== "net" || status.os !== "windows");
 
 function rowButton(symbol, label, onClick) {
   const b = el("wa-button", { appearance: "plain", title: label }, el("wa-icon", { src: `icons/${symbol}.svg`, label }));
@@ -101,21 +90,38 @@ function showProgram(p) {
 const canStop = (p) => p.state === "running" && !p.foreign && (p.app || !p.live);
 
 function programRow(p) {
-  const link = el(
-    "a",
-    { href: `#programs/${p.id}`, className: "row auto-link" },
-    programIcon(p.icon),
-    el("span", { className: "row-text" }, el("strong", { textContent: p.name }), el("span", { className: "muted small values", textContent: programValues(p) })),
-    p.app ? sparkline(p.id) : "",
-  );
-  return el(
+  const running = p.state === "running";
+  const cells = running ? columns().map((c) => el("span", { className: `cell col-${c}`, dataset: { col: c } })) : [el("span", { className: "cell muted state", textContent: t(`program.state.${p.state}`) })];
+  const start = () => tuxhub.call("systems.programs.start", { id: p.id }).then(() => showError(null)).catch(showError);
+  const row = el(
     "div",
-    { className: "auto-row", dataset: { id: p.id, kind: `${p.state} ${p.watched} ${p.name}` } },
-    link,
-    p.watched && p.state === "running" ? el("wa-badge", { className: "watched", variant: "brand", appearance: "filled", textContent: t("program.watched") }) : "",
-    rowButton("folder-open", t("folder.show", { name: p.name }), () => showProgram(p)),
-    canStop(p) ? rowButton("x", t("program.stop.name", { name: p.name }), () => askStop(p)) : "",
+    { className: "program-row", dataset: { id: p.id, kind: rowKind(p) } },
+    el(
+      "a",
+      { href: `#programs/${p.id}`, className: "program-link" },
+      programIcon(p.icon),
+      el("span", { className: "program-name" }, el("strong", { textContent: p.name }), p.watched && running ? el("wa-badge", { variant: "brand", appearance: "filled", textContent: t("program.watched") }) : ""),
+      ...cells,
+    ),
+    el(
+      "div",
+      { className: "row-actions" },
+      rowButton("folder-open", t("folder.show", { name: p.name }), () => showProgram(p)),
+      canStop(p) ? rowButton("x", t("program.stop.name", { name: p.name }), () => askStop(p)) : "",
+      p.state === "stopped" && p.command?.length ? rowButton("play", t("program.start.name", { name: p.name }), start) : "",
+    ),
   );
+  fillCells(row, p);
+  return row;
+}
+
+const rowKind = (p) => `${p.state} ${p.watched} ${p.name} ${locale}`;
+
+function fillCells(row, p) {
+  for (const c of row.querySelectorAll("[data-col]")) {
+    c.textContent = COLUMNS[c.dataset.col](p.values);
+    c.classList.toggle("sorted", c.dataset.col === prog.sort);
+  }
 }
 
 // Shows programs in a list. Known rows only get new values, and nothing
@@ -129,12 +135,30 @@ function fillList(box, programs) {
   }
   const next = programs.map((p) => {
     const row = rows.get(p.id);
-    if (row?.dataset.kind !== `${p.state} ${p.watched} ${p.name}`) return programRow(p);
-    row.querySelector(".values").textContent = programValues(p);
-    row.querySelector(".spark")?.replaceWith(sparkline(p.id));
+    if (row?.dataset.kind !== rowKind(p)) return programRow(p);
+    fillCells(row, p);
     return row;
   });
   if (next.length !== box.children.length || next.some((n, i) => n !== box.children[i])) box.replaceChildren(...next);
+}
+
+// The names of the columns sort the list.
+function renderColumns() {
+  const buttons = columns().map((c) => {
+    const b = el("button", { type: "button", className: `cell col-${c}`, title: `${t("overview.top.by")}: ${t(`sort.${c}`)}`, textContent: t(`sort.${c}`) });
+    b.setAttribute("aria-pressed", String(c === prog.sort));
+    b.dataset.sort = c;
+    b.addEventListener("click", () => {
+      prog.sort = c;
+      renderPrograms();
+      $("sort-by").querySelector(`[data-sort="${c}"]`).focus();
+    });
+    return b;
+  });
+  const key = `${prog.sort} ${locale} ${buttons.length}`;
+  if ($("sort-by").dataset.key === key) return;
+  $("sort-by").dataset.key = key;
+  $("sort-by").replaceChildren(el("span", { className: "muted small", textContent: t("field.program") }), ...buttons);
 }
 
 function renderPrograms() {
@@ -144,10 +168,7 @@ function renderPrograms() {
   const waiting = prog.list.filter((p) => p.watched && !prog.active.some((a) => a.id === p.id));
   $("running-title").textContent = t("programs.running", { n: apps.length });
   $("background-title").textContent = t("programs.background", { n: background.length });
-  if (!$("sort-by").firstChild && status.os) {
-    const by = ["cpu", "ram", "gpu", ...(status.os === "windows" ? [] : ["net"])];
-    $("sort-by").append(radioGroup(t("overview.top.by"), by.map((m) => [m, t(`sort.${m}`)]), prog.sort, (v) => ((prog.sort = v), renderPrograms())));
-  }
+  renderColumns();
   fillList($("running-list"), apps);
   if ($("background").open) fillList($("background-list"), background);
   fillList($("watched-list"), waiting);
@@ -520,24 +541,16 @@ async function loadPrograms(sub) {
   }
 }
 
-// Live values: the small graphs, and every two seconds what runs.
+// Live values of the open page, and every two seconds what runs.
 function onProgramSamples(s) {
   for (const node of document.querySelectorAll("#program-net [data-flow]")) {
     const v = s.values?.[prog.detail?.item?.subject]?.[node.dataset.flow];
     node.textContent = fmtMetric(node.dataset.flow, v ?? 0);
   }
-  for (const p of prog.active ?? []) {
-    const list = prog.spark.get(p.id) ?? [];
-    list.push(s.values?.[p.subject]?.cpu ?? 0);
-    if (list.length > 60) list.shift();
-    prog.spark.set(p.id, list);
-  }
   const [page, sub] = route();
   if (sub || !["overview", "programs"].includes(page) || Date.now() - prog.activeAt < 1900) return;
-  const known = new Set((prog.active ?? []).map((p) => p.id));
   loadActive()
     .then(() => {
-      for (const id of known) if (!prog.active.some((p) => p.id === id)) prog.spark.delete(id);
       if (page === "overview") renderOverview();
       else renderPrograms();
     })
