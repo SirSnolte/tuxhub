@@ -70,7 +70,7 @@
                   <h2 data-i18n="overview.top"></h2>
                   <wa-button size="s" appearance="outlined" href="#programs" data-i18n="overview.top.all"></wa-button>
                 </div>
-                <div class="list" id="top"></div>
+                <div class="list" id="top" data-leave></div>
               </div>
             </wa-card>
             <wa-card id="pinned-card" hidden>
@@ -98,10 +98,10 @@
               <h1 class="wa-visually-hidden" data-i18n="nav.programs"></h1>
               <h2 id="running-title"></h2>
               <div class="program-head-row" id="sort-by"></div>
-              <div class="list" id="running-list"></div>
+              <div class="list" id="running-list" data-leave></div>
               <wa-details id="background">
                 <span slot="summary" id="background-title"></span>
-                <div class="list" id="background-list"></div>
+                <div class="list" id="background-list" data-leave></div>
               </wa-details>
               <div class="wa-split">
                 <div class="wa-stack wa-gap-3xs">
@@ -113,7 +113,7 @@
                   <span data-i18n="programs.add"></span>
                 </wa-button>
               </div>
-              <div class="list" id="watched-list"></div>
+              <div class="list" id="watched-list" data-leave></div>
               <p class="muted" id="watched-empty"></p>
               <p class="muted small drop-hint">
                 <wa-icon src="icons/upload.svg" aria-hidden="true"></wa-icon>
@@ -174,7 +174,7 @@
                   <p class="muted" data-i18n="automations.empty.text"></p>
                 </div>
               </wa-card>
-              <div class="list" id="automations-list"></div>
+              <div class="list" id="automations-list" data-leave></div>
             </div>
             <div class="wa-stack" id="automation-detail" hidden></div>
           </section>
@@ -248,6 +248,7 @@
     <script src="vendor/uplot.js"></script>
     <script src="strings.js"></script>
     <script src="core.js"></script>
+    <script src="motion.js"></script>
     <script src="chart.js"></script>
     <script src="hardware.js"></script>
     <script src="logs.js"></script>

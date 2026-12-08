@@ -95,7 +95,7 @@ function programRow(p) {
   const start = () => tuxhub.call("systems.programs.start", { id: p.id }).then(() => showError(null)).catch(showError);
   const row = el(
     "div",
-    { className: "program-row", dataset: { id: p.id, kind: rowKind(p) } },
+    { className: "program-row", dataset: { id: p.id, key: p.id, kind: rowKind(p) } },
     el(
       "a",
       { href: `#programs/${p.id}`, className: "program-link" },
@@ -119,7 +119,7 @@ const rowKind = (p) => `${p.state} ${p.watched} ${p.name} ${locale}`;
 
 function fillCells(row, p) {
   for (const c of row.querySelectorAll("[data-col]")) {
-    c.textContent = COLUMNS[c.dataset.col](p.values);
+    setValue(c, COLUMNS[c.dataset.col](p.values));
     c.classList.toggle("sorted", c.dataset.col === prog.sort);
   }
 }
@@ -139,7 +139,7 @@ function fillList(box, programs) {
     fillCells(row, p);
     return row;
   });
-  if (next.length !== box.children.length || next.some((n, i) => n !== box.children[i])) box.replaceChildren(...next);
+  if (next.length !== box.children.length || next.some((n, i) => n !== box.children[i])) morph(box, () => box.replaceChildren(...next));
 }
 
 // The names of the columns sort the list.
@@ -166,8 +166,8 @@ function renderPrograms() {
   const apps = runningApps();
   const background = prog.active.filter((p) => !p.app && !p.watched).sort((a, b) => a.name.localeCompare(b.name));
   const waiting = prog.list.filter((p) => p.watched && !prog.active.some((a) => a.id === p.id));
-  $("running-title").textContent = t("programs.running", { n: apps.length });
-  $("background-title").textContent = t("programs.background", { n: background.length });
+  setValue($("running-title"), t("programs.running", { n: apps.length }));
+  setValue($("background-title"), t("programs.background", { n: background.length }));
   renderColumns();
   fillList($("running-list"), apps);
   if ($("background").open) fillList($("background-list"), background);
@@ -545,7 +545,7 @@ async function loadPrograms(sub) {
 function onProgramSamples(s) {
   for (const node of document.querySelectorAll("#program-net [data-flow]")) {
     const v = s.values?.[prog.detail?.item?.subject]?.[node.dataset.flow];
-    node.textContent = fmtMetric(node.dataset.flow, v ?? 0);
+    setValue(node, fmtMetric(node.dataset.flow, v ?? 0));
   }
   const [page, sub] = route();
   if (sub || !["overview", "programs"].includes(page) || Date.now() - prog.activeAt < 1900) return;

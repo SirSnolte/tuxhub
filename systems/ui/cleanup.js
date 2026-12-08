@@ -216,7 +216,7 @@ function renderCleanup() {
   }
   // Keeps the place in a long list.
   const scroll = document.querySelector(".content").scrollTop;
-  box.replaceChildren(...(pageCategory() ? categoryPage(pageCategory()) : cl.group ? groupPage() : drivePage(part)).filter(Boolean));
+  morph(box, () => box.replaceChildren(...(pageCategory() ? categoryPage(pageCategory()) : cl.group ? groupPage() : drivePage(part)).filter(Boolean)));
   document.querySelector(".content").scrollTop = scroll;
 }
 
@@ -278,7 +278,7 @@ function spaceCard(part) {
   const shown = a ? categoryOrder(a) : [];
   const bar = el("div", { className: "space-bar", ariaHidden: "true" });
   for (const p of shown) {
-    const piece = el("span", { className: `space-${p}`, title: t(`cleanup.part.${p}`) });
+    const piece = el("span", { className: `space-${p}`, dataset: { key: `bar ${p}`, grow: "width" }, title: t(`cleanup.part.${p}`) });
     piece.style.width = `${(a.categories[p] / total) * 100}%`;
     bar.append(piece);
   }
@@ -295,7 +295,7 @@ function spaceCard(part) {
       "div",
       { className: "wa-split space-head" },
       el("div", {}, el("h1", { textContent: part.name }), el("p", { className: "muted", textContent: t("cleanup.used", { used: fmtBytes(used), total: fmtBytes(total) }) })),
-      el("strong", { className: "space-free", textContent: t("cleanup.freeSpace", { size: fmtBytes(free) }) }),
+      el("strong", { className: "space-free", dataset: { key: "free", count: "" }, textContent: t("cleanup.freeSpace", { size: fmtBytes(free) }) }),
     ),
     bar,
     legend.length ? el("ul", { className: "space-legend" }, ...legend) : "",
@@ -346,7 +346,7 @@ function categoryRow(a, cat) {
     el("i", { className: `dot space-${cat}`, ariaHidden: "true" }),
     clIcon(PART_ICONS[cat]),
     el("span", { className: "row-text" }, el("strong", { textContent: t(`cleanup.part.${cat}`) }), el("span", { className: "muted small", textContent: t(`cleanup.part.${cat}.about`) })),
-    el("strong", { className: "row-size", textContent: fmtBytes(a.categories[cat]) }),
+    el("strong", { className: "row-size", dataset: { key: `size ${cat}`, count: "" }, textContent: fmtBytes(a.categories[cat]) }),
     clIcon("chevron-right"),
   );
 }
@@ -412,7 +412,7 @@ function itemRow(i) {
       $("uninstall-name").textContent = i.name;
       $("uninstall-dialog").open = true;
     }, { appearance: "outlined", size: "s", disabled: Boolean(i.blocked) });
-    return el("div", { className: "item" }, text, size, b);
+    return el("div", { className: "item", dataset: { key: `item ${i.id}` } }, text, size, b);
   }
   const box = el("wa-checkbox", { className: "item-check", checked: cl.chosen.has(i.id), disabled: Boolean(i.blocked) || cl.result.analysis.read_only }, text);
   box.dataset.id = i.id;
@@ -421,7 +421,7 @@ function itemRow(i) {
     else cl.chosen.delete(i.id);
     updateChosen();
   });
-  return el("div", { className: "item" }, box, size, open);
+  return el("div", { className: "item", dataset: { key: `item ${i.id}` } }, box, size, open);
 }
 
 function updateChosen() {

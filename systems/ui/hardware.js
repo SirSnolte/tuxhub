@@ -160,7 +160,7 @@ function eventList(events) {
     "ul",
     { className: "events" },
     ...events.map((e) =>
-      el("li", {}, el("span", { className: "muted small", textContent: fmtTime(e.ts) }), el("span", { textContent: eventText(e) })),
+      el("li", { dataset: { key: `${e.ts} ${e.kind} ${e.subject ?? ""}` } }, el("span", { className: "muted small", textContent: fmtTime(e.ts) }), el("span", { textContent: eventText(e) })),
     ),
   );
 }
@@ -265,23 +265,36 @@ function renderOverview() {
   const notes = (o.warnings ?? []).map((w) => [w.kind === "low-space" && !w.name.includes("/boot") ? cleanupLink(w.item) : `#hardware/${w.item}`, warningText(w)]);
   const hungry = memoryHog(o);
   if (hungry) notes.push([`#programs/${hungry.id}`, t("warning.memory", { name: hungry.name, size: fmtBytes(hungry.values.ram) })]);
-  const note = (variant, symbol, content) => el("wa-callout", { variant }, el("wa-icon", { slot: "icon", src: `icons/${symbol}.svg`, ariaHidden: "true" }), content);
-  $("warnings").replaceChildren(
+  const note = (variant, symbol, content) => el("wa-callout", { variant, dataset: { key: content.hash ?? variant } }, el("wa-icon", { slot: "icon", src: `icons/${symbol}.svg`, ariaHidden: "true" }), content);
+  redraw($("warnings"), JSON.stringify([notes, locale]), () => $("warnings").replaceChildren(
     ...(notes.length ? notes.map(([href, textContent]) => note("warning", "triangle-alert", el("a", { href, textContent }))) : [note("success", "circle-check", t("overview.fine"))]),
-  );
+  ));
   const tiles = o.items.filter((i) => ["cpu", "gpu", "network", "battery"].includes(i.kind));
-  $("tiles").replaceChildren(...tiles.map(tile));
+  redraw($("tiles"), JSON.stringify([tiles.map((i) => [i.id, i.name]), locale]), () => $("tiles").replaceChildren(...tiles.map(tile)));
+  updateTiles();
   const bars = [];
   for (const d of o.items.filter((i) => i.kind === "drive")) {
     for (const p of d.partitions) if (d.connected && canCleanUp(p)) bars.push(partitionRow(p, true));
   }
-  $("drives").replaceChildren(...bars);
+  const drives = $("drives");
+  redraw(drives, JSON.stringify([bars.map((b) => b.textContent), locale]), () => {
+    // The bars start at their old length.
+    const old = [...drives.querySelectorAll("wa-progress-bar")].map((b) => b.value);
+    drives.replaceChildren(...bars);
+    if (still() || old.length !== bars.length) return;
+    drives.querySelectorAll("wa-progress-bar").forEach((b, i) => {
+      const value = b.value;
+      b.value = old[i];
+      requestAnimationFrame(() => (b.value = value));
+    });
+  });
   renderMemory(o);
-  $("events").replaceChildren(eventList(o.events.slice(0, 6)));
+  const events = o.events.slice(0, 6);
+  redraw($("events"), JSON.stringify([events, locale]), () => $("events").replaceChildren(eventList(events)));
   renderTop();
   const pinned = allPrograms().filter((p) => o.pinned?.includes(p.id));
   $("pinned-card").hidden = !pinned.length;
-  $("pinned").replaceChildren(...pinned.map(programRow));
+  fillList($("pinned"), pinned);
   $("rules-card").hidden = !o.rules?.length;
   $("rules").replaceChildren(...(o.rules ?? []).map((r) => el("a", { href: `#automations/${r.id}` }, el("strong", { textContent: r.name }))));
   section.dataset.loaded = "";
@@ -307,20 +320,20 @@ function renderMemory(o) {
   const sum = top.reduce((n, p) => n + p.values.ram, 0);
   const scale = Math.min(1, used / (sum || 1));
   const piece = (color, size) => {
-    const span = el("span", { className: `space-${color}` });
+    const span = el("span", { className: `space-${color}`, dataset: { key: `bar ${color}`, grow: "width" } });
     span.style.width = `${(size / total) * 100}%`;
     return span;
   };
   const rest = Math.max(0, used - sum);
   const key = (color, name, size, href) =>
-    el("li", {}, el("i", { className: `space-${color}`, ariaHidden: "true" }), href ? el("a", { href, textContent: name }) : el("span", { textContent: name }), el("span", { className: "muted", textContent: fmtBytes(size) }));
+    el("li", { dataset: { key: name } }, el("i", { className: `space-${color}`, ariaHidden: "true" }), href ? el("a", { href, textContent: name }) : el("span", { textContent: name }), el("span", { className: "muted", dataset: { key: `size ${name}`, count: "" }, textContent: fmtBytes(size) }));
   const box = $("memory");
   const focus = box.contains(document.activeElement) ? document.activeElement.hash : null;
-  box.replaceChildren(
-    el("div", { className: "wa-split" }, el("strong", { textContent: t("kind.ram") }), el("span", { className: "muted small", textContent: t("overview.free", { free: fmtBytes(total - used), total: fmtBytes(total) }) })),
+  morph(box, () => box.replaceChildren(
+    el("div", { className: "wa-split" }, el("strong", { textContent: t("kind.ram") }), el("span", { className: "muted small", dataset: { key: "free", count: "" }, textContent: t("overview.free", { free: fmtBytes(total - used), total: fmtBytes(total) }) })),
     el("div", { className: "space-bar still", ariaHidden: "true" }, ...top.map((p) => piece(memoryColors.get(p.id), p.values.ram * scale)), piece("system", rest)),
     el("ul", { className: "space-legend" }, ...top.map((p) => key(memoryColors.get(p.id), p.name, p.values.ram, `#programs/${p.id}`)), rest ? key("system", t("overview.memory.rest"), rest) : ""),
-  );
+  ));
   if (focus) [...box.querySelectorAll("a")].find((a) => a.hash === focus)?.focus();
 }
 
@@ -330,8 +343,8 @@ function updateTiles() {
     const item = hw.overview.items.find((i) => i.id === node.dataset.id);
     if (!item) continue;
     const [main, detail] = tileValues(item);
-    node.querySelector(".tile-value").textContent = main;
-    node.querySelector(".tile-detail").textContent = detail;
+    setValue(node.querySelector(".tile-value"), main);
+    setValue(node.querySelector(".tile-detail"), detail);
   }
 }
 
@@ -363,7 +376,7 @@ function hardwareRow(item) {
   else if (item.kind === "cpu") detail = t("hardware.cores", { cores: specValue(item, "cores") ?? "?", threads: specValue(item, "threads") ?? "?" });
   return el(
     "a",
-    { href: `#hardware/${item.id}`, className: "row", dataset: { id: item.id } },
+    { href: `#hardware/${item.id}`, className: "row", dataset: { id: item.id, key: item.id } },
     icon(item.kind),
     el(
       "span",
@@ -392,7 +405,7 @@ function renderHardwareList() {
   const usb = s.items.filter((i) => i.kind === "usb").sort((a, b) => isHub(a) - isHub(b) || a.name.localeCompare(b.name));
   $("hw-items").replaceChildren(...s.items.filter((i) => i.kind !== "usb").map(hardwareRow));
   $("usb-title").textContent = t("hardware.usb", { n: usb.length });
-  $("usb-items").replaceChildren(...usb.map(hardwareRow));
+  morph($("usb-items"), () => $("usb-items").replaceChildren(...usb.map(hardwareRow)));
   $("usb-none").hidden = usb.length > 0;
 }
 
@@ -549,7 +562,7 @@ function onSamples(s) {
     if (currentPage() === "overview") updateTiles();
     for (const row of document.querySelectorAll("#hw-items .row")) {
       const item = hw.summary?.items.find((i) => i.id === row.dataset.id);
-      if (item) row.querySelector(".row-value").textContent = rowValue(item);
+      if (item) setValue(row.querySelector(".row-value"), rowValue(item));
     }
   }
   const g = activeGraph;

@@ -179,7 +179,7 @@ function propertiesCard(s, top = null) {
     gallery.append(row);
   }
   const add = el("wa-button", { size: "s", appearance: "outlined" }, el("wa-icon", { slot: "start", src: "icons/plus.svg", ariaHidden: "true" }), t(top ? "program.rules.more" : "property.add"));
-  add.addEventListener("click", () => (gallery.hidden = !gallery.hidden));
+  add.addEventListener("click", () => reveal(gallery, gallery.hidden));
   return el(
     "wa-card",
     {},
@@ -214,7 +214,7 @@ function automationRow(a) {
   remove.addEventListener("click", () => deleteAutomation(a.id));
   return el(
     "div",
-    { className: "auto-row" },
+    { className: "auto-row", dataset: { key: a.id } },
     link,
     a.running ? el("wa-badge", { variant: "success", textContent: t("automation.running") }) : "",
     a.active ? el("wa-badge", { variant: "success", textContent: t("automation.active") }) : "",
@@ -249,7 +249,7 @@ function renderAutomationList() {
     row.prepend(handle);
     return row;
   });
-  if (!auto.dragging) $("automations-list").replaceChildren(...rows);
+  if (!auto.dragging) morph($("automations-list"), () => $("automations-list").replaceChildren(...rows));
 }
 
 async function moveAutomation(id, to) {

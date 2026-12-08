@@ -34,13 +34,15 @@ function createChart(container, format, spanSeconds) {
     ticks: { stroke: grid, width: 1 },
     font: "12px system-ui, sans-serif",
   };
+  // What the axes show; a live value moves them there.
+  const view = { right: Date.now() / 1000, bottom: 0, top: 1 };
   const opts = {
     width: Math.max(container.clientWidth, 200),
     height: 220,
     legend: { show: false },
     cursor: { y: false, points: { size: 6 } },
     // The time axis always shows the whole period, also with few values.
-    scales: { x: { time: true, range: (u, min, max) => [Math.max(max, Date.now() / 1000) - spanSeconds, Math.max(max, Date.now() / 1000)] }, y: { range: (u, min, max) => [Math.min(0, min), max > 0 ? max * 1.1 : 1] } },
+    scales: { x: { time: true, range: () => [view.right - spanSeconds, view.right] }, y: { range: () => [view.bottom, view.top] } },
     axes: [axis, { ...axis, size: 72, values: (u, ticks) => ticks.map((v) => format(v)) }],
     series: [
       {},
@@ -60,12 +62,29 @@ function createChart(container, format, spanSeconds) {
   resize.observe(container);
   let xs = [];
   let ys = [];
+  let frame = 0;
+  const draw = (smooth) => {
+    cancelAnimationFrame(frame);
+    const values = ys.filter((y) => y != null);
+    const max = Math.max(0, ...values);
+    const from = { ...view };
+    const to = { right: Math.max(xs.at(-1) ?? 0, Date.now() / 1000), bottom: Math.min(0, ...values), top: max > 0 ? max * 1.1 : 1 };
+    const began = performance.now();
+    const step = (now) => {
+      const at = smooth && !still() ? Math.min(1, Math.max(0, (now - began) / MOVE.duration)) : 1;
+      for (const k of Object.keys(to)) view[k] = from[k] + (to[k] - from[k]) * (1 - (1 - at) ** 3);
+      plot.setData([xs, ys]);
+      if (at < 1) frame = requestAnimationFrame(step);
+    };
+    step(began);
+  };
   return {
     // Points from the service: [ts_ms, value, max].
     setPoints(points) {
       xs = points.map((p) => p[0] / 1000);
       ys = points.map((p) => p[1]);
-      plot.setData([xs, ys]);
+      draw(false);
+      fadeIn(container, 0);
     },
     // A live value; points older than `keepSeconds` drop out.
     append(tsMs, value, keepSeconds) {
@@ -76,9 +95,10 @@ function createChart(container, format, spanSeconds) {
         xs.shift();
         ys.shift();
       }
-      plot.setData([xs, ys]);
+      draw(true);
     },
     destroy() {
+      cancelAnimationFrame(frame);
       resize.disconnect();
       plot.destroy();
     },

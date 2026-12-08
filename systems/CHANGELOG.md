@@ -38,6 +38,8 @@ All notable changes are documented in this file. The format follows
 - The list of hardware shows live values, and nothing is listed twice.
 - The search opens with the magnifier or Ctrl+F.
 - Closing a program asks first.
+- What changes on a page moves there: numbers, bars, lists, graphs and the
+  map. Off when the system asks for reduced motion.
 
 ### Fixed
 

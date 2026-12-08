@@ -65,7 +65,7 @@ function treeRow(n, level, total, view) {
     : rowButton("trash-2", t("explore.delete", { name: n.name }), () => askPicked(n).catch(showError));
   const row = el(
     "div",
-    { className: `tree-row${n.protected === "system" ? " locked" : ""}` },
+    { className: `tree-row${n.protected === "system" ? " locked" : ""}`, dataset: { key: n.id } },
     name,
     bar,
     el("span", { className: "tree-share muted small", textContent: `${numberFormat(0).format(share)} %` }),
@@ -77,13 +77,16 @@ function treeRow(n, level, total, view) {
   const inside = el("div", { hidden: true });
   const toggle = async (open) => {
     name.setAttribute("aria-expanded", String(open));
-    inside.hidden = !open;
-    if (!open) return ex.open.delete(n.id);
+    if (!open) {
+      ex.open.delete(n.id);
+      return reveal(inside, false);
+    }
     ex.open.add(n.id);
     if (!inside.firstChild) await fillTree(inside, n.id, level + 1, total, view);
+    if (ex.open.has(n.id)) reveal(inside, true);
   };
   name.setAttribute("aria-expanded", "false");
-  name.addEventListener("click", () => toggle(inside.hidden).catch(showError));
+  name.addEventListener("click", () => toggle(name.getAttribute("aria-expanded") !== "true").catch(showError));
   if (ex.open.has(n.id)) toggle(true).catch(showError);
   return [row, inside];
 }
@@ -181,7 +184,7 @@ function squarify(tiles, width, height) {
 function drawMap(box, tiles, open) {
   box.replaceChildren(
     ...squarify(tiles, box.clientWidth, box.clientHeight).map(([i, x, y, w, h]) => {
-      const b = el("button", { type: "button", tabIndex: -1, className: `map-tile space-${i.cat}`, title: `${i.path}\n${fmtBytes(i.size)}` });
+      const b = el("button", { type: "button", tabIndex: -1, className: `map-tile space-${i.cat}`, dataset: { key: i.id, grow: "both" }, title: `${i.path}\n${fmtBytes(i.size)}` });
       Object.assign(b.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
       // "extra" or "cache" alone says little.
       const folder = w > 130 ? i.path.split(/[\\/]/).slice(-2).join("/") : i.name;
@@ -261,10 +264,10 @@ function fillExplorer(body) {
     way.replaceChildren(tree.way.length ? el("button", { type: "button", textContent: a.mount, onclick: () => go(0) }) : el("strong", { textContent: a.mount }), ...parts, el("span", { className: "way-size", textContent: fmtBytes(tree.size) }));
     map.folder = tree.id;
     map.redraw = () => drawMap(map, tiles.tiles.filter((i) => i.size > 0), open);
-    map.redraw();
+    morph(map, map.redraw);
     head.replaceChildren(treeHead(() => draw().catch(showError)));
     const rows = found ? treeRows(found.children, 0, 0, tree.size, { ...view, paths: true }) : treeRows(tree.children, tree.rest, 0, tree.size, view);
-    list.replaceChildren(...(rows.length ? rows : [el("p", { className: "muted tree-none", textContent: t(found ? "explore.notfound" : "cleanup.empty") })]));
+    morph(list, () => list.replaceChildren(...(rows.length ? rows : [el("p", { className: "muted tree-none", textContent: t(found ? "explore.notfound" : "cleanup.empty") })])));
   };
   let timer = null;
   search.addEventListener("input", () => {

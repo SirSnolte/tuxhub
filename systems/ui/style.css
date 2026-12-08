@@ -972,6 +972,35 @@ button.tree-name:enabled,
   color: var(--wa-color-danger-on-quiet);
 }
 
+/* Motion: see motion.js. Colors follow the pointer and the choice. */
+.ghost {
+  position: fixed;
+  border-color: transparent !important;
+  background: none !important;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chip,
+  .tile,
+  .list a,
+  .program-row,
+  .tree-row,
+  .map-tile,
+  .cell,
+  .program-head-row button,
+  .tree-head button,
+  .way button {
+    transition:
+      color 150ms,
+      background-color 150ms,
+      border-color 150ms,
+      filter 150ms;
+  }
+  .tree-name wa-icon {
+    transition: rotate 200ms;
+  }
+}
+
 /* Search results */
 .list {
   border: var(--wa-border-width-s) solid var(--wa-color-surface-border);

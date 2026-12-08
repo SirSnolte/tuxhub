@@ -30,6 +30,8 @@ function currentPage() {
   return route()[0];
 }
 
+let shownPage = null;
+
 function showPage() {
   const query = $("search").value?.trim() ?? "";
   const [page, sub] = route();
@@ -42,6 +44,10 @@ function showPage() {
   $("automations-page").hidden = page === "automations" && Boolean(sub);
   $("automation-detail").hidden = !(page === "automations" && sub);
   $("tabs").active = page;
+  // A new page fades in; drawing the same one again does not.
+  const shown = `${visible}/${query ? "" : sub ?? ""}`;
+  if (shownPage !== shown && shownPage !== null) fadeIn(document.querySelector(`main > [data-section="${visible}"]`));
+  shownPage = shown;
   if (query) renderResults(query);
 }
 
@@ -64,13 +70,13 @@ async function loadPage() {
 }
 
 function openSearch(open) {
-  $("search").hidden = !open;
+  reveal($("search"), open);
   $("search-open").setAttribute("aria-expanded", String(open));
   if (open) $("search").updateComplete.then(() => $("search").focus());
 }
 
 $("search-open").addEventListener("click", () => {
-  const open = $("search").hidden;
+  const open = $("search-open").getAttribute("aria-expanded") !== "true";
   openSearch(open);
   if (open || !$("search").value) return;
   $("search").value = "";
