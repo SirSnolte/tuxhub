@@ -311,14 +311,14 @@ impl Cleanup {
                 json!({ "id": id, "tier": tier(id), "size": size, "count": count, "blocked": blocked, "blocked_by": by })
             })
             .collect();
-        let used = a.space.total.saturating_sub(a.space.free);
-        let categories = shares(&a.categories, used);
+        let categories = shares(&a.categories, a.space.used);
         out["last"] = json!(s.last);
         out["analysis"] = json!({
             "id": a.id,
             "expired": a.used_at.elapsed() > FRESH,
             "mount": display(&a.mount),
             "total": a.space.total,
+            "used": a.space.used,
             "free": a.space.free,
             "read_only": a.space.read_only,
             "categories": categories,
@@ -1232,7 +1232,7 @@ fn analyze(
 ) -> Result<Option<(Space, Found)>, String> {
     fs::low_priority();
     let space = fs::space(mount).map_err(|e| e.to_string())?;
-    let used = space.total.saturating_sub(space.free).max(1);
+    let used = space.used.max(1);
     let places = Places::current().map_err(|e| e.to_string())?;
     let folders = folders(mount, &places);
     let here = |p: &Path| folders.iter().any(|(f, _)| p.starts_with(f));
@@ -1323,8 +1323,7 @@ pub fn print() -> Result<(), String> {
     };
     let gb = |n: u64| format!("{:>8.1} GiB", n as f64 / f64::from(1 << 30));
     println!("{}  free of {}", gb(space.free), gb(space.total).trim());
-    let used = space.total.saturating_sub(space.free);
-    for (c, size) in &shares(&found.categories, used) {
+    for (c, size) in &shares(&found.categories, space.used) {
         println!("{}  {c:?}", gb(*size));
     }
     let running = Running::now();

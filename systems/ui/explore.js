@@ -276,7 +276,7 @@ function fillExplorer(body) {
     ex.min = Number(min.value);
     draw().catch(showError);
   });
-  const used = a.total - a.free;
+  const used = a.used;
   const note = a.listed > used * 1.02 ? el("p", { className: "muted small", textContent: t("explore.compressed", { listed: fmtBytes(a.listed), used: fmtBytes(used) }) }) : "";
   body.replaceChildren(chips, el("div", { className: "explore-tools" }, search, min), way, map, head, list, note);
   mapSize.disconnect();

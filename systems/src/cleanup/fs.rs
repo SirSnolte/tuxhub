@@ -29,7 +29,10 @@ fn nanos(t: io::Result<SystemTime>) -> u128 {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Space {
     pub total: u64,
+    /// What files can still use. Some file systems keep a reserve, so used
+    /// and free space can be less than the total.
     pub free: u64,
+    pub used: u64,
     pub read_only: bool,
 }
 
@@ -151,6 +154,7 @@ mod unix {
             Ok(Space {
                 total: s.f_blocks * s.f_frsize,
                 free: s.f_bavail * s.f_frsize,
+                used: s.f_blocks.saturating_sub(s.f_bfree) * s.f_frsize,
                 read_only: s.f_flag & libc::ST_RDONLY != 0,
             })
         }
@@ -476,6 +480,7 @@ mod windows {
         Ok(Space {
             total,
             free,
+            used: total.saturating_sub(free),
             read_only: false,
         })
     }

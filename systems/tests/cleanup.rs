@@ -476,6 +476,18 @@ fn the_tree_shows_everything_and_deletes_only_own_data() {
         "{categories}"
     );
 
+    // Every used byte is in a category, and a reserve is not used space.
+    let a = &result["analysis"];
+    let sum: u64 = categories
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .sum();
+    let number = |k: &str| a[k].as_u64().unwrap();
+    assert!(sum.abs_diff(number("used")) < 100, "{a}");
+    assert!(number("used") + number("free") <= number("total"), "{a}");
+
     let top = s.call("tree", json!({ "scan_id": scan })).unwrap();
     assert_eq!(top["path"], json!(s.home));
     let find = |list: &Value, name: &str| {

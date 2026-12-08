@@ -275,7 +275,7 @@ function spaceCard(part) {
   const a = cl.result?.analysis;
   const total = a?.total ?? specValue(part, "size") ?? 0;
   const free = a?.free ?? latest(part.subject, "free") ?? specValue(part, "free") ?? 0;
-  const used = Math.max(0, total - free);
+  const used = a?.used ?? Math.max(0, total - free);
   const shown = a ? categoryOrder(a) : [];
   const bar = el("div", { className: "space-bar", ariaHidden: "true" });
   for (const p of shown) {
@@ -379,7 +379,7 @@ function drivePage(part) {
   const review = a.groups.filter((g) => g.tier === "review").sort((x, y) => y.size + y.blocked - x.size - x.blocked);
   if (review.length) out.push(el("h2", { textContent: t("cleanup.suggestions") }), el("div", { className: "list" }, ...review.map((g) => groupRow(g))));
   out.push(
-    el("h2", { textContent: t("cleanup.everything", { size: fmtBytes(a.total - a.free) }) }),
+    el("h2", { textContent: t("cleanup.everything", { size: fmtBytes(a.used) }) }),
     el("div", { className: "list" }, ...categoryOrder(a).map((c) => categoryRow(a, c))),
     el("h2", { textContent: t("cleanup.browse") }),
     el("div", { className: "list" }, ...BROWSE.map((id) => groupRow(a.groups.find((g) => g.id === id), id))),
