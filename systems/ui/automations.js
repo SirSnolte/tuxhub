@@ -75,7 +75,7 @@ function firstProgram() {
 }
 
 function programName(id) {
-  return prog.list?.find((p) => p.id === id)?.name ?? id;
+  return allPrograms().find((p) => p.id === id)?.name ?? id;
 }
 
 // ------------------------------------------------------------- Properties
@@ -127,20 +127,58 @@ const otherProgram = (s) => prog.list?.find((p) => p.id !== s.ref)?.id ?? "";
 const valueAlert = (s, metric, limit, for_s) =>
   when([{ type: "threshold", subject: s.values, metric, ...limit, for_s }], [{ type: "notify", title: s.name, text: t(`metric.${metric}`) }]);
 
+// The rules most people want, as switches on the page of a program.
+const QUICK = ["block-internet", "ram-limit", "time-limit", "run-before-start"];
+
+function propertyDraft(p, s) {
+  return { id: "", name: `${s.name}: ${t(`property.${p.id}`)}`, enabled: true, property: p.id, subject: s.page, mode: "single", ...rule(p.make(s)) };
+}
+
+// Switching one on uses the existing rule, or makes one; those with a value
+// or a file open the editor first.
+function quickRules(s) {
+  return QUICK.map((id) => {
+    const p = PROPERTIES.find((x) => x.id === id);
+    const mine = (auto.list ?? []).filter((a) => a.subject === s.page && a.property === id && a.state !== "invalid");
+    const problem = mine.find((a) => a.enabled && a.error)?.error;
+    const hint = problem === "needs-helper" ? t("na.helper") : problem ?? t(`property.${id}.help`);
+    const toggle = el("wa-switch", { className: "setting", checked: mine.some((a) => a.enabled), disabled: Boolean(s.fixed) && !mine.length }, t(`property.${id}`), el("span", { slot: "hint", className: problem ? "error" : "", textContent: hint }));
+    toggle.addEventListener("change", async () => {
+      if (mine.length) {
+        for (const a of mine) await saveAutomation({ ...plain(a), enabled: toggle.checked });
+        return;
+      }
+      auto.draft = propertyDraft(p, s);
+      if (id !== "block-internet") {
+        location.hash = "#automations/new";
+        return;
+      }
+      const draft = auto.draft;
+      auto.draft = null;
+      draft.id = newAutomationId(draft.name);
+      if (!(await saveAutomation(draft))) toggle.checked = false;
+      else if (draft.subject !== s.page) location.hash = `#programs/${draft.subject.slice(5)}`;
+    });
+    const edit = mine.length ? el("wa-button", { href: `#automations/${mine[0].id}`, appearance: "plain", title: t("automation.edit") }, el("wa-icon", { src: "icons/settings.svg", label: `${t(`property.${id}`)}: ${t("automation.edit")}` })) : "";
+    return el("div", { className: "quick-rule" }, toggle, edit);
+  });
+}
+
 // The card "Properties" of a page. `s`: { kind, ref, page, name, values, na }.
-function propertiesCard(s) {
-  const offered = PROPERTIES.filter((p) => p.for.includes(s.kind) && !(status.os === "windows" && p.linux) && !(p.id === "temperature-alert" && s.na?.temp));
-  const mine = (auto.list ?? []).filter((a) => a.subject === s.page);
-  if (!offered.length && !mine.length) return "";
+// `top`: switches above the list, which then leaves out the quick rules.
+function propertiesCard(s, top = null) {
+  const offered = PROPERTIES.filter((p) => p.for.includes(s.kind) && !(status.os === "windows" && p.linux) && !(p.id === "temperature-alert" && s.na?.temp) && !s.fixed && !(top && QUICK.includes(p.id)));
+  const mine = (auto.list ?? []).filter((a) => a.subject === s.page && !(top && QUICK.includes(a.property) && a.state !== "invalid"));
+  if (!offered.length && !mine.length && !top) return "";
   const gallery = el("div", { className: "list", hidden: true });
   for (const p of offered) {
     const row = el("a", { href: "#automations/new" }, el("strong", { textContent: t(`property.${p.id}`) }), el("span", { className: "muted small", textContent: t(`property.${p.id}.help`) }));
     row.addEventListener("click", () => {
-      auto.draft = { id: "", name: `${s.name}: ${t(`property.${p.id}`)}`, enabled: true, property: p.id, subject: s.page, mode: "single", ...rule(p.make(s)) };
+      auto.draft = propertyDraft(p, s);
     });
     gallery.append(row);
   }
-  const add = el("wa-button", { size: "s", appearance: "outlined" }, el("wa-icon", { slot: "start", src: "icons/plus.svg", ariaHidden: "true" }), t("property.add"));
+  const add = el("wa-button", { size: "s", appearance: "outlined" }, el("wa-icon", { slot: "start", src: "icons/plus.svg", ariaHidden: "true" }), t(top ? "program.rules.more" : "property.add"));
   add.addEventListener("click", () => (gallery.hidden = !gallery.hidden));
   return el(
     "wa-card",
@@ -148,9 +186,10 @@ function propertiesCard(s) {
     el(
       "div",
       { className: "wa-stack" },
-      el("div", { className: "wa-split" }, el("h2", { textContent: t("hardware.properties") }), offered.length ? add : ""),
+      el("div", { className: "wa-split" }, el("h2", { textContent: t(top ? "program.rules" : "hardware.properties") }), offered.length ? add : ""),
       gallery,
-      mine.length ? el("div", { className: "list" }, ...mine.map(automationRow)) : el("p", { className: "muted", textContent: t("property.none") }),
+      top ? el("div", {}, ...top) : "",
+      top && !mine.length ? "" : mine.length ? el("div", { className: "list" }, ...mine.map(automationRow)) : el("p", { className: "muted", textContent: t("property.none") }),
     ),
   );
 }
@@ -246,8 +285,24 @@ function dragAutomation(down, row, id) {
   window.addEventListener("pointercancel", up, { once: true });
 }
 
+// A rule for a running program that is not watched yet: watches it and puts
+// its new id into the rule.
+async function watchForRule(a) {
+  const id = JSON.stringify(a).match(/live:[\w.:-]+/)?.[0];
+  if (!id) return;
+  const { program } = await tuxhub.call("systems.programs.watch", { id });
+  const subject = `prog:${program.id}`;
+  const next = JSON.parse(JSON.stringify(a), (key, v) => {
+    if (v === `prog:${id}` || (key === "subject" && v === id)) return subject;
+    return v === id ? program.id : v;
+  });
+  Object.assign(a, next);
+  prog.list = (await tuxhub.call("systems.programs.list")).programs;
+}
+
 async function saveAutomation(a) {
   try {
+    await watchForRule(a);
     const r = await tuxhub.call("systems.automations.save", { automation: a });
     showError(null);
     if (a.enabled && a.while?.keep.some((k) => k.type === "network")) offerHelper();
@@ -358,7 +413,7 @@ function fields(x, names, changed) {
   return names.flatMap((name) => {
     switch (name) {
       case "program":
-        if (x.program && !programs.some(([id]) => id === x.program)) programs.push([x.program, x.program]);
+        if (x.program && !programs.some(([id]) => id === x.program)) programs.push([x.program, programName(x.program)]);
         return [select(t("field.program"), programs, x.program, set("program"))];
       case "event":
         return [select(t("field.event"), ["before_start", "started", "exited", "crashed"].map((e) => [e, t(`when.${e}`)]), x.event, set("event"))];
@@ -436,12 +491,14 @@ function partList(part, list, changed) {
 }
 
 // The id of the open draft; a new one gets its id before its first file.
+function newAutomationId(name) {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "automation";
+  return `${base}-${Date.now().toString(36)}`;
+}
+
 function draftId() {
   const d = auto.edit.draft;
-  if (!d.id) {
-    const base = d.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "automation";
-    d.id = `${base}-${Date.now().toString(36)}`;
-  }
+  d.id ||= newAutomationId(d.name);
   return d.id;
 }
 

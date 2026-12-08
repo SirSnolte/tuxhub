@@ -465,6 +465,7 @@ impl Monitor {
                     let (rx, tx) = self.flow_of(&t);
                     json!({ "cpu": t.cpu, "ram": t.memory, "gpu": t.gpu, "rx": rx, "tx": tx })
                 });
+                m.insert("icon".into(), json!(active::icon(p, &self.menu.1)));
                 m.insert("watched".into(), json!(self.watched(p)));
                 m.insert("supported".into(), json!(p.detection().is_some()));
                 Value::Object(m)

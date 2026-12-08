@@ -139,6 +139,18 @@ fn menu_of(p: &Proc, menu: &[MenuApp]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// The icon of a program. tuxhub can send a web address; nothing is loaded
+/// from the network, so the icon of the menu entry is used then.
+pub fn icon(p: &Program, menu: &[MenuApp]) -> Option<String> {
+    if let Some(i) = p.icon.as_ref().filter(|i| !i.starts_with("https://")) {
+        // Files come as `appicon://localhost/usr/share/…`.
+        return Some(i.strip_prefix("appicon://localhost").unwrap_or(i).into());
+    }
+    let entry = p.menu_entry();
+    let same = |m: &&MenuApp| entry.as_deref() == Some(&m.id) || p.detection() == Some(&m.rule);
+    menu.iter().find(same)?.icon.clone()
+}
+
 /// Groups the processes. `assigned` are those of `programs`, by index.
 pub fn groups(
     list: &[Proc],
@@ -158,25 +170,33 @@ pub fn groups(
         .filter(|p| p.own)
         .filter_map(|p| Some((p.pid, menu_of(p, menu)?)))
         .collect();
-    // The menu entry of each unit: by its id, or by a process that was not
-    // started by another one of the unit. Hidden entries come last: some
-    // programs have one for the start at login next to the visible one.
-    let mut units: HashMap<&str, usize> = HashMap::new();
-    for hidden in [false, true] {
-        for p in list {
-            let Some(unit) = p.unit.as_deref().filter(|u| !units.contains_key(u)) else {
-                continue;
-            };
-            let parent = p.parent.and_then(|q| by_pid.get(&q));
-            let first = parent.is_none_or(|q| q.unit != p.unit);
-            let by_process = || own_menu.get(&p.pid).copied().filter(|_| first);
-            let same = |m: &MenuApp| m.id.eq_ignore_ascii_case(unit) && m.hidden == hidden;
-            let found = menu.iter().position(same).or_else(by_process);
-            if let Some(i) = found.filter(|i| menu[*i].hidden == hidden) {
-                units.insert(unit, i);
+    // The menu entry of each unit: by its id, otherwise by its oldest process
+    // or what started that. Others may be programs opened from this one. A
+    // hidden entry comes last: some programs have one for the start at login
+    // next to the visible one.
+    let mut oldest: BTreeMap<&str, &Proc> = BTreeMap::new();
+    for p in list {
+        if let Some(unit) = p.unit.as_deref() {
+            let first = oldest.entry(unit).or_insert(p);
+            if (p.start, p.pid) < (first.start, first.pid) {
+                *first = p;
             }
         }
     }
+    let unit_menu = |unit: &str, first: &Proc| {
+        let by_id = menu.iter().position(|m| m.id.eq_ignore_ascii_case(unit));
+        let visible = by_id.filter(|i| !menu[*i].hidden);
+        let by_process = || {
+            ancestors(first)
+                .iter()
+                .find_map(|p| own_menu.get(&p.pid).copied())
+        };
+        visible.or_else(by_process).or(by_id)
+    };
+    let units: HashMap<&str, usize> = oldest
+        .into_iter()
+        .filter_map(|(u, p)| Some((u, unit_menu(u, p)?)))
+        .collect();
     // Helpers around a watched program, such as the sandbox of a Flatpak,
     // belong to it as well.
     let program_of = |m: usize| {
@@ -230,9 +250,28 @@ pub fn groups(
         .collect()
 }
 
+/// `live:<kind>:<value>` with only letters, digits and `.`, `_`, `-`, so it
+/// fits into links; a number keeps changed values apart.
+fn live_id(kind: &str, value: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    if value.len() <= 80 && value.chars().all(plain) {
+        return format!("{LIVE}{kind}:{value}");
+    }
+    let name: String = file_name(value)
+        .chars()
+        .filter(|c| plain(*c))
+        .take(60)
+        .collect();
+    // FNV-1a: the same after a restart of the service.
+    let number = value.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{LIVE}{kind}:{name}-{number:016x}")
+}
+
 fn describe(key: Key, list: &[&Proc], programs: &[Program], menu: &[MenuApp]) -> Group {
     let pids = list.iter().map(|p| p.pid).collect();
-    let live = |kind: &str, value: &str| format!("{LIVE}{kind}:{value}");
+    let live = live_id;
     match key {
         Key::Program(i) => {
             let p = &programs[i];
@@ -244,7 +283,7 @@ fn describe(key: Key, list: &[&Proc], programs: &[Program], menu: &[MenuApp]) ->
             Group {
                 id: p.id.clone(),
                 name: p.name.clone(),
-                icon: p.icon.clone(),
+                icon: icon(p, menu),
                 app: !(tool && own.all(|p| p.cmd.ends_with(" daemon"))),
                 rule: p.detection().cloned(),
                 command: p.command.clone(),
@@ -372,6 +411,17 @@ mod tests {
     }
 
     #[test]
+    fn live_ids_fit_into_links() {
+        assert_eq!(live_id("app", "org.kde.kate"), "live:app:org.kde.kate");
+        let (a, b) = (
+            live_id("wine", r"Z:\a b\x.exe"),
+            live_id("wine", r"Z:\c\x.exe"),
+        );
+        assert!(a.starts_with("live:wine:x.exe-") && a != b, "{a} {b}");
+        assert!(live_id("process", &"/é".repeat(300)).len() < 128);
+    }
+
+    #[test]
     fn reads_the_app_of_a_unit() {
         for (name, id) in [
             (
@@ -410,13 +460,12 @@ mod tests {
         let scope = "app-com.anthropic.Claude-1.scope";
         let g = run(
             &[
-                unit(proc(9, 1, "/usr/bin/node", "node"), scope),
+                unit(proc(12, 1, "/usr/bin/node", "node"), scope),
                 unit(proc(10, 1, "/usr/lib/claude/claude-desktop", ""), scope),
-                unit(proc(11, 9, "/usr/bin/bash", "bash"), scope),
+                unit(proc(13, 12, "/usr/bin/bash", "bash"), scope),
             ],
             &menu,
         );
-        // The unit is known after its second process.
         assert_eq!(g.len(), 1, "{g:#?}");
         assert_eq!(
             (g[0].name.as_str(), g[0].app, g[0].pids.len()),
@@ -439,6 +488,66 @@ mod tests {
         );
         assert_eq!(named(&g, "Kate").pids, [11]);
         assert_eq!(named(&g, "unknown").pids, [10]);
+    }
+
+    /// A child whose parent ended does not take over the unit either.
+    #[test]
+    fn an_orphan_does_not_name_the_unit() {
+        let menu = [
+            entry("kate", "Kate", exe("/usr/bin/kate")),
+            entry("claude-desktop", "Claude", exe("/usr/lib/claude")),
+        ];
+        let scope = "app-com.anthropic.Claude-1.scope";
+        let mut orphan = unit(proc(5, 1, "/usr/bin/kate", ""), scope);
+        orphan.start = 900;
+        let g = run(
+            &[
+                orphan,
+                unit(proc(10, 1, "/usr/lib/claude", ""), scope),
+                unit(proc(11, 10, "/usr/bin/node", ""), scope),
+            ],
+            &menu,
+        );
+        assert_eq!(named(&g, "Kate").pids, [5]);
+        assert_eq!(named(&g, "Claude").pids, [10, 11]);
+
+        // Also if only the program that started the unit is known.
+        let g = run(
+            &[
+                proc(3, 1, "/usr/lib/claude", ""),
+                unit(
+                    Proc {
+                        start: 900,
+                        ..proc(5, 1, "/usr/bin/kate", "")
+                    },
+                    scope,
+                ),
+                unit(proc(10, 3, "/usr/lib/other", ""), scope),
+                unit(proc(11, 1, "/usr/bin/node", ""), scope),
+            ],
+            &menu,
+        );
+        assert_eq!(named(&g, "Kate").pids, [5]);
+        assert_eq!(named(&g, "Claude").pids, [3, 10, 11]);
+    }
+
+    /// Icons from the web are never loaded.
+    #[test]
+    fn icons_are_local() {
+        let rule = Detection::Flatpak("org.example.App".into());
+        let mut menu = [entry("org.example.App", "App", rule)];
+        menu[0].icon = Some("app".into());
+        let mut programs = Vec::new();
+        let new = serde_json::json!({ "name": "App", "linux": { "flatpak": "org.example.App" } });
+        crate::programs::add(&mut programs, &new).unwrap();
+        for (sent, used) in [
+            ("https://example.org/a.png", "app"),
+            ("appicon://localhost/usr/a.png", "/usr/a.png"),
+            ("steam_icon_70", "steam_icon_70"),
+        ] {
+            programs[0].icon = Some(sent.into());
+            assert_eq!(icon(&programs[0], &menu).as_deref(), Some(used));
+        }
     }
 
     /// The hidden entry for the start at login does not hide the program.

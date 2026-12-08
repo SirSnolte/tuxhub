@@ -1,13 +1,18 @@
-// Programs pages: the list, "Add program", dropped files and the page of a
+// Programs pages: what runs now and what is watched, "Add program", dropped files and the page of a
 // program with graph, runs and details.
 
 "use strict";
 
 const PROGRAM_METRICS = ["cpu", "ram", "gpu", "read", "write", "rx", "tx", "net", "data"];
-const RULE_KINDS = ["flatpak", "exe", "exe_name", "name", "desktop"];
+const RULE_KINDS = ["flatpak", "exe", "exe_name", "name", "desktop", "steam"];
 
 const prog = {
+  // Programs Systems keeps (added, from tuxhub, with rules) and everything
+  // that runs now.
   list: null,
+  active: null,
+  activeAt: 0,
+  sort: "cpu",
   // The open program page: { id, data, item, metric, range, chart, … }.
   detail: null,
   // Recent processor load per program, for the small graphs in the list.
@@ -64,31 +69,127 @@ function sparkline(id) {
   return svg;
 }
 
+// Running programs and the others of the list, each once.
+function allPrograms() {
+  const active = prog.active ?? [];
+  return [...active, ...(prog.list ?? []).filter((p) => !active.some((a) => a.id === p.id))];
+}
+
+const sortValue = { cpu: (v) => v.cpu, ram: (v) => v.ram, gpu: (v) => v.gpu ?? 0, net: (v) => (v.rx ?? 0) + (v.tx ?? 0) };
+
+// Watched services count as programs: someone wants to see them.
+function runningApps(by = prog.sort) {
+  return (prog.active ?? []).filter((p) => p.app || p.watched).sort((a, b) => sortValue[by](b.values) - sortValue[by](a.values) || a.name.localeCompare(b.name));
+}
+
+function programValues(p) {
+  if (p.state !== "running") return t(`program.state.${p.state}`);
+  const { cpu, ram, gpu, rx = 0, tx = 0 } = p.values;
+  return [`${fmtMetric("cpu", cpu)} ${t("metric.cpu.short")}`, fmtBytes(ram), gpu >= 1 ? `${fmtMetric("gpu", gpu)} GPU` : "", rx + tx > 0 ? fmtFlow({ rx, tx }) : ""].filter(Boolean).join(" · ");
+}
+
+function rowButton(symbol, label, onClick) {
+  const b = el("wa-button", { appearance: "plain", title: label }, el("wa-icon", { src: `icons/${symbol}.svg`, label }));
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function showProgram(p) {
+  tuxhub.call("systems.programs.show", { id: p.id }).then(() => showError(null)).catch(showError);
+}
+
+const canStop = (p) => p.state === "running" && !p.foreign && (p.app || !p.live);
+
 function programRow(p) {
-  const values =
-    p.state === "running" ? [fmtMetric("cpu", p.values.cpu), fmtBytes(p.values.ram), p.values.rx + p.values.tx > 0 ? fmtFlow(p.values) : ""].filter(Boolean).join(" · ") : "";
-  const origin = t(`program.origin.${p.origin}`);
-  return el(
+  const link = el(
     "a",
-    { href: `#programs/${p.id}`, className: "row", dataset: { id: p.id } },
+    { href: `#programs/${p.id}`, className: "row auto-link" },
     programIcon(p.icon),
-    el(
-      "span",
-      { className: "row-text" },
-      el("strong", { textContent: p.name }),
-      el("span", { className: "muted small", textContent: [origin, values].filter(Boolean).join(" · ") }),
-    ),
-    sparkline(p.id),
-    stateBadge(p.state),
+    el("span", { className: "row-text" }, el("strong", { textContent: p.name }), el("span", { className: "muted small values", textContent: programValues(p) })),
+    p.app ? sparkline(p.id) : "",
+  );
+  return el(
+    "div",
+    { className: "auto-row", dataset: { id: p.id, kind: `${p.state} ${p.watched} ${p.name}` } },
+    link,
+    p.watched && p.state === "running" ? el("wa-badge", { className: "watched", variant: "brand", appearance: "filled", textContent: t("program.watched") }) : "",
+    rowButton("folder-open", t("folder.show", { name: p.name }), () => showProgram(p)),
+    canStop(p) ? rowButton("x", t("program.stop.name", { name: p.name }), () => askStop(p)) : "",
   );
 }
 
-function renderProgramList() {
-  const list = prog.list;
-  if (!list) return;
-  $("programs-empty").hidden = list.length > 0;
-  $("programs-list").replaceChildren(...list.map(programRow));
+// Shows programs in a list. Known rows only get new values, and nothing
+// changes its place under the pointer.
+function fillList(box, programs) {
+  const rows = new Map([...box.children].map((n) => [n.dataset.id, n]));
+  const busy = box.matches(":hover, :focus-within");
+  if (busy) {
+    const place = new Map([...rows.keys()].map((id, i) => [id, i]));
+    programs = [...programs].sort((a, b) => (place.get(a.id) ?? rows.size) - (place.get(b.id) ?? rows.size));
+  }
+  const next = programs.map((p) => {
+    const row = rows.get(p.id);
+    if (row?.dataset.kind !== `${p.state} ${p.watched} ${p.name}`) return programRow(p);
+    row.querySelector(".values").textContent = programValues(p);
+    row.querySelector(".spark")?.replaceWith(sparkline(p.id));
+    return row;
+  });
+  if (next.length !== box.children.length || next.some((n, i) => n !== box.children[i])) box.replaceChildren(...next);
 }
+
+function renderPrograms() {
+  if (!prog.active || !prog.list) return;
+  const apps = runningApps();
+  const background = prog.active.filter((p) => !p.app && !p.watched).sort((a, b) => a.name.localeCompare(b.name));
+  const waiting = prog.list.filter((p) => p.watched && !prog.active.some((a) => a.id === p.id));
+  $("running-title").textContent = t("programs.running", { n: apps.length });
+  $("background-title").textContent = t("programs.background", { n: background.length });
+  if (!$("sort-by").firstChild && status.os) {
+    const by = ["cpu", "ram", "gpu", ...(status.os === "windows" ? [] : ["net"])];
+    $("sort-by").append(radioGroup(t("overview.top.by"), by.map((m) => [m, t(`sort.${m}`)]), prog.sort, (v) => ((prog.sort = v), renderPrograms())));
+  }
+  fillList($("running-list"), apps);
+  if ($("background").open) fillList($("background-list"), background);
+  fillList($("watched-list"), waiting);
+  $("watched-empty").hidden = waiting.length > 0;
+  $("watched-empty").textContent = t(prog.list.some((p) => p.watched) ? "programs.watched.running" : "programs.watched.none");
+}
+
+$("background").addEventListener("wa-show", () => queueMicrotask(renderPrograms));
+
+// The busiest programs on the overview.
+function renderTop() {
+  fillList($("top"), runningApps("cpu").slice(0, 3));
+}
+
+async function loadActive() {
+  prog.activeAt = Date.now();
+  const [active, list] = await Promise.all([tuxhub.call("systems.programs.active"), tuxhub.call("systems.programs.list")]);
+  prog.active = active.programs;
+  prog.list = list.programs;
+}
+
+// ------------------------------------------------------------------- Close
+
+let stopping = null;
+
+function askStop(p) {
+  stopping = p;
+  $("stop-text").textContent = t("program.stop.text", { name: p.name });
+  $("stop-dialog").open = true;
+}
+
+$("stop-confirm").addEventListener("click", async () => {
+  $("stop-dialog").open = false;
+  try {
+    await tuxhub.call("systems.programs.stop", { id: stopping.id });
+    showError(null);
+    // Nothing is left to show of a program that is not watched.
+    if (stopping.live && prog.detail) location.hash = "#programs";
+  } catch (e) {
+    showError(e);
+  }
+});
 
 // -------------------------------------------------------------- Add dialog
 
@@ -213,6 +314,22 @@ function foldersCard(p, folders) {
   );
 }
 
+// "Always watch" and the most wanted rules. A rule keeps its program watched.
+function rulesCard(p, subject) {
+  const ruled = (auto.list ?? []).some((a) => JSON.stringify(a).includes(`"${p.id}"`) || a.subject === subject.page);
+  const watch = el("wa-switch", { className: "setting", checked: Boolean(p.watched), disabled: ruled || subject.fixed }, t("program.watch"), el("span", { slot: "hint", textContent: t(subject.fixed ? "program.watch.fixed" : ruled ? "program.watch.ruled" : "program.watch.help") }));
+  watch.addEventListener("change", async () => {
+    try {
+      const r = await tuxhub.call("systems.programs.watch", { id: p.id, on: watch.checked });
+      location.hash = r.program ? `#programs/${r.program.id}` : "#programs";
+    } catch (e) {
+      watch.checked = !watch.checked;
+      showError(e);
+    }
+  });
+  return propertiesCard(subject, [watch, ...quickRules(subject)]);
+}
+
 // What a program sends and receives, now and today, and where to.
 function networkCard(p, today, running) {
   const connButton = el("wa-button", { size: "s", appearance: "outlined", textContent: t("program.connections"), disabled: !running });
@@ -235,8 +352,8 @@ function networkCard(p, today, running) {
         "div",
         { className: "net-value" },
         el("span", { className: "muted small", textContent: `${arrow} ${t(`metric.${metric}`)}` }),
-        el("strong", { className: "tile-value", dataset: { flow: metric }, textContent: fmtMetric(metric, p.values[metric]) }),
-        el("span", { className: "muted small", textContent: t("program.net.today", { size: fmtBytes(today[metric]) }) }),
+        el("strong", { className: "tile-value", dataset: { flow: metric }, textContent: fmtMetric(metric, p.values[metric] ?? 0) }),
+        today ? el("span", { className: "muted small", textContent: t("program.net.today", { size: fmtBytes(today[metric]) }) }) : "",
       );
     parts.push(el("div", { className: "net-values" }, box("rx", "↓"), box("tx", "↑")), el("p", { className: "muted small", textContent: t("program.net.tcp") }));
   }
@@ -257,14 +374,16 @@ function renderProgram() {
   const running = p.state === "running";
   const start = el("wa-button", { variant: "brand", disabled: !p.command?.length || running }, el("wa-icon", { slot: "start", src: "icons/play.svg", ariaHidden: "true" }), t("program.start"));
   start.addEventListener("click", () => tuxhub.call("systems.programs.start", { id: p.id }).catch(showError));
-  const stop = el("wa-button", { appearance: "outlined", disabled: !running || p.foreign }, el("wa-icon", { slot: "start", src: "icons/square.svg", ariaHidden: "true" }), t("program.stop"));
-  stop.addEventListener("click", () => tuxhub.call("systems.programs.stop", { id: p.id }).catch(showError));
+  const stop = el("wa-button", { appearance: "outlined", disabled: p.live ? !canStop(p) : !running || p.foreign }, el("wa-icon", { slot: "start", src: "icons/square.svg", ariaHidden: "true" }), t("program.stop"));
+  stop.addEventListener("click", () => askStop(p));
+  const folder = el("wa-button", { appearance: "outlined", disabled: !d.data.location }, el("wa-icon", { slot: "start", src: "icons/folder-open.svg", ariaHidden: "true" }), t("folder.open"));
+  folder.addEventListener("click", () => showProgram(p));
   const head = el(
     "div",
     { className: "detail-head program-head" },
     programIcon(p.icon),
-    el("div", { className: "wa-stack wa-gap-3xs" }, el("h1", { textContent: p.name }), el("div", { className: "wa-cluster wa-gap-xs" }, stateBadge(p.state), el("span", { className: "muted small", textContent: t(`program.origin.${p.origin}`) }))),
-    el("div", { className: "wa-cluster head-actions" }, start, stop),
+    el("div", { className: "wa-stack wa-gap-3xs" }, el("h1", { textContent: p.name }), el("div", { className: "wa-cluster wa-gap-xs" }, stateBadge(p.state), el("span", { className: "muted small location", textContent: d.data.location ?? "" }))),
+    el("div", { className: "wa-cluster head-actions" }, folder, p.live ? "" : start, stop),
   );
   const counted = (auto.list ?? []).some((a) => a.enabled && !a.error && a.while?.keep.some((k) => k.type === "network" && k.program === p.id));
   const noCount = status.os === "windows" ? "windows" : "property";
@@ -274,14 +393,15 @@ function renderProgram() {
     // Only counted with the helper and a network property.
     na: { ...(counted ? {} : { net: noCount, data: noCount }), ...(status.os === "windows" ? { rx: "windows", tx: "windows" } : {}) },
   };
-  d.emptyNote = running ? "hardware.nodata" : "program.notrunning";
+  d.emptyNote = p.live ? "program.live.graph" : running ? "hardware.nodata" : "program.notrunning";
   const parts = [programBack(), head];
   if (p.state === "not-found") parts.push(el("wa-callout", { variant: "warning", textContent: t("program.notfound") }));
   if (p.foreign) parts.push(el("wa-callout", { variant: "neutral", textContent: t("program.foreign") }));
   parts.push(graphCard(d));
+  const subject = { kind: "program", ref: p.id, page: `prog:${p.id}`, name: p.name, values: p.subject, fixed: Boolean(p.live && !p.can_watch) };
+  parts.push(rulesCard(p, subject));
   parts.push(networkCard(p, d.data.today, running));
   parts.push(foldersCard(p, d.data.folders));
-  parts.push(propertiesCard({ kind: "program", ref: p.id, page: `prog:${p.id}`, name: p.name, values: p.subject }));
 
   const maxDay = Math.max(1, ...d.data.per_day.map((x) => x[1]));
   const days = el(
@@ -310,7 +430,7 @@ function renderProgram() {
         ),
       )
     : el("p", { className: "muted", textContent: t("program.run.none") });
-  parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("program.history") }), days, runs)));
+  if (!p.live) parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("program.history") }), days, runs)));
 
   // Processes grouped by name: many browsers run dozens of them.
   const groups = new Map();
@@ -353,10 +473,7 @@ function renderProgram() {
         { className: "wa-stack" },
         el("h2", { textContent: t("program.details") }),
         table,
-        el("h3", { textContent: t("program.detection") }),
-        el("p", { className: "muted small", textContent: t("program.detection.help") }),
-        ruleEditor(p),
-        el("div", { className: "wa-cluster" }, remove),
+        ...(p.live ? [] : [el("h3", { textContent: t("program.detection") }), el("p", { className: "muted small", textContent: t("program.detection.help") }), ruleEditor(p), el("div", { className: "wa-cluster" }, remove)]),
       ),
     ),
   );
@@ -394,9 +511,8 @@ async function loadProgram(id) {
 }
 
 async function loadPrograms(sub) {
-  const r = await tuxhub.call("systems.programs.list");
-  prog.list = r.programs;
-  renderProgramList();
+  await loadActive();
+  renderPrograms();
   if (sub) await loadProgram(sub);
   else {
     if (prog.detail) closeGraph();
@@ -404,24 +520,28 @@ async function loadPrograms(sub) {
   }
 }
 
-// Live values: small graphs of the list.
+// Live values: the small graphs, and every two seconds what runs.
 function onProgramSamples(s) {
   for (const node of document.querySelectorAll("#program-net [data-flow]")) {
     const v = s.values?.[prog.detail?.item?.subject]?.[node.dataset.flow];
     node.textContent = fmtMetric(node.dataset.flow, v ?? 0);
   }
-  for (const p of prog.list ?? []) {
-    const v = s.values?.[p.subject]?.cpu ?? 0;
+  for (const p of prog.active ?? []) {
     const list = prog.spark.get(p.id) ?? [];
-    list.push(v);
+    list.push(s.values?.[p.subject]?.cpu ?? 0);
     if (list.length > 60) list.shift();
     prog.spark.set(p.id, list);
   }
-  if (currentPage() === "programs" && !prog.detail) {
-    for (const node of document.querySelectorAll("#programs-list .row")) {
-      node.querySelector(".spark")?.replaceWith(sparkline(node.dataset.id));
-    }
-  }
+  const [page, sub] = route();
+  if (sub || !["overview", "programs"].includes(page) || Date.now() - prog.activeAt < 1900) return;
+  const known = new Set((prog.active ?? []).map((p) => p.id));
+  loadActive()
+    .then(() => {
+      for (const id of known) if (!prog.active.some((p) => p.id === id)) prog.spark.delete(id);
+      if (page === "overview") renderOverview();
+      else renderPrograms();
+    })
+    .catch(() => {});
 }
 
 tuxhub.on("programs-changed", () => {

@@ -6,7 +6,7 @@
 
 "use strict";
 
-const PAGES = ["overview", "programs", "hardware", "cleanup", "automations", "settings"];
+const PAGES = ["overview", "programs", "cleanup", "hardware", "automations", "settings"];
 const SETTINGS = ["sample_interval_ms", "history_days", "start_at_login"];
 
 function translate() {
@@ -16,8 +16,6 @@ function translate() {
   for (const n of document.querySelectorAll("[data-i18n-label]")) n.label = t(n.dataset.i18nLabel);
   for (const n of document.querySelectorAll("[data-i18n-aria-label]"))
     n.setAttribute("aria-label", t(n.dataset.i18nAriaLabel));
-  // Tooltips for the sidebar, where narrow windows show only icons.
-  for (const a of document.querySelectorAll(".sidebar a")) a.title = t(`nav.${a.dataset.page}`);
 }
 
 // ---------------------------------------------------------------- Routing
@@ -43,10 +41,7 @@ function showPage() {
   $("program-detail").hidden = !(page === "programs" && sub);
   $("automations-page").hidden = page === "automations" && Boolean(sub);
   $("automation-detail").hidden = !(page === "automations" && sub);
-  for (const a of document.querySelectorAll(".sidebar a")) {
-    if (a.dataset.page === (page === "cleanup" ? "hardware" : page) && !query) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
-  }
+  $("tabs").active = page;
   if (query) renderResults(query);
 }
 
@@ -68,6 +63,15 @@ async function loadPage() {
   }
 }
 
+$("tabs").addEventListener("click", (e) => {
+  // Also leads from a detail page back to the start of its area.
+  const tab = e.target.closest("wa-tab");
+  if (tab) location.hash = `#${tab.panel}`;
+});
+$("tabs").addEventListener("wa-tab-show", (e) => {
+  if (e.detail.name !== currentPage()) location.hash = `#${e.detail.name}`;
+});
+
 window.addEventListener("hashchange", () => {
   $("search").value = "";
   showPage();
@@ -80,7 +84,7 @@ window.addEventListener("hashchange", () => {
 // Everything the search finds: the areas, the hardware and the settings.
 function searchIndex() {
   const areas = PAGES.map((p) => ({ title: t(`nav.${p}`), detail: "", href: `#${p}` }));
-  const programs = (prog.list ?? []).map((p) => ({ title: p.name, detail: t("nav.programs"), href: `#programs/${p.id}` }));
+  const programs = allPrograms().map((p) => ({ title: p.name, detail: t("nav.programs"), href: `#programs/${p.id}` }));
   const hardware = (hw.overview?.items ?? []).map((i) => ({
     title: itemName(i),
     detail: t(`kind.${i.kind}`),
@@ -161,7 +165,7 @@ function render() {
   renderHardwareList();
   if (hw.detail) renderDetail();
   if (cl.result && currentPage() === "cleanup") renderCleanup();
-  renderProgramList();
+  renderPrograms();
   renderAutomationList();
   if (auto.edit && currentPage() === "automations") renderEditor();
   if (prog.detail && currentPage() === "programs") renderProgram();

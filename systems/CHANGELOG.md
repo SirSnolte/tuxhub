@@ -4,6 +4,36 @@ All notable changes are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - Unreleased
+
+### Added
+
+- **Active programs** lists what runs right now, each program once and
+  without adding it first. Services are in a closed section below.
+- Every program has a button that shows where it is installed, also programs
+  in `/usr/bin`, Flatpaks, Steam games and Windows programs under Wine.
+- "Always watch" keeps a program listed while it does not run. The most
+  wanted rules are switches on its page; a rule turns "Always watch" on.
+- Steam games are programs of their own, apart from Steam.
+- The overview says when everything is fine, and names the program that uses
+  the most memory when memory runs out.
+
+### Changed
+
+- Tabs at the top replace the sidebar, like in the other tuxhub tools.
+- Clean up has its own tab.
+- Apps of the tuxhub sidebar are only listed while they run or are watched,
+  instead of a second time in Systems.
+- Closing a program asks first.
+
+### Fixed
+
+- The processor load of programs was shown as the share of one core instead
+  of all cores. Automations that compare it may need a lower limit.
+- Menu entries from the tuxhub sidebar, such as Steam, were "not found".
+- Rules for a Steam game added from the menu applied to Steam itself.
+- Programs whose long names begin alike were mixed up.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

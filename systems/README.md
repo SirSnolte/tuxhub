@@ -27,8 +27,9 @@
   <img src="assets/readme/overview.png" alt="The Systems window" width="880">
 </p>
 
-Systems gives every program and every piece of hardware of your PC a page
-with live graphs, history and **properties**: ready-made automations such as
+Systems shows what runs on your PC right now, helps you keep its drives clean
+and gives every program and every piece of hardware a page with live graphs,
+history and **rules**: ready-made automations such as
 "block internet", "run a script before start", "RAM limit" or "time limit".
 Free automations work like in Home Assistant: *when* something happens, *then*
 do something, or *while* a condition holds, *keep* a state. A full summary of
@@ -53,7 +54,7 @@ same interface and the same state.
       program, from the last minute to the last week.
     </td>
     <td width="33%" valign="top">
-      <h3>🧩 Properties</h3>
+      <h3>🧩 Rules</h3>
       Block the internet, limit memory or processor, set allowed hours or a
       time limit: one click on the page of a program.
     </td>
@@ -163,10 +164,13 @@ Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
   reads the SMBIOS tables, the registry and performance counters; values
   Windows cannot give yet (temperatures, drive health) show as not
   available, never as 0.
-- Programs: the apps of the tuxhub sidebar appear by themselves; any app,
-  service, running process or dropped launcher, shortcut or program file
-  can be added. A program is detected by a rule per system (Flatpak id,
-  program file, file name, process name or menu entry) and includes the
+- Active programs: processes are grouped by what started them (Steam game,
+  Flatpak, menu entry, systemd unit of the desktop), so a browser is one
+  program. Everything else is listed as background.
+- Watched programs keep a history and can have rules. Any app, service,
+  running process or dropped launcher, shortcut or program file can be
+  watched. It is detected by a rule per system (Flatpak id, program file,
+  file name, process name, menu entry or Steam app id) and includes the
   child processes it starts. Every start and end is kept as a run.
 - In the background Systems reads only new processes once and the values
   of watched programs; all processes are measured only while a window shows

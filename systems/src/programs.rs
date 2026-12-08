@@ -589,7 +589,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     /// tuxhub names menu entries by their file, `steam.desktop`.
     #[test]
     fn sidebar_apps_of_the_menu_are_found_by_their_id() {
@@ -609,6 +608,7 @@ mod tests {
         assert_eq!(list[0].menu_entry().as_deref(), Some("steam"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn sidebar_apps_that_are_scripts_are_found_by_name() {
         let script =

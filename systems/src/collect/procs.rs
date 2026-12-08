@@ -196,7 +196,8 @@ const CLEAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 impl Tracker {
     pub fn new() -> Self {
         let sys = System::new().expect("system information is supported");
-        let cores = sys.cpus().len().max(1) as f64;
+        // `sys` has no list of processors: only processes are refreshed.
+        let cores = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
         Self {
             sys,
             last: None,
@@ -458,6 +459,7 @@ mod tests {
 
     /// `claude-desktop-2` and `claude-desktop-unofficial` are both shortened
     /// to the same process name; the command line tells them apart.
+    #[cfg(unix)]
     #[test]
     fn shortened_names_are_checked_with_the_command_line() {
         let mut p = proc(1, None, "claude-desktop-", "/usr/bin/bash", None);
@@ -465,6 +467,24 @@ mod tests {
         let rule = |n: &str| Detection::ExeName(n.into());
         assert!(matches(&rule("claude-desktop-unofficial"), &p));
         assert!(!matches(&rule("claude-desktop-2"), &p));
+    }
+
+    /// One busy thread is a share of all cores, not of one.
+    #[cfg(unix)]
+    #[test]
+    fn processor_load_is_the_share_of_all_cores() {
+        let cores = std::thread::available_parallelism().unwrap().get() as f64;
+        let busy = |ms| {
+            let end = Instant::now() + std::time::Duration::from_millis(ms);
+            while Instant::now() < end {}
+        };
+        let (me, mut t) = (std::process::id(), Tracker::new());
+        t.scan(&[me], false);
+        busy(500);
+        let procs = t.scan(&[me], false);
+        let cpu = procs.iter().find(|p| p.pid == me).unwrap().cpu;
+        assert!(cpu > 0.0 && cpu <= 101.0, "{cpu} % on {cores} cores");
+        assert_eq!(t.cores, cores);
     }
 
     /// Edge cases 2 and 3.

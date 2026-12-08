@@ -21,69 +21,38 @@ body {
   display: none !important;
 }
 
-.app {
-  display: flex;
-  height: 100%;
-}
-
-/* Sidebar with the four areas; always visible, icons only when narrow. */
-.sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: var(--wa-space-3xs);
-  flex: none;
-  width: 200px;
-  padding: var(--wa-space-s);
-  border-inline-end: var(--wa-border-width-s) solid var(--wa-color-surface-border);
-  overflow-y: auto;
-}
-.sidebar a {
-  display: flex;
-  align-items: center;
-  gap: var(--wa-space-s);
-  min-height: 44px;
-  padding-inline: var(--wa-space-s);
-  border-radius: var(--wa-border-radius-m);
-  color: var(--wa-color-text-normal);
-  font-weight: var(--wa-font-weight-semibold);
-  text-decoration: none;
-}
-.sidebar a:hover {
-  background: var(--wa-color-neutral-fill-quiet);
-}
-.sidebar a[aria-current="page"] {
-  background: var(--wa-color-brand-fill-quiet);
-  color: var(--wa-color-brand-on-quiet);
-}
-.sidebar a.secondary {
-  margin-top: auto;
-}
-.sidebar wa-icon {
-  flex: none;
-  font-size: 1.25em;
-}
-
 .content {
-  flex: 1;
-  min-width: 0;
+  height: 100%;
   overflow-y: auto;
 }
+/* Tabs like in the other tools: tuxhub has its menu on the left. */
 .topbar {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: var(--wa-space-s) var(--tuxhub-page-margin);
+  max-width: 960px;
+  margin-inline: auto;
+  /* Narrow windows scroll the tabs, not the page. */
+  overflow-x: clip;
   background: var(--wa-color-surface-lowered);
-  border-bottom: var(--wa-border-width-s) solid var(--wa-color-surface-border);
 }
-#search {
-  max-width: 480px;
+wa-tab-group::part(body) {
+  display: none;
 }
 
 main {
   max-width: 960px;
-  padding: var(--tuxhub-page-margin);
+  margin-inline: auto;
+  /* Inside tuxhub the tool area has the margin; this leaves room for the
+     card shadows. */
+  padding: var(--wa-space-l) var(--wa-space-2xs) var(--wa-space-2xs);
   gap: var(--tuxhub-card-gap);
+}
+:root[data-standalone] .topbar {
+  padding: var(--wa-space-xs) var(--tuxhub-page-margin) 0;
+}
+:root[data-standalone] main {
+  padding: var(--wa-space-l) var(--tuxhub-page-margin) var(--tuxhub-page-margin);
 }
 section {
   display: flex;
@@ -260,6 +229,28 @@ h1 {
 }
 
 /* Programs */
+.auto-row > .watched {
+  flex: none;
+}
+#background::part(content) {
+  padding: 0;
+}
+#background .list {
+  border-width: var(--wa-border-width-s) 0 0;
+  border-radius: 0;
+}
+.quick-rule {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+  border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+.quick-rule wa-switch {
+  flex: 1;
+}
+.location {
+  overflow-wrap: anywhere;
+}
 .app-icon {
   flex: none;
   width: 32px;
@@ -632,6 +623,11 @@ h1 {
   font-size: var(--wa-font-size-xs);
 }
 
+@media (max-width: 560px) {
+  .auto-row .spark {
+    display: none;
+  }
+}
 @media (max-width: 720px) {
   .spec-row {
     grid-template-columns: 1fr;
@@ -639,27 +635,5 @@ h1 {
   }
   .tiles {
     grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  }
-  .sidebar {
-    width: auto;
-    padding: var(--wa-space-xs);
-  }
-  .sidebar a {
-    justify-content: center;
-    min-width: 44px;
-    padding-inline: 0;
-  }
-  /* Labels stay for screen readers and as tooltips (title). */
-  .sidebar a span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-  main,
-  .topbar {
-    padding-inline: var(--wa-space-m);
   }
 }

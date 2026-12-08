@@ -196,7 +196,7 @@ function renderCleanup() {
     const parts = (hw.overview?.items ?? []).filter((i) => i.kind === "drive" && i.connected).flatMap((d) => d.partitions);
     const bars = parts.filter(canCleanUp).map((p) => partitionBar(p, true));
     for (const b of bars) b.href = b.href.replace("#hardware/part-", "#cleanup/");
-    box.replaceChildren(el("h1", { textContent: t("nav.cleanup") }), clCard(el("p", { className: "muted", textContent: t("cleanup.pick") }), ...bars));
+    box.replaceChildren(el("h1", { className: "wa-visually-hidden", textContent: t("nav.cleanup") }), clCard(el("p", { className: "muted", textContent: t("cleanup.pick") }), ...bars));
     return;
   }
   const part = cleanupPart();
@@ -330,7 +330,7 @@ function groupRow(g, id = g.id) {
 
 function drivePage(part) {
   const a = cl.result?.analysis;
-  const out = [clBack(`#hardware/${part.id}`), spaceCard(part), lastResult(), jobCard()];
+  const out = [clBack("#cleanup"), spaceCard(part), lastResult(), jobCard()];
   if (!a || cl.result.job || a.expired) return out;
   if (a.read_only) out.push(el("wa-callout", { variant: "warning", textContent: t("cleanup.readonly") }));
   out.push(heroCard(a));

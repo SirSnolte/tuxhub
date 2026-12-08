@@ -12,35 +12,16 @@
     <script src="/__tuxhub/bridge.js"></script>
   </head>
   <body>
-    <div class="app">
-      <nav class="sidebar" data-i18n-aria-label="nav.label">
-        <a href="#overview" data-page="overview">
-          <wa-icon src="icons/gauge.svg" aria-hidden="true"></wa-icon>
-          <span data-i18n="nav.overview"></span>
-        </a>
-        <a href="#programs" data-page="programs">
-          <wa-icon src="icons/layout-grid.svg" aria-hidden="true"></wa-icon>
-          <span data-i18n="nav.programs"></span>
-        </a>
-        <a href="#hardware" data-page="hardware">
-          <wa-icon src="icons/cpu.svg" aria-hidden="true"></wa-icon>
-          <span data-i18n="nav.hardware"></span>
-        </a>
-        <a href="#automations" data-page="automations">
-          <wa-icon src="icons/workflow.svg" aria-hidden="true"></wa-icon>
-          <span data-i18n="nav.automations"></span>
-        </a>
-        <a href="#settings" data-page="settings" class="secondary">
-          <wa-icon src="icons/settings.svg" aria-hidden="true"></wa-icon>
-          <span data-i18n="nav.settings"></span>
-        </a>
-      </nav>
-
-      <div class="content">
+    <div class="content">
         <header class="topbar">
-          <wa-input id="search" type="search" with-clear data-i18n-placeholder="search.placeholder" data-i18n-aria-label="search.label">
-            <wa-icon slot="start" src="icons/search.svg" aria-hidden="true"></wa-icon>
-          </wa-input>
+          <wa-tab-group id="tabs" activation="manual" data-i18n-aria-label="nav.label">
+          <wa-tab slot="nav" panel="overview" data-i18n="nav.overview"></wa-tab>
+          <wa-tab slot="nav" panel="programs" data-i18n="nav.programs"></wa-tab>
+          <wa-tab slot="nav" panel="cleanup" data-i18n="nav.cleanup"></wa-tab>
+          <wa-tab slot="nav" panel="hardware" data-i18n="nav.hardware"></wa-tab>
+          <wa-tab slot="nav" panel="automations" data-i18n="nav.automations"></wa-tab>
+          <wa-tab slot="nav" panel="settings" data-i18n="nav.settings"></wa-tab>
+          </wa-tab-group>
         </header>
 
         <main class="wa-stack">
@@ -48,6 +29,9 @@
             <span data-i18n="offline"></span>
           </wa-callout>
           <p class="error" id="error" role="alert"></p>
+          <wa-input id="search" type="search" with-clear data-i18n-placeholder="search.placeholder" data-i18n-aria-label="search.label">
+            <wa-icon slot="start" src="icons/search.svg" aria-hidden="true"></wa-icon>
+          </wa-input>
 
           <section data-section="results" hidden>
             <h1 data-i18n="search.title"></h1>
@@ -56,7 +40,7 @@
           </section>
 
           <section data-section="overview" hidden>
-            <h1 data-i18n="nav.overview"></h1>
+            <h1 class="wa-visually-hidden" data-i18n="nav.overview"></h1>
             <div class="wa-stack wa-gap-s" id="warnings"></div>
             <wa-card class="first-run" id="first-run" hidden>
               <div class="wa-split">
@@ -65,7 +49,6 @@
                   <p class="muted" data-i18n="overview.empty.text"></p>
                 </div>
                 <wa-button variant="brand" href="#programs">
-                  <wa-icon slot="start" src="icons/plus.svg" aria-hidden="true"></wa-icon>
                   <span data-i18n="overview.empty.add"></span>
                 </wa-button>
               </div>
@@ -87,15 +70,9 @@
               <div class="wa-stack">
                 <div class="wa-split">
                   <h2 data-i18n="overview.top"></h2>
-                  <div id="top-by"></div>
+                  <wa-button size="s" appearance="outlined" href="#programs" data-i18n="overview.top.all"></wa-button>
                 </div>
-                <div id="top"></div>
-              </div>
-            </wa-card>
-            <wa-card>
-              <div class="wa-stack">
-                <h2 data-i18n="overview.drives"></h2>
-                <div class="wa-stack" id="drives"></div>
+                <div class="list" id="top"></div>
               </div>
             </wa-card>
             <wa-card>
@@ -108,21 +85,28 @@
 
           <section data-section="programs" hidden>
             <div class="wa-stack" id="programs-page">
+              <h1 class="wa-visually-hidden" data-i18n="nav.programs"></h1>
               <div class="wa-split">
-                <h1 data-i18n="nav.programs"></h1>
-                <wa-button variant="brand" data-add-program>
+                <h2 id="running-title"></h2>
+                <div id="sort-by"></div>
+              </div>
+              <div class="list" id="running-list"></div>
+              <wa-details id="background">
+                <span slot="summary" id="background-title"></span>
+                <div class="list" id="background-list"></div>
+              </wa-details>
+              <div class="wa-split">
+                <div class="wa-stack wa-gap-3xs">
+                  <h2 data-i18n="programs.watched"></h2>
+                  <p class="muted small" data-i18n="programs.watched.help"></p>
+                </div>
+                <wa-button appearance="outlined" data-add-program>
                   <wa-icon slot="start" src="icons/plus.svg" aria-hidden="true"></wa-icon>
                   <span data-i18n="programs.add"></span>
                 </wa-button>
               </div>
-              <wa-card class="empty-state" id="programs-empty" hidden>
-                <div class="wa-stack wa-align-items-center">
-                  <wa-icon class="empty-icon" src="icons/layout-grid.svg" aria-hidden="true"></wa-icon>
-                  <h2 data-i18n="programs.empty.title"></h2>
-                  <p class="muted" data-i18n="programs.empty.text"></p>
-                </div>
-              </wa-card>
-              <div class="list" id="programs-list"></div>
+              <div class="list" id="watched-list"></div>
+              <p class="muted" id="watched-empty"></p>
               <p class="muted small drop-hint">
                 <wa-icon src="icons/upload.svg" aria-hidden="true"></wa-icon>
                 <span data-i18n="programs.drop"></span>
@@ -133,7 +117,7 @@
 
           <section data-section="hardware" hidden>
             <div class="wa-stack" id="hw-list">
-              <h1 data-i18n="nav.hardware"></h1>
+              <h1 class="wa-visually-hidden" data-i18n="nav.hardware"></h1>
               <wa-card>
                 <div class="wa-stack">
                   <div class="wa-split">
@@ -175,7 +159,7 @@
           </section>
 
           <section data-section="settings" hidden>
-            <h1 data-i18n="nav.settings"></h1>
+            <h1 class="wa-visually-hidden" data-i18n="nav.settings"></h1>
             <wa-card>
               <wa-input class="setting" type="number" without-spin-buttons id="sample_interval_ms" min="500" max="10000" step="100">
                 <span slot="label" data-i18n="settings.interval"></span>
@@ -205,7 +189,6 @@
 
           <p class="muted footer" id="footer"></p>
         </main>
-      </div>
     </div>
     <wa-dialog id="add-dialog" data-i18n-label="programs.add">
       <div class="wa-stack">
@@ -219,6 +202,11 @@
       <p data-i18n="helper.text"></p>
       <wa-button slot="footer" appearance="outlined" data-dialog="close" data-i18n="helper.later"></wa-button>
       <wa-button slot="footer" variant="brand" id="helper-setup" data-i18n="helper.setup"></wa-button>
+    </wa-dialog>
+    <wa-dialog id="stop-dialog" data-i18n-label="program.stop">
+      <p id="stop-text"></p>
+      <wa-button slot="footer" appearance="outlined" data-dialog="close" data-i18n="program.cancel"></wa-button>
+      <wa-button slot="footer" variant="danger" id="stop-confirm" data-i18n="program.stop"></wa-button>
     </wa-dialog>
     <wa-dialog id="remove-dialog" data-i18n-label="program.remove">
       <p><span data-i18n="program.remove.text"></span> <strong id="remove-name"></strong></p>

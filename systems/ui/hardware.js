@@ -244,33 +244,31 @@ function partitionBar(part, connected) {
   );
 }
 
+// The program that uses the most memory, while memory runs out.
+function memoryHog(o) {
+  const ram = o.items.find((i) => i.kind === "ram");
+  const total = ram && specValue(ram, "total");
+  if (!total || (latest(ram.subject, "used") ?? 0) < 0.9 * total) return null;
+  return runningApps("ram")[0] ?? null;
+}
+
 function renderOverview() {
   const o = hw.overview;
   const section = document.querySelector('[data-section="overview"]');
   if (!o) return;
   $("first-run").hidden = !o.first_run;
+  const notes = (o.warnings ?? []).map((w) => [w.kind === "low-space" && !w.name.includes("/boot") ? cleanupLink(w.item) : `#hardware/${w.item}`, warningText(w)]);
+  const hungry = memoryHog(o);
+  if (hungry) notes.push([`#programs/${hungry.id}`, t("warning.memory", { name: hungry.name, size: fmtBytes(hungry.values.ram) })]);
+  const note = (variant, symbol, content) => el("wa-callout", { variant }, el("wa-icon", { slot: "icon", src: `icons/${symbol}.svg`, ariaHidden: "true" }), content);
   $("warnings").replaceChildren(
-    ...(o.warnings ?? []).map((w) =>
-      el(
-        "wa-callout",
-        { variant: "warning" },
-        el("wa-icon", { slot: "icon", src: "icons/triangle-alert.svg", ariaHidden: "true" }),
-        el("a", { href: w.kind === "low-space" && !w.name.includes("/boot") ? cleanupLink(w.item) : `#hardware/${w.item}`, textContent: warningText(w) }),
-      ),
-    ),
+    ...(notes.length ? notes.map(([href, textContent]) => note("warning", "triangle-alert", el("a", { href, textContent }))) : [note("success", "circle-check", t("overview.fine"))]),
   );
   const tiles = o.items.filter((i) => ["cpu", "gpu", "ram", "network", "battery"].includes(i.kind));
   $("tiles").replaceChildren(...tiles.map(tile));
-  const bars = [];
-  for (const d of o.items.filter((i) => i.kind === "drive")) {
-    for (const p of d.partitions) {
-      if (specValue(p, "mount") || !d.connected) bars.push(partitionRow(p, d.connected));
-    }
-  }
-  $("drives").replaceChildren(...bars);
   $("events").replaceChildren(eventList(o.events));
-  renderTop(o.top);
-  const pinned = (prog.list ?? []).filter((p) => o.pinned?.includes(p.id));
+  renderTop();
+  const pinned = allPrograms().filter((p) => o.pinned?.includes(p.id));
   $("pinned-card").hidden = !pinned.length;
   $("pinned").replaceChildren(...pinned.map(programRow));
   $("rules-card").hidden = !o.rules?.length;
@@ -278,34 +276,9 @@ function renderOverview() {
   section.dataset.loaded = "";
 }
 
-let topBy = "cpu";
-
 // What a program receives and sends right now.
 function fmtFlow(v) {
   return `↓ ${fmtMetric("rx", v.rx)} · ↑ ${fmtMetric("tx", v.tx)}`;
-}
-
-function renderTop(top) {
-  if (!$("top-by").firstChild && status.os) {
-    $("top-by").append(
-      radioGroup(t("overview.top.by"), [["cpu", t("metric.cpu")], ["ram", t("metric.ram")], ["gpu", t("metric.gpu")], ...(status.os === "windows" ? [] : [["net", t("metric.net")]])], topBy, async (v) => {
-        topBy = v;
-        const r = await tuxhub.call("systems.programs.top", { by: v }).catch(showError);
-        if (r) renderTop(r.top);
-      }),
-    );
-  }
-  const unit = { cpu: "%", ram: "bytes", gpu: "%" }[topBy];
-  $("top").replaceChildren(
-    el(
-      "dl",
-      { className: "specs" },
-      ...(top ?? []).slice(0, 5).map((x) =>
-        el("div", { className: "spec-row" }, el("dt", { textContent: x.processes > 1 ? `${x.name} (${x.processes})` : x.name }), el("dd", { textContent: topBy === "net" ? fmtFlow(x) : fmtUnit(x[topBy], unit) })),
-      ),
-      topBy === "net" && !top?.length ? el("p", { className: "muted", textContent: t("overview.top.quiet") }) : "",
-    ),
-  );
 }
 
 // Updates the values in place, without rebuilding the page.
@@ -536,10 +509,6 @@ function closeGraph() {
 // ------------------------------------------------------------ Live values
 
 function onSamples(s) {
-  if (hw.overview && currentPage() === "overview" && s.ts - (hw.topAt ?? 0) > 3000) {
-    hw.topAt = s.ts;
-    tuxhub.call("systems.programs.top", { by: topBy }).then((r) => renderTop(r.top)).catch(() => {});
-  }
   if (hw.overview) {
     const values = hw.overview.values?.values ?? {};
     Object.assign(values, s.values);
@@ -572,7 +541,7 @@ async function subscribeFor(page, sub) {
 
 async function loadOverview() {
   hw.overview = await tuxhub.call("systems.overview");
-  if (hw.overview.pinned?.length) prog.list = (await tuxhub.call("systems.programs.list")).programs;
+  await loadActive();
   renderOverview();
 }
 
