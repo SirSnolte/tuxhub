@@ -31,7 +31,7 @@ All notable changes are documented in this file. The format follows
 ### Changed
 
 - Tabs at the top replace the sidebar, like in the other tuxhub tools.
-- Clean up has its own tab.
+- Clean up has its own tab, "Optimize".
 - Apps of the tuxhub sidebar are only listed while they run or are watched,
   instead of a second time in Systems.
 - Programs are listed in columns; a click on a column name sorts them.
