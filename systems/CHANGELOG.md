@@ -18,7 +18,9 @@ All notable changes are documented in this file. The format follows
 - **Optimize**: updates of the system, drivers and apps, old data, start at
   login, power profile and problems, each with its button and one for
   everything harmless. Problems such as failed services have a "Fix" button
-  that checks the result.
+  that checks the result. A new Fedora version can be downloaded and installed
+  there as well.
+- The tiles of the overview have a small live graph.
 - USB devices are part of the hardware list.
 - System logs: the journal, log files and, on Windows, the event logs, to
   read, filter and copy.

@@ -122,6 +122,32 @@ h1 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tile-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wa-space-s);
+}
+.tile-value {
+  flex: none;
+}
+.tile-graph {
+  flex: 0 1 110px;
+  min-width: 0;
+  height: 32px;
+  overflow: hidden;
+}
+.tile-graph .line {
+  fill: none;
+  stroke: var(--wa-color-brand-fill-loud);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.tile-graph .area {
+  fill: var(--wa-color-brand-fill-loud);
+  opacity: 0.16;
+}
 .tile-name,
 .tile-detail {
   overflow: hidden;

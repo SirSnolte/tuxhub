@@ -5,7 +5,7 @@
 
 const OPT_SECTIONS = ["problem", "current", "old", "fast"];
 const OPT_ICONS = {
-  caches: "sparkles", containers: "boxes", system: "refresh-cw", drivers: "cpu", flatpak: "layout-grid", firmware: "cpu", packages: "package", coredumps: "file-text",
+  release: "sparkles", "release-updates": "sparkles", caches: "sparkles", containers: "boxes", system: "refresh-cw", drivers: "cpu", flatpak: "layout-grid", firmware: "cpu", packages: "package", coredumps: "file-text",
   journal: "file-text", snaps: "package", orphans: "package", storage: "hard-drive", memory: "memory-stick", autostart: "play", power: "gauge", trim: "hard-drive", boot: "activity",
 };
 const opt = { data: null, off: new Set(), asked: false, pending: null };
@@ -51,8 +51,14 @@ $("optimize-start").addEventListener("click", () => {
 });
 $("restart-confirm").addEventListener("click", () => {
   $("restart-dialog").open = false;
-  tuxhub.call("systems.optimize.restart").catch(showError);
+  tuxhub.call("systems.optimize.restart", { kind: opt.restart }).then(loadOptimize).catch(showError);
 });
+
+function askRestart(kind) {
+  opt.restart = kind;
+  $("restart-text").textContent = t(kind === "release" ? "opt.release.text" : "opt.restart.text");
+  $("restart-dialog").open = true;
+}
 
 async function showAutostart() {
   const r = await tuxhub.call("systems.optimize.autostart");
@@ -98,14 +104,15 @@ function optActions(p) {
     prog.sort = "ram";
     location.hash = "#programs";
   }));
-  if (p.state === "waiting" && p.kind === "system") out.push(optButton(t("opt.restart"), () => ($("restart-dialog").open = true)));
+  // Both end in a restart: for the updates, or for the new release.
+  if (p.state === "waiting" && ["system", "release"].includes(p.kind)) out.push(optButton(t(p.kind === "system" ? "opt.restart" : "opt.release.start"), () => askRestart(p.kind)));
   if (p.state !== "todo") return out;
   if (p.kind === "containers") {
     const home = (hw.overview?.items ?? []).flatMap((i) => i.partitions ?? []).find((x) => ["/home", "/"].includes(specValue(x, "mount")));
     if (home) out.push(optButton(t("opt.view"), () => (location.hash = `${cleanupLink(home.id)}/containers`)));
   }
   if (p.kind === "firmware") out.push(optButton(t("opt.view"), () => tuxhub.call("systems.optimize.open", { kind: "firmware" })));
-  if (p.run) out.push(optButton(t(p.kind === "autostart" ? "opt.fix" : p.section === "current" ? "opt.update" : p.kind === "trim" ? "opt.switchon" : "opt.remove"), () => askOptimize([p])));
+  if (p.run) out.push(optButton(t(p.kind === "autostart" ? "opt.fix" : p.kind === "release" ? "opt.release.load" : p.section === "current" ? "opt.update" : p.kind === "trim" ? "opt.switchon" : "opt.remove"), () => askOptimize([p])));
   return out;
 }
 

@@ -191,6 +191,45 @@ function tileValues(item) {
   }
 }
 
+// The last minute of a tile's main value, as a small graph.
+const TILE_METRIC = { cpu: "usage", gpu: "usage", network: "rx", battery: "level" };
+const TILE_POINTS = 60;
+const tileHistory = new Map();
+
+function tileGraph() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "tile-graph");
+  svg.setAttribute("viewBox", "0 0 100 32");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = '<g><path class="area"/><path class="line"/></g>';
+  return svg;
+}
+
+function drawTileGraph(svg, item, moved) {
+  const values = tileHistory.get(item.subject) ?? [];
+  if (values.length < 2) return;
+  // Percentages keep a floor, so an idle PC does not look busy.
+  const max = Math.max(item.kind === "network" ? 1024 : 20, ...values) * 1.05;
+  const step = 100 / (TILE_POINTS - 1);
+  const points = values.map((v, i) => `${(100 - (values.length - 1 - i) * step).toFixed(2)},${(31 - (v / max) * 29).toFixed(2)}`);
+  svg.querySelector(".line").setAttribute("d", `M${points.join("L")}`);
+  svg.querySelector(".area").setAttribute("d", `M${points.join("L")}L100,32L${points[0].split(",")[0]},32Z`);
+  if (moved && !still()) svg.firstChild.animate([{ transform: `translateX(${step}px)` }, { transform: "none" }], MOVE);
+}
+
+// Starts with the minute the service remembers.
+async function loadTileGraphs() {
+  for (const item of hw.overview.items) {
+    const metric = TILE_METRIC[item.kind];
+    if (!metric || !item.subject || tileHistory.has(item.subject)) continue;
+    const to = Date.now();
+    const r = await tuxhub.call("systems.history.query", { subject: item.subject, metric, from: to - 60000, to });
+    const old = r.points.map((p) => p[1]).filter((v) => v != null);
+    tileHistory.set(item.subject, [...old, ...(tileHistory.get(item.subject) ?? [])].slice(-TILE_POINTS));
+  }
+}
+
 function tile(item) {
   const [main, detail] = tileValues(item);
   const kindLabel = t(`kind.${item.kind}`);
@@ -198,7 +237,7 @@ function tile(item) {
     "a",
     { className: "tile", href: `#hardware/${item.id}`, dataset: { id: item.id } },
     el("span", { className: "tile-head muted small" }, icon(item.kind), el("span", { textContent: kindLabel })),
-    el("strong", { className: "tile-value", textContent: main }),
+    el("span", { className: "tile-main" }, el("strong", { className: "tile-value", textContent: main }), tileGraph()),
     el("span", { className: "tile-name", textContent: itemName(item) }),
     el("span", { className: "muted small tile-detail", textContent: detail }),
   );
@@ -221,7 +260,9 @@ function cleanupButton(part) {
 // A drive bar with the way to its cleanup.
 function partitionRow(part, connected) {
   const bar = partitionBar(part, connected);
-  if (currentPage() !== "hardware") bar.href = cleanupLink(part.id);
+  // The name leads to the drive, the button to its cleanup.
+  const drive = (hw.overview?.items ?? []).find((i) => i.partitions?.some((p) => p.id === part.id));
+  if (currentPage() !== "hardware" && drive) bar.href = `#hardware/${drive.id}`;
   return connected && canCleanUp(part) ? el("div", { className: "bar-row" }, bar, cleanupButton(part)) : bar;
 }
 
@@ -338,12 +379,13 @@ function renderMemory(o) {
 }
 
 // Updates the values in place, without rebuilding the page.
-function updateTiles() {
+function updateTiles(moved = false) {
   for (const node of document.querySelectorAll("#tiles .tile")) {
     const item = hw.overview.items.find((i) => i.id === node.dataset.id);
     if (!item) continue;
     const [main, detail] = tileValues(item);
     setValue(node.querySelector(".tile-value"), main);
+    drawTileGraph(node.querySelector(".tile-graph"), item, moved);
     setValue(node.querySelector(".tile-detail"), detail);
   }
 }
@@ -559,7 +601,14 @@ function onSamples(s) {
     const values = hw.overview.values?.values ?? {};
     Object.assign(values, s.values);
     hw.overview.values = { ts: s.ts, values };
-    if (currentPage() === "overview") updateTiles();
+    for (const item of hw.overview.items) {
+      const v = s.values?.[item.subject]?.[TILE_METRIC[item.kind]];
+      const list = tileHistory.get(item.subject);
+      if (v == null || !list) continue;
+      list.push(v);
+      if (list.length > TILE_POINTS) list.shift();
+    }
+    if (currentPage() === "overview") updateTiles(true);
     for (const row of document.querySelectorAll("#hw-items .row")) {
       const item = hw.summary?.items.find((i) => i.id === row.dataset.id);
       if (item) setValue(row.querySelector(".row-value"), rowValue(item));
@@ -591,7 +640,7 @@ async function subscribeFor(page, sub) {
 
 async function loadOverview() {
   hw.overview = await tuxhub.call("systems.overview");
-  await loadActive();
+  await Promise.all([loadActive(), loadTileGraphs()]);
   renderOverview();
 }
 

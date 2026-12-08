@@ -139,10 +139,25 @@ impl Optimize {
                 Ok(json!(true))
             }
             "systems.optimize.restart" => {
-                if !testing() {
-                    os::restart()?;
+                let upgrade = params["kind"] == "release";
+                if testing() {
+                    return Ok(json!(true));
                 }
-                Ok(json!(true))
+                if !upgrade {
+                    os::restart()?;
+                    return Ok(json!(true));
+                }
+                // The password dialog must not hold up the service.
+                self.start("run", |me| {
+                    let p = Point {
+                        id: "release".into(),
+                        kind: "release-start",
+                        ..Point::default()
+                    };
+                    me.step(&p.id);
+                    let results = os::as_root(&[&p]);
+                    me.lock().results.extend(results);
+                })
             }
             other => Err(format!("unknown method {other:?}").into()),
         }
@@ -254,6 +269,7 @@ mod os {
             }
             points.push(p);
         }
+        points.extend(release(points));
         if exists("/usr/bin/flatpak") {
             let args = ["remote-ls", "--updates", "--columns=application"];
             let text = run("flatpak", &args, 60).unwrap_or_default();
@@ -323,6 +339,50 @@ mod os {
             points.push(p);
         }
         problems(points, root);
+    }
+
+    /// A newer Fedora. It is downloaded first and installed at a restart.
+    fn release(points: &[Point]) -> Option<Point> {
+        let system = std::fs::read_to_string("/etc/os-release").ok()?;
+        let value = |key: &str| {
+            let line = system.lines().find_map(|l| l.strip_prefix(key));
+            line.map(|v| v.trim_matches('"').to_string())
+        };
+        let fits =
+            value("ID=")? == "fedora" && exists("/usr/bin/dnf5") && exists("/usr/bin/pkexec");
+        if !fits || exists("/run/ostree-booted") {
+            return None;
+        }
+        let now: u32 = value("VERSION_ID=")?.parse().ok()?;
+        let url = "https://fedoraproject.org/releases.json";
+        let text = run("curl", &["-sfL", "--max-time", "20", url], 25).ok()?;
+        let next = newest(&text).filter(|n| *n > now);
+        let mut p = point("current", "release", next.is_some());
+        p.needs = vec!["password", "restart"];
+        p.name = Some(next.unwrap_or(now).to_string());
+        if next.is_none() {
+            return Some(p);
+        }
+        // The state of dnf5 names the release it downloaded.
+        let state = "/usr/lib/sysimage/libdnf5/offline/offline-transaction-state.toml";
+        let state = std::fs::read_to_string(state).unwrap_or_default();
+        let ready = state.contains("download-complete") && state.contains("system-upgrade");
+        let current = points.iter().any(|p| p.kind == "system" && p.state == "ok");
+        if ready {
+            p.state = "waiting";
+        } else if current {
+            p.run = true;
+        } else {
+            p.kind = "release-updates";
+        }
+        Some(p)
+    }
+
+    /// The newest finished release; "45 Beta" does not count.
+    pub fn newest(text: &str) -> Option<u32> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        let number = |r: &Value| r["version"].as_str()?.parse::<u32>().ok();
+        v.as_array()?.iter().filter_map(number).max()
     }
 
     /// Packages in the output of `pkcon get-updates`.
@@ -544,6 +604,8 @@ while [ $# -gt 1 ]; do
     restart) systemctl restart -- "$name" >&2; sleep 3; systemctl is-active --quiet -- "$name"; say "$n" $? still-failing;;
     reinstall) dnf5 -y reinstall -- "$name" >&2; say "$n" $?;;
     remove) set -f; dnf5 -y remove --no-autoremove -- $name >&2; say "$n" $?;;
+    release) dnf5 -y system-upgrade download --releasever="$name" >&2; say "$n" $? release-failed;;
+    release-start) dnf5 -y system-upgrade reboot >&2; say "$n" $? release-failed;;
     trim) systemctl enable --now fstrim.timer >&2; say "$n" $?;;
     vmware) vmware-modconfig --console --install-all >&2 && systemctl restart vmware.service >&2; say "$n" $? still-failing;;
     coredumps) find /var/lib/systemd/coredump -xdev -type f -name 'core.*' -delete; say "$n" $?;;
@@ -573,6 +635,8 @@ done
             "service" => ("restart", name()),
             "crash" => ("reinstall", list()),
             "orphans" => ("remove", vec![p.list.join(" ")]),
+            "release" => ("release", name()),
+            "release-start" => ("release-start", vec!["-".into()]),
             "trim" => ("trim", vec!["-".into()]),
             "vmware" => ("vmware", vec!["-".into()]),
             "coredumps" => ("coredumps", vec!["-".into()]),
@@ -839,6 +903,13 @@ mod tests {
             ["wine-11.23-1.fc44.x86_64", "qt6-6.11.2-4.fc44.noarch"]
         );
         assert!(os::updates("There are no updates available.").is_empty());
+    }
+
+    #[test]
+    fn only_finished_releases_count() {
+        let list = r#"[{"version":"44"},{"version":"46 Beta"},{"version":"45"}]"#;
+        assert_eq!(os::newest(list), Some(45));
+        assert_eq!(os::newest("<html>"), None);
     }
 
     /// Copies that failed next to a running program are no problem of it.

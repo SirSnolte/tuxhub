@@ -185,7 +185,8 @@ Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
   Shortcuts shared by all users are never changed. If the service does not
   answer, the program starts anyway after two seconds.
 - Systems itself never connects to the internet, except to the host of a ping
-  monitor you add. "Optimize" asks PackageKit, Flatpak and fwupd for updates.
+  monitor you add. "Optimize" asks PackageKit, Flatpak and fwupd for updates,
+  and on Fedora the project website for a new release.
 
 ## The helper
 
