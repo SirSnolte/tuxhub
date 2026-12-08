@@ -64,6 +64,10 @@ pub struct Monitor {
     /// Network bytes per program from the helper, and when they were read.
     traffic: (Instant, BTreeMap<String, f64>),
     rates: BTreeMap<String, (f64, f64)>,
+    #[cfg(unix)]
+    meter: collect::traffic::Meter,
+    /// Bytes per second each process receives and sends (TCP, Linux).
+    flow: std::collections::HashMap<u32, (f64, f64)>,
 }
 
 impl Monitor {
@@ -119,6 +123,9 @@ impl Monitor {
             latency: BTreeMap::new(),
             remotes: BTreeMap::new(),
             traffic: (t, BTreeMap::new()),
+            #[cfg(unix)]
+            meter: Default::default(),
+            flow: Default::default(),
             rates: BTreeMap::new(),
         }
     }
@@ -159,19 +166,33 @@ impl Monitor {
         let all_values = !self.subs.is_empty();
         self.procs = self.tracker.scan(&watched, all_values);
         self.assign();
-        for (p, t) in self.programs.iter().zip(&self.totals) {
+        #[cfg(unix)]
+        {
+            let own = self.procs.iter().filter(|p| p.own).map(|p| p.pid);
+            let pids = if all_values {
+                own.collect()
+            } else {
+                let totals = self.totals.iter().flat_map(|t| &t.pids);
+                let programs: std::collections::HashSet<u32> = totals.map(|(p, _)| *p).collect();
+                own.filter(|p| programs.contains(p)).collect()
+            };
+            self.flow = self.meter.sample(pids);
+        }
+        let flows: Vec<(f64, f64)> = self.totals.iter().map(|t| self.flow_of(t)).collect();
+        for ((p, t), (rx, tx)) in self.programs.iter().zip(&self.totals).zip(flows) {
             let running = !t.pids.is_empty();
             if running {
-                snap.subjects.insert(
-                    format!("prog:{}", p.id),
-                    Metrics::from([
-                        ("cpu", Some(t.cpu)),
-                        ("ram", Some(t.memory as f64)),
-                        ("gpu", t.gpu),
-                        ("read", Some(t.read)),
-                        ("write", Some(t.write)),
-                    ]),
-                );
+                let mut m = Metrics::from([
+                    ("cpu", Some(t.cpu)),
+                    ("ram", Some(t.memory as f64)),
+                    ("gpu", t.gpu),
+                    ("read", Some(t.read)),
+                    ("write", Some(t.write)),
+                ]);
+                if cfg!(unix) {
+                    m.extend([("rx", Some(rx)), ("tx", Some(tx))]);
+                }
+                snap.subjects.insert(format!("prog:{}", p.id), m);
             }
             let subject = format!("prog:{}", p.id);
             let known = !self.seen.insert(p.id.clone());
@@ -413,10 +434,10 @@ impl Monitor {
                 m.insert("subject".into(), json!(format!("prog:{}", p.id)));
                 m.insert("processes".into(), json!(t.pids.len()));
                 m.insert("foreign".into(), json!(t.foreign));
-                m.insert(
-                    "values".into(),
-                    json!({ "cpu": t.cpu, "ram": t.memory, "gpu": t.gpu }),
-                );
+                m.insert("values".into(), {
+                    let (rx, tx) = self.flow_of(&t);
+                    json!({ "cpu": t.cpu, "ram": t.memory, "gpu": t.gpu, "rx": rx, "tx": tx })
+                });
                 m.insert("supported".into(), json!(p.detection().is_some()));
                 Value::Object(m)
             })
@@ -455,7 +476,18 @@ impl Monitor {
             "per_day": self.history.runtime_per_day(id, now, 7, offset),
             "events": self.history.events(20, Some(&format!("prog:{id}"))),
             "resolved": self.rules[i],
+            // Means per second of each minute, so times 60.
+            "today": {
+                "rx": self.history.sum_since(&format!("prog:{id}"), "rx", Self::today()) * 60.0,
+                "tx": self.history.sum_since(&format!("prog:{id}"), "tx", Self::today()) * 60.0,
+            },
         }))
+    }
+
+    /// What the processes of a program receive and send per second.
+    fn flow_of(&self, t: &Totals) -> (f64, f64) {
+        let flows = t.pids.iter().filter_map(|(p, _)| self.flow.get(p));
+        flows.fold((0.0, 0.0), |a, f| (a.0 + f.0, a.1 + f.1))
     }
 
     /// Processes of a program as `(pid, own)`.
@@ -471,29 +503,48 @@ impl Monitor {
             .collect()
     }
 
-    /// The busiest programs right now, grouped by name, by `cpu`, `ram` or
-    /// `gpu`.
+    /// The busiest programs right now, grouped by name, by `cpu`, `ram`,
+    /// `gpu` or `net`.
     pub fn top(&self, by: &str, limit: usize) -> Vec<Value> {
-        let mut groups: BTreeMap<String, (f64, u64, f64, usize)> = BTreeMap::new();
+        #[derive(Default)]
+        struct Group {
+            cpu: f64,
+            ram: u64,
+            gpu: f64,
+            rx: f64,
+            tx: f64,
+            processes: usize,
+        }
+        let mut groups: BTreeMap<String, Group> = BTreeMap::new();
         for p in &self.procs {
             let g = groups.entry(p.display_name()).or_default();
-            g.0 += p.cpu;
-            g.1 += p.memory;
-            g.2 += p.gpu.unwrap_or(0.0);
-            g.3 += 1;
+            g.cpu += p.cpu;
+            g.ram += p.memory;
+            g.gpu += p.gpu.unwrap_or(0.0);
+            let (rx, tx) = self.flow.get(&p.pid).copied().unwrap_or_default();
+            g.rx += rx;
+            g.tx += tx;
+            g.processes += 1;
         }
-        let mut list: Vec<(String, (f64, u64, f64, usize))> = groups.into_iter().collect();
-        list.sort_by(|a, b| {
-            let key = |v: &(f64, u64, f64, usize)| match by {
-                "ram" => v.1 as f64,
-                "gpu" => v.2,
-                _ => v.0,
-            };
-            key(&b.1).total_cmp(&key(&a.1))
-        });
+        let key = |g: &Group| match by {
+            "ram" => g.ram as f64,
+            "gpu" => g.gpu,
+            "net" => g.rx + g.tx,
+            _ => g.cpu,
+        };
+        let mut list: Vec<(String, Group)> = groups.into_iter().collect();
+        if by == "net" {
+            list.retain(|(_, g)| key(g) > 0.0);
+        }
+        list.sort_by(|a, b| key(&b.1).total_cmp(&key(&a.1)));
         list.into_iter()
             .take(limit)
-            .map(|(name, (cpu, ram, gpu, n))| json!({ "name": name, "cpu": cpu, "ram": ram, "gpu": gpu, "processes": n }))
+            .map(|(name, g)| {
+                json!({
+                    "name": name, "cpu": g.cpu, "ram": g.ram, "gpu": g.gpu,
+                    "rx": g.rx, "tx": g.tx, "processes": g.processes,
+                })
+            })
             .collect()
     }
 

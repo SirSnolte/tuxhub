@@ -187,7 +187,7 @@ function renderCleanup() {
   const box = $("cleanup");
   if (!cl.drive) {
     const parts = (hw.overview?.items ?? []).filter((i) => i.kind === "drive" && i.connected).flatMap((d) => d.partitions);
-    const bars = parts.filter((p) => specValue(p, "mount")).map((p) => partitionBar(p, true));
+    const bars = parts.filter(canCleanUp).map((p) => partitionBar(p, true));
     for (const b of bars) b.href = b.href.replace("#hardware/part-", "#cleanup/");
     box.replaceChildren(el("h1", { textContent: t("nav.cleanup") }), clCard(el("p", { className: "muted", textContent: t("cleanup.pick") }), ...bars));
     return;

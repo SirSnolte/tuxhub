@@ -14,6 +14,8 @@ All notable changes are documented in this file. The format follows
   the system (asks for the password).
 - Look through games and apps, large and old files, and duplicates. Nothing is
   preselected, and one copy of a duplicate always stays.
+- What each program sends and receives, live and today, on its page, in the
+  list of programs and in the overview (Linux, TCP connections).
 - `tuxhub-systems cleanup` prints the analysis without deleting anything.
 
 ## [0.1.0] - 2026-12-08

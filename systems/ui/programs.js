@@ -3,7 +3,7 @@
 
 "use strict";
 
-const PROGRAM_METRICS = ["cpu", "ram", "gpu", "read", "write", "net", "data"];
+const PROGRAM_METRICS = ["cpu", "ram", "gpu", "read", "write", "rx", "tx", "net", "data"];
 const RULE_KINDS = ["flatpak", "exe", "exe_name", "name", "desktop"];
 
 const prog = {
@@ -66,7 +66,7 @@ function sparkline(id) {
 
 function programRow(p) {
   const values =
-    p.state === "running" ? `${fmtMetric("cpu", p.values.cpu)} · ${fmtBytes(p.values.ram)}` : "";
+    p.state === "running" ? [fmtMetric("cpu", p.values.cpu), fmtBytes(p.values.ram), p.values.rx + p.values.tx > 0 ? fmtFlow(p.values) : ""].filter(Boolean).join(" · ") : "";
   const origin = t(`program.origin.${p.origin}`);
   return el(
     "a",
@@ -196,6 +196,37 @@ function ruleEditor(p) {
   return el("div", { className: "wa-cluster rule-editor" }, select, input, save);
 }
 
+// What a program sends and receives, now and today, and where to.
+function networkCard(p, today, running) {
+  const connButton = el("wa-button", { size: "s", appearance: "outlined", textContent: t("program.connections"), disabled: !running });
+  const connBox = el("div", {});
+  connButton.addEventListener("click", async () => {
+    const r = await tuxhub.call("systems.programs.connections", { id: p.id }).catch(showError);
+    if (!r) return;
+    connBox.replaceChildren(
+      r.connections.length
+        ? el("dl", { className: "specs" }, ...r.connections.map((c) => el("div", { className: "spec-row" }, el("dt", { textContent: `${c.protocol.toUpperCase()} · ${c.state}` }), el("dd", { textContent: `${c.remote} (PID ${c.pid})` }))))
+        : el("p", { className: "muted", textContent: t("program.connections.none") }),
+    );
+  });
+  const parts = [el("div", { className: "wa-split" }, el("h2", { textContent: t("metric.net") }), connButton)];
+  if (status.os === "windows") {
+    parts.push(el("p", { className: "muted", textContent: t("program.net.windows") }));
+  } else {
+    const box = (metric, arrow) =>
+      el(
+        "div",
+        { className: "net-value" },
+        el("span", { className: "muted small", textContent: `${arrow} ${t(`metric.${metric}`)}` }),
+        el("strong", { className: "tile-value", dataset: { flow: metric }, textContent: fmtMetric(metric, p.values[metric]) }),
+        el("span", { className: "muted small", textContent: t("program.net.today", { size: fmtBytes(today[metric]) }) }),
+      );
+    parts.push(el("div", { className: "net-values" }, box("rx", "↓"), box("tx", "↑")), el("p", { className: "muted small", textContent: t("program.net.tcp") }));
+  }
+  parts.push(connBox);
+  return el("wa-card", { id: "program-net" }, el("div", { className: "wa-stack" }, ...parts));
+}
+
 function renderProgram() {
   const d = prog.detail;
   const box = $("program-detail");
@@ -224,13 +255,14 @@ function renderProgram() {
     subject: p.subject,
     metrics: PROGRAM_METRICS,
     // Only counted with the helper and a network property.
-    na: counted ? {} : { net: noCount, data: noCount },
+    na: { ...(counted ? {} : { net: noCount, data: noCount }), ...(status.os === "windows" ? { rx: "windows", tx: "windows" } : {}) },
   };
   d.emptyNote = running ? "hardware.nodata" : "program.notrunning";
   const parts = [programBack(), head];
   if (p.state === "not-found") parts.push(el("wa-callout", { variant: "warning", textContent: t("program.notfound") }));
   if (p.foreign) parts.push(el("wa-callout", { variant: "neutral", textContent: t("program.foreign") }));
   parts.push(graphCard(d));
+  parts.push(networkCard(p, d.data.today, running));
   parts.push(propertiesCard({ kind: "program", ref: p.id, page: `prog:${p.id}`, name: p.name, values: p.subject }));
 
   const maxDay = Math.max(1, ...d.data.per_day.map((x) => x[1]));
@@ -289,17 +321,6 @@ function renderProgram() {
     ...processes,
   ];
   const table = el("dl", { className: "specs" }, ...details.map((x) => el("div", { className: "spec-row" }, el("dt", { textContent: x.key }), el("dd", { textContent: x.value }))));
-  const connButton = el("wa-button", { size: "s", appearance: "outlined", textContent: t("program.connections"), disabled: !running });
-  const connBox = el("div", {});
-  connButton.addEventListener("click", async () => {
-    const r = await tuxhub.call("systems.programs.connections", { id: p.id }).catch(showError);
-    if (!r) return;
-    connBox.replaceChildren(
-      r.connections.length
-        ? el("dl", { className: "specs" }, ...r.connections.map((c) => el("div", { className: "spec-row" }, el("dt", { textContent: `${c.protocol.toUpperCase()} · ${c.state}` }), el("dd", { textContent: `${c.remote} (PID ${c.pid})` }))))
-        : el("p", { className: "muted", textContent: t("program.connections.none") }),
-    );
-  });
   const remove = el("wa-button", { size: "s", variant: "danger", appearance: "outlined" }, el("wa-icon", { slot: "start", src: "icons/trash-2.svg", ariaHidden: "true" }), t("program.remove"));
   remove.addEventListener("click", () => {
     $("remove-name").textContent = p.name;
@@ -317,8 +338,7 @@ function renderProgram() {
         el("h3", { textContent: t("program.detection") }),
         el("p", { className: "muted small", textContent: t("program.detection.help") }),
         ruleEditor(p),
-        el("div", { className: "wa-cluster" }, connButton, remove),
-        connBox,
+        el("div", { className: "wa-cluster" }, remove),
       ),
     ),
   );
@@ -368,6 +388,10 @@ async function loadPrograms(sub) {
 
 // Live values: small graphs of the list.
 function onProgramSamples(s) {
+  for (const node of document.querySelectorAll("#program-net [data-flow]")) {
+    const v = s.values?.[prog.detail?.item?.subject]?.[node.dataset.flow];
+    node.textContent = fmtMetric(node.dataset.flow, v ?? 0);
+  }
   for (const p of prog.list ?? []) {
     const v = s.values?.[p.subject]?.cpu ?? 0;
     const list = prog.spark.get(p.id) ?? [];

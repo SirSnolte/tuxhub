@@ -17,10 +17,10 @@ pub struct Connection {
 /// At most this many connections are returned.
 const MAX: usize = 500;
 
+/// The sockets that processes have open, by inode.
 #[cfg(unix)]
-pub fn of(pids: &[u32]) -> Vec<Connection> {
-    use std::collections::HashMap;
-    let mut inodes: HashMap<u64, u32> = HashMap::new();
+pub(crate) fn sockets(pids: impl Iterator<Item = u32>) -> std::collections::HashMap<u64, u32> {
+    let mut inodes = std::collections::HashMap::new();
     for pid in pids {
         for e in std::fs::read_dir(format!("/proc/{pid}/fd"))
             .into_iter()
@@ -34,10 +34,16 @@ pub fn of(pids: &[u32]) -> Vec<Connection> {
                     .and_then(|t| t.strip_suffix(']'))
                     .and_then(|t| t.parse().ok())
             {
-                inodes.insert(inode, *pid);
+                inodes.insert(inode, pid);
             }
         }
     }
+    inodes
+}
+
+#[cfg(unix)]
+pub fn of(pids: &[u32]) -> Vec<Connection> {
+    let inodes = sockets(pids.iter().copied());
     let mut out = Vec::new();
     for (file, protocol) in [
         ("tcp", "tcp"),

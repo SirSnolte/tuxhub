@@ -406,6 +406,17 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.net-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--wa-space-m);
+}
+.net-value {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 /* Cleanup of a drive */
 .bar-row {
   display: flex;

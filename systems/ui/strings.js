@@ -573,6 +573,10 @@ const STRINGS = {
     "cleanup.name.Temporary files": "Temporary files",
     "cleanup.name.Graphics driver": "Graphics driver",
     "cleanup.name.Installed apps": "Installed apps",
+    "overview.top.quiet": "No program sends or receives anything right now.",
+    "program.net.today": "{size} today",
+    "program.net.tcp": "Counts TCP connections. Calls, many games and HTTP/3 use UDP, which is missing here.",
+    "program.net.windows": "How much this program sends and receives is not available on Windows yet.",
   },
   de: {
     "nav.label": "Bereiche",
@@ -1144,5 +1148,9 @@ const STRINGS = {
     "cleanup.name.Temporary files": "Temporäre Dateien",
     "cleanup.name.Graphics driver": "Grafiktreiber",
     "cleanup.name.Installed apps": "Installierte Apps",
+    "overview.top.quiet": "Gerade sendet oder empfängt kein Programm etwas.",
+    "program.net.today": "Heute {size}",
+    "program.net.tcp": "Zählt TCP-Verbindungen. Anrufe, viele Spiele und HTTP/3 nutzen UDP, das fehlt hier.",
+    "program.net.windows": "Wie viel dieses Programm sendet und empfängt, ist unter Windows noch nicht verfügbar.",
   },
 };

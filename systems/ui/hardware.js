@@ -201,6 +201,11 @@ function cleanupLink(id) {
   return `#cleanup/${id.replace(/^part-/, "")}`;
 }
 
+// The small partitions that start the PC have nothing to clean up.
+function canCleanUp(part) {
+  return /^(?!\/(boot|efi)(\/|$))/.test(specValue(part, "mount") ?? "/boot");
+}
+
 function cleanupButton(part) {
   return el("wa-button", { href: cleanupLink(part.id), appearance: "outlined", size: "s" }, el("wa-icon", { slot: "start", src: "icons/sparkles.svg", ariaHidden: "true" }), t("cleanup.open.page"));
 }
@@ -208,7 +213,7 @@ function cleanupButton(part) {
 // A drive bar with the way to its cleanup.
 function partitionRow(part, connected) {
   const bar = partitionBar(part, connected);
-  return connected && specValue(part, "mount") ? el("div", { className: "bar-row" }, bar, cleanupButton(part)) : bar;
+  return connected && canCleanUp(part) ? el("div", { className: "bar-row" }, bar, cleanupButton(part)) : bar;
 }
 
 // A bar of used and free space of a partition.
@@ -243,7 +248,7 @@ function renderOverview() {
         "wa-callout",
         { variant: "warning" },
         el("wa-icon", { slot: "icon", src: "icons/triangle-alert.svg", ariaHidden: "true" }),
-        el("a", { href: w.kind === "low-space" ? cleanupLink(w.item) : `#hardware/${w.item}`, textContent: warningText(w) }),
+        el("a", { href: w.kind === "low-space" && !w.name.includes("/boot") ? cleanupLink(w.item) : `#hardware/${w.item}`, textContent: warningText(w) }),
       ),
     ),
   );
@@ -268,10 +273,15 @@ function renderOverview() {
 
 let topBy = "cpu";
 
+// What a program receives and sends right now.
+function fmtFlow(v) {
+  return `↓ ${fmtMetric("rx", v.rx)} · ↑ ${fmtMetric("tx", v.tx)}`;
+}
+
 function renderTop(top) {
-  if (!$("top-by").firstChild) {
+  if (!$("top-by").firstChild && status.os) {
     $("top-by").append(
-      radioGroup(t("overview.top.by"), [["cpu", t("metric.cpu")], ["ram", t("metric.ram")], ["gpu", t("metric.gpu")]], topBy, async (v) => {
+      radioGroup(t("overview.top.by"), [["cpu", t("metric.cpu")], ["ram", t("metric.ram")], ["gpu", t("metric.gpu")], ...(status.os === "windows" ? [] : [["net", t("metric.net")]])], topBy, async (v) => {
         topBy = v;
         const r = await tuxhub.call("systems.programs.top", { by: v }).catch(showError);
         if (r) renderTop(r.top);
@@ -284,8 +294,9 @@ function renderTop(top) {
       "dl",
       { className: "specs" },
       ...(top ?? []).slice(0, 5).map((x) =>
-        el("div", { className: "spec-row" }, el("dt", { textContent: x.processes > 1 ? `${x.name} (${x.processes})` : x.name }), el("dd", { textContent: fmtUnit(x[topBy], unit) })),
+        el("div", { className: "spec-row" }, el("dt", { textContent: x.processes > 1 ? `${x.name} (${x.processes})` : x.name }), el("dd", { textContent: topBy === "net" ? fmtFlow(x) : fmtUnit(x[topBy], unit) })),
       ),
+      topBy === "net" && !top?.length ? el("p", { className: "muted", textContent: t("overview.top.quiet") }) : "",
     ),
   );
 }
@@ -392,7 +403,7 @@ function renderDetail() {
     icon(item.kind),
     el("h1", { textContent: itemName(item) }),
     item.connected ? "" : el("wa-badge", { variant: "neutral", textContent: t("hardware.disconnected") }),
-    item.kind === "partition" && item.connected && specValue(item, "mount") ? el("span", { className: "head-actions" }, cleanupButton(item)) : "",
+    item.kind === "partition" && item.connected && canCleanUp(item) ? el("span", { className: "head-actions" }, cleanupButton(item)) : "",
   );
   const parts = [backLink(), head];
 

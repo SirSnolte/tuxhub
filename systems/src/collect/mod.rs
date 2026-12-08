@@ -16,6 +16,7 @@
 //! | `part:<id>` | `free` (bytes) |
 //! | `net:<name>` | `rx`, `tx` (bytes/s) |
 //! | `battery` | `level` (%) |
+//! | `prog:<id>` | `cpu`, `gpu` (%), `ram`, `data` (bytes), `read`, `write`, `rx`, `tx`, `net` (bytes/s) |
 
 pub mod apps;
 pub mod conns;
@@ -25,6 +26,8 @@ mod linux;
 use linux as os;
 pub mod procs;
 mod smbios;
+#[cfg(unix)]
+pub mod traffic;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
