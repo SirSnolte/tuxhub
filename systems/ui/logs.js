@@ -24,8 +24,8 @@ async function copyText(text, label, idle) {
   setTimeout(() => (label.textContent = t(idle)), 2000);
 }
 
-const logName = (l) => (l.path ? l.path.split("/").slice(3).join("/") : t(`log.${l.id}`));
-const logAbout = (l) => (l.path ? [l.path, fmtBytes(l.size)].join(", ") : t(`log.${l.id}.about`));
+const logName = (l) => (l.unit ? l.unit : l.path ? l.path.split("/").slice(3).join("/") : t(`log.${l.id}`));
+const logAbout = (l) => (l.unit ? t("log.unit") : l.path ? [l.path, fmtBytes(l.size)].join(", ") : t(`log.${l.id}.about`));
 
 function logRow(l) {
   const text = el("span", { className: "row-text" }, el("strong", { textContent: logName(l) }), el("span", { className: "muted small", textContent: l.readable ? logAbout(l) : t("log.admin") }));
@@ -57,7 +57,9 @@ async function loadLog(id) {
 }
 
 function renderLog() {
-  const l = logs.list?.find((x) => x.id === logs.id);
+  // The log of one service is not in the list.
+  const unit = logs.id?.match(/^unit:\w+:(.+)$/)?.[1];
+  const l = unit ? { id: logs.id, unit } : logs.list?.find((x) => x.id === logs.id);
   if (!l) return $("hw-detail").replaceChildren(backLink(), el("p", { className: "muted", textContent: t("hardware.unknown") }));
   const out = el("pre", { className: "log", tabIndex: 0 });
   const count = el("span", { className: "muted small", role: "status" });

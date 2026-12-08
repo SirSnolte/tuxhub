@@ -95,7 +95,10 @@ async function loadCleanup(sub) {
   cl.drive = drive || null;
   cl.group = group || null;
   if (cl.drive) await refreshCleanup();
-  else renderCleanup();
+  else {
+    renderCleanup();
+    await loadOptimize();
+  }
 }
 
 async function refreshCleanup() {
@@ -206,7 +209,7 @@ function renderCleanup() {
   if (!cl.drive) {
     const parts = (hw.overview?.items ?? []).filter((i) => i.kind === "drive" && i.connected).flatMap((d) => d.partitions);
     const bars = parts.filter(canCleanUp).map((p) => partitionRow(p, true));
-    box.replaceChildren(el("h1", { className: "wa-visually-hidden", textContent: t("nav.cleanup") }), clCard(el("p", { className: "muted", textContent: t("cleanup.pick") }), ...bars));
+    morph(box, () => box.replaceChildren(...optimizePage(bars)));
     return;
   }
   const part = cleanupPart();

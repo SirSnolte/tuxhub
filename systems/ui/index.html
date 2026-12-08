@@ -234,6 +234,23 @@
       <wa-button slot="footer" appearance="outlined" data-dialog="close" data-i18n="program.cancel"></wa-button>
       <wa-button slot="footer" variant="danger" id="remove-confirm" data-i18n="program.remove"></wa-button>
     </wa-dialog>
+    <wa-dialog id="optimize-dialog" data-i18n-label="opt.ask">
+      <ul class="ask-list" id="optimize-list"></ul>
+      <wa-button slot="footer" appearance="outlined" data-dialog="close" data-i18n="program.cancel"></wa-button>
+      <wa-button slot="footer" variant="brand" id="optimize-start" data-i18n="opt.start"></wa-button>
+    </wa-dialog>
+    <wa-dialog id="restart-dialog" data-i18n-label="opt.restart">
+      <p data-i18n="opt.restart.text"></p>
+      <wa-button slot="footer" appearance="outlined" data-dialog="close" data-i18n="program.cancel"></wa-button>
+      <wa-button slot="footer" variant="danger" id="restart-confirm" data-i18n="opt.restart"></wa-button>
+    </wa-dialog>
+    <wa-dialog id="autostart-dialog" light-dismiss data-i18n-label="opt.autostart">
+      <p class="muted" data-i18n="opt.autostart.help"></p>
+      <div id="autostart-list"></div>
+    </wa-dialog>
+    <wa-dialog id="power-dialog" light-dismiss data-i18n-label="opt.power">
+      <div id="power-list"></div>
+    </wa-dialog>
     <wa-dialog id="cleanup-dialog">
       <p id="cleanup-ask-text"></p>
       <ul class="ask-list" id="cleanup-ask-list"></ul>
@@ -254,6 +271,7 @@
     <script src="logs.js"></script>
     <script src="cleanup.js"></script>
     <script src="explore.js"></script>
+    <script src="optimize.js"></script>
     <script src="programs.js"></script>
     <script src="automations.js"></script>
     <script src="app.js"></script>

@@ -289,6 +289,7 @@ struct Service {
     exe: Exe,
     monitor: Monitor,
     cleanup: crate::cleanup::Cleanup,
+    optimize: crate::optimize::Optimize,
 }
 
 impl Service {
@@ -310,6 +311,7 @@ impl Service {
             no_entry: Vec::new(),
             roots,
             cleanup: crate::cleanup::Cleanup::new(clients.clone()),
+            optimize: crate::optimize::Optimize::new(clients.clone()),
             clients,
             exe: Exe::new(),
         };
@@ -1142,6 +1144,9 @@ impl Service {
         let locale = || params.get("locale").and_then(Value::as_str).unwrap_or("en");
         if method.starts_with("systems.automations.") || method.starts_with("systems.files.") {
             return self.automation_request(method, &params);
+        }
+        if method.starts_with("systems.optimize.") {
+            return self.optimize.request(method, &params);
         }
         if method.starts_with("systems.cleanup.") {
             return self

@@ -184,8 +184,8 @@ Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
   shortcut of the user (Windows) that starts the program through Systems.
   Shortcuts shared by all users are never changed. If the service does not
   answer, the program starts anyway after two seconds.
-- Systems never connects to the internet, except to the host of a ping
-  monitor you add.
+- Systems itself never connects to the internet, except to the host of a ping
+  monitor you add. "Optimize" asks PackageKit, Flatpak and fwupd for updates.
 
 ## The helper
 

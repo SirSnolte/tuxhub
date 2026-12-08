@@ -21,6 +21,7 @@ pub mod limits;
 pub mod live;
 pub(crate) mod logs;
 pub(crate) mod monitor;
+pub(crate) mod optimize;
 pub mod paths;
 pub mod platform;
 pub mod programs;

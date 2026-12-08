@@ -18,6 +18,8 @@ use crate::live::{self, Failure};
 use crate::service::Clients;
 use fs::{Outcome, Space};
 pub(crate) use outside::run;
+#[cfg(unix)]
+pub(crate) use outside::{script as system_script, system_sizes, update_waits};
 use rules::Places;
 use scan::{Cat, Found, Item, Kind, PersonalFile, Scan};
 use serde_json::{Value, json};
@@ -1308,6 +1310,43 @@ fn analyze(
         return Ok(None);
     }
     Ok(Some((space, found)))
+}
+
+/// What "Optimize" can free on the drive with the home folder.
+pub(crate) struct Quick {
+    mount: PathBuf,
+    items: Vec<Item>,
+}
+
+impl Quick {
+    pub fn look() -> Option<Self> {
+        let mount = crate::paths::home().ok()?;
+        let found = analyze(&mount, &AtomicBool::new(false), |_| {}).ok()??;
+        let keep = |i: &Item| matches!(i.group, "safe" | "containers");
+        let items = found.1.items.into_iter().filter(keep).collect();
+        Some(Self { mount, items })
+    }
+
+    pub fn size(&self, group: &str) -> u64 {
+        let mine = self.items.iter().filter(|i| i.group == group);
+        mine.filter_map(|i| i.size).sum()
+    }
+
+    /// Caches that can go now; those of running programs stay.
+    pub fn safe(&self) -> u64 {
+        let running = Running::now();
+        let free = |i: &&Item| i.group == "safe" && running.blocks(i).is_none();
+        self.items.iter().filter(free).filter_map(|i| i.size).sum()
+    }
+
+    pub fn free(self, clients: &Clients) -> Result<(), String> {
+        let safe = self.items.into_iter().filter(|i| i.group == "safe");
+        let chosen: Vec<(usize, Item)> = safe.enumerate().collect();
+        let shared = Cleanup::new(clients.clone()).shared.clone();
+        shared.stop.store(false, Ordering::Relaxed);
+        remove(&self.mount, &chosen, Vec::new(), &shared);
+        Ok(())
+    }
 }
 
 /// The analysis of the drive with the home folder, for the command line.

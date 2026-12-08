@@ -249,7 +249,7 @@ pub fn remove_flatpak(id: &str, user: bool) -> Result<(), String> {
 
 /// An update that installs itself at the next start needs its packages.
 #[cfg(unix)]
-fn update_waits() -> bool {
+pub(crate) fn update_waits() -> bool {
     ["/system-update", "/var/lib/PackageKit/prepared-update"]
         .iter()
         .any(|p| std::fs::symlink_metadata(p).is_ok())
@@ -349,9 +349,24 @@ pub fn system() -> Vec<Item> {
     )]
 }
 
+/// What "Optimize" removes with a password, with sizes.
+#[cfg(unix)]
+pub(crate) fn system_sizes() -> Vec<(&'static str, u64)> {
+    let mut out: Vec<(&'static str, u64)> = (system().into_iter())
+        .filter_map(|i| match i.kind {
+            Kind::System(action) => Some((action, i.size?)),
+            _ => None,
+        })
+        .collect();
+    let dumps = std::fs::read_dir("/var/lib/systemd/coredump");
+    let sizes = (dumps.into_iter().flatten().flatten()).filter_map(|e| e.metadata().ok());
+    out.push(("coredumps", sizes.map(|m| m.len()).sum()));
+    out
+}
+
 /// The commands run as root: fixed texts without any input.
 #[cfg(unix)]
-fn script(action: &str) -> Option<&'static str> {
+pub(crate) fn script(action: &str) -> Option<&'static str> {
     Some(match action {
         "packages" => {
             "if [ ! -e /system-update ] && [ ! -L /system-update ] && [ ! -e /var/lib/PackageKit/prepared-update ]; then

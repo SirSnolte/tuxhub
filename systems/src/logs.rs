@@ -125,11 +125,25 @@ fn read_end(path: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The last lines of a log: `{id, lines?}`.
+/// The name of one unit, without patterns.
+fn is_unit(name: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._-:@\\".contains(&b);
+    !name.is_empty() && name.len() < 256 && name.bytes().all(plain)
+}
+
+/// The last lines of a log: `{id, lines?}`, also `unit:<scope>:<name>`.
 pub fn read(params: &Value) -> Result<Value, Failure> {
     let id = params["id"].as_str().unwrap_or_default();
     let lines = params["lines"].as_u64().unwrap_or(1000).clamp(1, MAX_LINES);
-    let text = if let Some((_, args)) = PRINTED.iter().find(|p| p.0 == id) {
+    let unit = id.strip_prefix("unit:").and_then(|u| u.split_once(':'));
+    let text = if let Some((scope, unit)) = unit.filter(|u| cfg!(unix) && is_unit(u.1)) {
+        let flag = if scope == "user" {
+            "--user-unit"
+        } else {
+            "--unit"
+        };
+        print(&["-b", &format!("{flag}={unit}")], lines)?
+    } else if let Some((_, args)) = PRINTED.iter().find(|p| p.0 == id) {
         print(args, lines)?
     } else {
         // Only files of the list, never any path a client sends.
@@ -185,6 +199,7 @@ mod tests {
             "file:/var/log/../../etc/passwd",
             "",
             "journal:x",
+            "unit:user:*",
         ] {
             assert!(read(&json!({ "id": id })).is_err(), "{id}");
         }

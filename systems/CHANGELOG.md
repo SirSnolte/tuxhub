@@ -15,6 +15,10 @@ All notable changes are documented in this file. The format follows
 - "Always watch" keeps a program listed while it does not run. The most
   wanted rules are switches on its page; a rule turns "Always watch" on.
 - Steam games are programs of their own, apart from Steam.
+- **Optimize**: updates of the system, drivers and apps, old data, start at
+  login, power profile and problems, each with its button and one for
+  everything harmless. Problems such as failed services have a "Fix" button
+  that checks the result.
 - USB devices are part of the hardware list.
 - System logs: the journal, log files and, on Windows, the event logs, to
   read, filter and copy.
@@ -31,7 +35,7 @@ All notable changes are documented in this file. The format follows
 ### Changed
 
 - Tabs at the top replace the sidebar, like in the other tuxhub tools.
-- Clean up has its own tab, "Optimize".
+- Clean up is part of the new tab "Optimize".
 - Apps of the tuxhub sidebar are only listed while they run or are watched,
   instead of a second time in Systems.
 - Programs are listed in columns; a click on a column name sorts them.

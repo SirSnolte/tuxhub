@@ -675,3 +675,52 @@ fn sidebar_apps_are_watched_on_request() {
     c2.call("systems.programs.watch", off).unwrap();
     assert_eq!(watched(), json!(false));
 }
+
+/// 0.3.0: "Optimize" only runs points it listed, and switches autostart
+/// entries without deleting them.
+#[test]
+fn optimize_checks_first_and_runs_known_points() {
+    let env = Env::new("optimize");
+    let thumbs = env.root.join("home/.cache/thumbnails");
+    let autostart = env.root.join("config/autostart");
+    std::fs::create_dir_all(&thumbs).unwrap();
+    std::fs::create_dir_all(&autostart).unwrap();
+    std::fs::write(thumbs.join("a.png"), vec![1; 2 << 20]).unwrap();
+    let entry = autostart.join("a.desktop");
+    std::fs::write(&entry, "[Desktop Entry]\nName=A\nExec=a\n").unwrap();
+    let _service = env.daemon();
+    let mut c = env.connect();
+    let run = json!({ "ids": ["caches"] });
+    c.call("systems.optimize.run", run.clone()).unwrap_err();
+
+    let wait = |c: &mut common::Conn| loop {
+        let r = c.call("systems.optimize.result", json!({})).unwrap();
+        if r["job"].is_null() {
+            return r;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    c.call("systems.optimize.check", json!({})).unwrap();
+    let r = wait(&mut c);
+    let caches = &r["points"][0];
+    assert_eq!(
+        (&caches["id"], &caches["state"]),
+        (&json!("caches"), &json!("todo"))
+    );
+    c.call("systems.optimize.run", run).unwrap();
+    let r = wait(&mut c);
+    assert_eq!(
+        (&r["results"]["caches"], &r["points"][0]["state"]),
+        (&json!("done"), &json!("ok"))
+    );
+    assert!(!thumbs.join("a.png").exists());
+
+    let off = json!({ "file": "a.desktop", "on": false });
+    let r = c.call("systems.optimize.autostart", off).unwrap();
+    assert_eq!(r["entries"][0]["on"], json!(false));
+    assert!(std::fs::read_to_string(&entry).unwrap().contains("Exec=a"));
+    for file in ["../a.desktop", "a", "missing.desktop"] {
+        let bad = json!({ "file": file, "on": true });
+        c.call("systems.optimize.autostart", bad).unwrap_err();
+    }
+}
