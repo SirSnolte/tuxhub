@@ -8,6 +8,7 @@
 //! Exactly one service runs per user (`platform::InstanceLock`). Clients
 //! talk to it over the live socket or pipe, one JSON object per line.
 
+use crate::active;
 use crate::backup::{self, Roots};
 use crate::collect::apps;
 use crate::config::{self, Document, Settings};
@@ -34,12 +35,13 @@ use std::time::{Duration, Instant};
 const EXE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Methods answered by `Service::program_request`.
-const PROGRAM_METHODS: [&str; 10] = [
+const PROGRAM_METHODS: [&str; 11] = [
     "systems.programs.list",
     "systems.programs.add",
     "systems.programs.add_file",
     "systems.programs.update",
     "systems.programs.remove",
+    "systems.programs.watch",
     "systems.programs.candidates",
     "systems.programs.start",
     "systems.programs.stop",
@@ -328,6 +330,7 @@ impl Service {
             .into_iter()
             .filter_map(|(id, why)| Some((doc.items.iter().find(|i| i["id"] == id)?.clone(), why)))
             .collect();
+        self.monitor.set_used(self.used_programs());
         for a in &self.automations {
             self.engine.reset(&a.id);
         }
@@ -768,6 +771,7 @@ impl Service {
             .save(&config::automations_file(&self.roots.config))
             .map_err(|e| format!("could not save the automations: {e}"))?;
         self.sync_entries();
+        self.monitor.set_used(self.used_programs());
         self.clients.notify("shortcuts", self.shortcuts());
         self.clients.notify("automations-changed", json!({}));
         Ok(())
@@ -960,6 +964,41 @@ impl Service {
         Ok(())
     }
 
+    /// Switches "always watch" of a program or of a running one (`live:…`).
+    /// Returns the program, or nothing if it left the list.
+    fn watch(&mut self, id: &str, on: bool) -> Result<Option<Program>, Failure> {
+        if id.starts_with(active::LIVE) {
+            let found = self.monitor.find_live(id);
+            let g = found.ok_or_else(|| live::on_field("id", "unknown program"))?;
+            let key = if cfg!(windows) { "windows" } else { "linux" };
+            let new = json!({ "name": g.name, key: g.rule, "icon": g.icon, "command": g.command });
+            return Ok(Some(programs::add(&mut self.programs, &new)?.0));
+        }
+        let i = (self.programs.iter().position(|p| p.id == id))
+            .ok_or_else(|| live::on_field("id", "unknown program"))?;
+        if !on && self.used_programs().contains(id) {
+            return Err(live::on_field("on", "an automation uses this program"));
+        }
+        if !on && self.programs[i].origin == programs::Origin::Added {
+            self.programs.remove(i);
+            return Ok(None);
+        }
+        self.programs[i].watch = on;
+        Ok(Some(self.programs[i].clone()))
+    }
+
+    /// Ids of the programs that automations refer to.
+    fn used_programs(&self) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        for a in &self.automations {
+            programs::referenced(&json!(a), &mut ids);
+        }
+        for (item, _) in &self.broken {
+            programs::referenced(&json!(item), &mut ids);
+        }
+        ids
+    }
+
     /// Answers the methods that change or start programs.
     fn program_request(&mut self, method: &str, params: &Value) -> Result<Value, Failure> {
         let id = || {
@@ -972,9 +1011,7 @@ impl Service {
             "systems.programs.list" => Ok(json!({ "programs": self.monitor.programs_json() })),
             "systems.programs.add" => {
                 let (p, new) = programs::add(&mut self.programs, params)?;
-                if new {
-                    self.save_programs()?;
-                }
+                self.save_programs()?;
                 Ok(json!({ "program": p, "new": new }))
             }
             "systems.programs.add_file" => {
@@ -989,9 +1026,7 @@ impl Service {
                     &mut self.programs,
                     &json!({ "name": c.name, key: c.detection, "icon": c.icon, "command": c.command }),
                 )?;
-                if new {
-                    self.save_programs()?;
-                }
+                self.save_programs()?;
                 Ok(json!({ "program": p, "new": new }))
             }
             "systems.programs.update" => {
@@ -1008,6 +1043,11 @@ impl Service {
                 }
                 self.save_programs()?;
                 Ok(json!(true))
+            }
+            "systems.programs.watch" => {
+                let p = self.watch(id()?, params["on"].as_bool().unwrap_or(true))?;
+                self.save_programs()?;
+                Ok(json!({ "program": p }))
             }
             "systems.programs.candidates" => {
                 let query = params
@@ -1064,6 +1104,14 @@ impl Service {
             }
             "systems.programs.stop" => {
                 let id = id()?;
+                if id.starts_with(active::LIVE) {
+                    let found = self.monitor.find_live(id);
+                    let g = found.ok_or_else(|| live::on_field("id", "unknown program"))?;
+                    // Ending a service of the session can end the session.
+                    if !g.app {
+                        return Err("services in the background are not closed".into());
+                    }
+                }
                 let pids = self.monitor.program_pids(id);
                 // Edge case 6: processes of other users are only watched.
                 if pids.iter().any(|(_, own)| !own) {

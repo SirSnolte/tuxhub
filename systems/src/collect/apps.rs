@@ -119,7 +119,7 @@ fn is_binary(path: &Path) -> bool {
         && &head == b"\x7fELF"
 }
 
-fn find_in_path(program: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
             .map(|d| d.join(program))
@@ -131,6 +131,15 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
 /// file for compiled programs, otherwise its name (scripts run under an
 /// interpreter, so their path is not the process's program).
 pub(crate) fn detection_for_command(args: &[String], flatpak: Option<&str>) -> Option<Detection> {
+    // The menu entry of a Steam game starts Steam with a link to the game.
+    let game = args
+        .iter()
+        .find_map(|a| a.strip_prefix("steam://rungameid/"))
+        .map(|id| Detection::Steam(id.to_string()))
+        .filter(|d| d.validate().is_ok());
+    if game.is_some() {
+        return game;
+    }
     if let Some(id) = flatpak {
         return Some(Detection::Flatpak(id.to_string()));
     }
@@ -238,6 +247,48 @@ pub fn resolve_desktop(id: &str) -> Option<Detection> {
     let (_, path) = desktop_files().into_iter().find(|(i, _)| i == id)?;
     let e = parse_desktop(&std::fs::read_to_string(path).ok()?, lang())?;
     detection_for_command(&e.exec, e.flatpak.as_deref())
+}
+
+/// An entry of the menu with the rule for the program it starts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuApp {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    /// Not shown in the menu: helpers and services.
+    pub hidden: bool,
+    pub rule: Detection,
+    pub command: Vec<String>,
+}
+
+/// All entries of the menu, to name running programs.
+#[cfg(unix)]
+pub fn menu() -> Vec<MenuApp> {
+    let entry = |(id, path): (String, PathBuf)| {
+        let e = parse_desktop(&std::fs::read_to_string(path).ok()?, lang())?;
+        Some(MenuApp {
+            rule: detection_for_command(&e.exec, e.flatpak.as_deref())?,
+            id,
+            name: e.name,
+            icon: e.icon,
+            hidden: e.hidden,
+            command: e.exec,
+        })
+    };
+    desktop_files().into_iter().filter_map(entry).collect()
+}
+
+#[cfg(windows)]
+pub fn menu() -> Vec<MenuApp> {
+    let entry = |c: Candidate| MenuApp {
+        id: c.detail,
+        name: c.name,
+        icon: c.icon,
+        hidden: false,
+        rule: c.detection,
+        command: c.command,
+    };
+    installed().into_iter().map(entry).collect()
 }
 
 /// Installed apps of the menu.
@@ -568,7 +619,7 @@ pub fn installed_target(d: &Detection) -> bool {
             Path::new("/var/lib/flatpak/app").join(id).exists() || user.is_ok_and(|u| u.exists())
         }
         Detection::Desktop(id) => resolve_desktop(id).is_some(),
-        Detection::ExeName(_) | Detection::Name { .. } => true,
+        Detection::ExeName(_) | Detection::Name { .. } | Detection::Steam(_) => true,
     }
 }
 
@@ -584,6 +635,31 @@ mod tests {
             ["/opt/My App/run", "--flag", "a \"b\""]
         );
         assert_eq!(split_exec("  a   b "), ["a", "b"]);
+    }
+
+    /// The menu entry of a Steam game starts `steam`, but is not Steam.
+    #[test]
+    fn menu_entries_of_steam_games_mean_the_game() {
+        let rule = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            detection_for_command(&args, None)
+        };
+        let game = Some(Detection::Steam("1808500".into()));
+        assert_eq!(rule(&["steam", "steam://rungameid/1808500"]), game);
+        assert_eq!(
+            rule(&[
+                "flatpak",
+                "run",
+                "com.valvesoftware.Steam",
+                "steam://rungameid/1808500"
+            ]),
+            game
+        );
+        assert_ne!(rule(&["steam", "steam://open/games"]), game);
+        assert!(!matches!(
+            rule(&["steam", "steam://rungameid/"]),
+            Some(Detection::Steam(_))
+        ));
     }
 
     #[test]

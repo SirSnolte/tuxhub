@@ -1,6 +1,7 @@
 //! Where a program keeps its files: the program itself, its settings, data
 //! and cache. Clients open a folder only if it is in this list.
 
+use crate::collect::procs::{self, Proc};
 use crate::paths;
 use crate::programs::Detection;
 use serde::Serialize;
@@ -116,6 +117,90 @@ fn plain(name: &str) -> String {
         .collect()
 }
 
+/// Where a program is installed: its program file, or its folder for
+/// Flatpaks and Steam games. `running` are its processes.
+pub fn location(rule: Option<&Detection>, running: &[&Proc]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    match rule {
+        Some(Detection::Flatpak(id)) => {
+            let user = paths::data_home().ok();
+            let bases = user.into_iter().chain([PathBuf::from("/var/lib")]);
+            let mut dirs = bases.map(|b| b.join("flatpak/app").join(id));
+            return dirs.find(|d| d.is_dir());
+        }
+        Some(Detection::Steam(id)) => return steam_game(&paths::home().ok()?, id),
+        // A Windows program under Wine; `Z:` is the whole file system.
+        Some(Detection::Name { args: Some(a), .. }) if a.starts_with("Z:\\") => {
+            return Some(PathBuf::from(a[2..].replace('\\', "/"))).filter(|p| p.exists());
+        }
+        _ => {}
+    }
+    // A start script runs in a shell: then the program file that most of
+    // its processes have.
+    let files = || {
+        let files = running.iter().filter_map(|p| p.exe.as_ref());
+        files.filter(|f| !crate::active::is_runner(f))
+    };
+    let direct = running
+        .iter()
+        .filter(|p| rule.is_some_and(|r| procs::matches(r, p)))
+        .filter_map(|p| p.exe.as_ref())
+        .find(|f| !crate::active::is_runner(f));
+    let process = direct
+        .or_else(|| files().max_by_key(|f| files().filter(|g| g == f).count()))
+        .cloned();
+    let file = match rule {
+        Some(Detection::Exe(p)) => Some(p.clone()),
+        Some(Detection::ExeName(n)) => process.or_else(|| {
+            let found = crate::collect::apps::find_in_path(n)?;
+            let found = std::fs::canonicalize(&found).unwrap_or(found);
+            found.to_str().map(str::to_string)
+        }),
+        _ => process,
+    };
+    file.map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.exists())
+}
+
+/// The folder of an installed Steam game.
+#[cfg(unix)]
+fn steam_game(home: &Path, id: &str) -> Option<PathBuf> {
+    use crate::cleanup::rules::acf;
+    let roots = [
+        ".local/share/Steam",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ];
+    let lists = roots.iter().filter_map(|r| {
+        std::fs::read_to_string(home.join(r).join("steamapps/libraryfolders.vdf")).ok()
+    });
+    let libraries: Vec<PathBuf> = lists
+        .flat_map(|text| {
+            let paths = text.lines().filter_map(|l| acf(l, "path"));
+            paths.map(PathBuf::from).collect::<Vec<_>>()
+        })
+        .collect();
+    libraries.iter().find_map(|l| {
+        let apps = l.join("steamapps");
+        let text = std::fs::read_to_string(apps.join(format!("appmanifest_{id}.acf"))).ok()?;
+        let dir = apps.join("common").join(acf(&text, "installdir")?);
+        dir.is_dir().then_some(dir)
+    })
+}
+
+/// Shows a program file in its folder, or opens a folder.
+pub fn show(path: &Path) -> Result<(), String> {
+    if path.is_dir() {
+        return open(path);
+    }
+    if !path.is_absolute() || !path.exists() {
+        return Err("this file no longer exists".into());
+    }
+    if std::env::var_os("TUXHUB_SYSTEMS_TEST_HELPER").is_none() {
+        crate::platform::show_file(path);
+    }
+    Ok(())
+}
+
 /// Shows a folder in the file manager.
 pub fn open(path: &Path) -> Result<(), String> {
     if !path.is_absolute() || !path.is_dir() {
@@ -132,6 +217,56 @@ pub fn open(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_where_a_program_is_installed() {
+        let at = |rule: Detection| location(Some(&rule), &[]);
+        assert_eq!(
+            at(Detection::Exe("/usr/bin/env".into())),
+            Some("/usr/bin/env".into())
+        );
+        assert_eq!(at(Detection::Exe("/nowhere/x".into())), None);
+        // Started by a script: the shell is not the program.
+        let proc = |name: &str, exe: &str| Proc {
+            name: name.into(),
+            exe: Some(exe.into()),
+            ..Proc::default()
+        };
+        let list = [
+            proc("app", "/usr/bin/bash"),
+            proc("x", "/usr/bin/cat"),
+            proc("y", "/usr/bin/env"),
+            proc("y", "/usr/bin/true"),
+            proc("y", "/usr/bin/true"),
+        ];
+        let rule = Detection::ExeName("app".into());
+        assert_eq!(
+            location(Some(&rule), &list.iter().collect::<Vec<_>>()),
+            Some("/usr/bin/true".into())
+        );
+        let wine = |a: &str| Detection::Name {
+            name: "x".into(),
+            args: Some(a.into()),
+        };
+        assert_eq!(at(wine(r"Z:\usr\bin\env")), Some("/usr/bin/env".into()));
+
+        let home = std::env::temp_dir().join(format!("tsy-steam-{}", std::process::id()));
+        let (apps, library) = (
+            home.join(".local/share/Steam/steamapps"),
+            home.join("My Games"),
+        );
+        let game = library.join("steamapps/common/Half Life");
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::create_dir_all(&game).unwrap();
+        let list = format!("\"0\"\n{{\n\t\"path\"\t\t\"{}\"\n}}", library.display());
+        std::fs::write(apps.join("libraryfolders.vdf"), list).unwrap();
+        let manifest = library.join("steamapps/appmanifest_70.acf");
+        std::fs::write(manifest, "\t\"installdir\"\t\t\"Half Life\"\n").unwrap();
+        assert_eq!(steam_game(&home, "70"), Some(game));
+        assert_eq!(steam_game(&home, "71"), None);
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn names_match_without_spaces_and_endings() {

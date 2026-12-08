@@ -1,6 +1,7 @@
 //! Monitors and controls the whole PC: programs, hardware and automations.
 
 pub mod act;
+pub mod active;
 pub mod backup;
 pub mod cleanup;
 pub mod client;

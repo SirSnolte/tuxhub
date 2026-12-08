@@ -9,7 +9,7 @@
 mod duplicates;
 mod fs;
 mod outside;
-mod rules;
+pub(crate) mod rules;
 mod scan;
 
 use crate::collect::Partition;

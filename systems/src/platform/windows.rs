@@ -666,6 +666,16 @@ pub fn open_link(url: &str) {
     };
 }
 
+/// Shows a file in the Explorer, selected in its folder.
+pub fn show_file(path: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    // A path cannot contain quotes; Explorer wants them after the comma.
+    let select = format!("/select,\"{}\"", path.display());
+    let _ = std::process::Command::new("explorer.exe")
+        .raw_arg(select)
+        .spawn();
+}
+
 /// Language of the user, "de" or "en".
 pub fn desktop_locale() -> &'static str {
     let name = windows_registry::CURRENT_USER

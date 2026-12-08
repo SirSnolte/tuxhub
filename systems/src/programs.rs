@@ -9,6 +9,7 @@ use crate::config::{Document, valid_id};
 use crate::live::{Failure, on_field};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 const MAX_NAME: usize = 128;
@@ -27,6 +28,8 @@ pub enum Detection {
     ExeName(String),
     /// A desktop entry id (Linux), resolved to its program.
     Desktop(String),
+    /// The app id of a Steam game: the processes Steam starts for it.
+    Steam(String),
     /// A process name, optionally with a text its command line contains.
     Name {
         name: String,
@@ -50,6 +53,9 @@ impl Detection {
             Detection::Exe(path) => text(path) && is_absolute_any(path),
             Detection::ExeName(n) => text(n) && !n.contains(['/', '\\']),
             Detection::Desktop(id) => text(id) && !id.contains(['/', '\\']),
+            Detection::Steam(id) => {
+                (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
+            }
             Detection::Name { name, args } => {
                 text(name) && !name.contains('/') && args.as_deref().is_none_or(text)
             }
@@ -102,6 +108,10 @@ pub struct Program {
     /// Program and arguments to start it, when known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// "Always watch" of an app from the tuxhub sidebar. Programs added by
+    /// hand are always watched.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch: bool,
 }
 
 impl Program {
@@ -118,6 +128,7 @@ impl Program {
     pub fn menu_entry(&self) -> Option<String> {
         let hub = self.hub_key.as_deref().and_then(|k| {
             k.strip_prefix("app.desktop.")
+                .map(menu_id)
                 .or(k.strip_prefix("app.flatpak."))
         });
         match &self.linux {
@@ -226,13 +237,16 @@ pub fn add(programs: &mut Vec<Program>, params: &Value) -> Result<(Program, bool
         linux: rule("linux")?,
         windows: rule("windows")?,
         command,
+        watch: false,
     };
     program.validate()?;
     let same = |p: &Program| {
         (program.linux.is_some() && p.linux == program.linux)
             || (program.windows.is_some() && p.windows == program.windows)
     };
-    if let Some(existing) = programs.iter().find(|p| same(p)) {
+    if let Some(existing) = programs.iter_mut().find(|p| same(p)) {
+        // An app of the sidebar that is added is watched from now on.
+        existing.watch = existing.origin != Origin::Added;
         return Ok((existing.clone(), false));
     }
     if programs.len() >= MAX_PROGRAMS {
@@ -290,13 +304,18 @@ struct HubApp {
     command: Vec<String>,
 }
 
+/// The id of a menu entry, without the ending of its file.
+fn menu_id(file: &str) -> &str {
+    file.strip_suffix(".desktop").unwrap_or(file)
+}
+
 /// The detection of a sidebar app from its key and command.
 fn hub_detection(app: &HubApp) -> Option<Detection> {
     if let Some(id) = app.key.strip_prefix("app.flatpak.") {
         return Some(Detection::Flatpak(id.to_string()));
     }
     if let Some(id) = app.key.strip_prefix("app.desktop.") {
-        return Some(Detection::Desktop(id.to_string()));
+        return Some(Detection::Desktop(menu_id(id).to_string()));
     }
     let program = app.command.first()?;
     if cfg!(unix) && Path::new(program).is_file() {
@@ -350,6 +369,10 @@ pub fn apply_hub_apps(programs: &mut Vec<Program>, params: &Value) -> Result<boo
             p.icon = app.icon.clone().or(p.icon.take());
             p.command = app.command.clone();
             p.origin = Origin::Tuxhub;
+            // Up to 0.2.0 the id was stored with the ending of the file.
+            if let Some(Detection::Desktop(id)) = &mut p.linux {
+                *id = menu_id(id).to_string();
+            }
             continue;
         }
         let Some(detection) = detection else { continue };
@@ -372,6 +395,7 @@ pub fn apply_hub_apps(programs: &mut Vec<Program>, params: &Value) -> Result<boo
             linux,
             windows,
             command: app.command.clone(),
+            watch: false,
         });
     }
     for p in programs.iter_mut() {
@@ -384,6 +408,26 @@ pub fn apply_hub_apps(programs: &mut Vec<Program>, params: &Value) -> Result<boo
         }
     }
     Ok(*programs != before)
+}
+
+/// Collects the program ids in an automation: `program` fields and the
+/// subjects of values (`prog:<id>`).
+pub fn referenced(v: &Value, ids: &mut BTreeSet<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, v) in m {
+                match v.as_str() {
+                    Some(id) if k == "program" => drop(ids.insert(id.to_string())),
+                    Some(s) if k == "subject" => {
+                        ids.extend(s.strip_prefix("prog:").map(str::to_string));
+                    }
+                    _ => referenced(v, ids),
+                }
+            }
+        }
+        Value::Array(list) => list.iter().for_each(|v| referenced(v, ids)),
+        _ => {}
+    }
 }
 
 /// The fields of a program for interfaces.
@@ -546,6 +590,25 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// tuxhub names menu entries by their file, `steam.desktop`.
+    #[test]
+    fn sidebar_apps_of_the_menu_are_found_by_their_id() {
+        let mut list = Vec::new();
+        let apps = json!({ "apps": [{ "key": "app.desktop.steam.desktop", "name": "Steam", "command": ["/usr/bin/steam"] }] });
+        apply_hub_apps(&mut list, &apps).unwrap();
+        assert_eq!(
+            list[0].linux.clone().or(list[0].windows.clone()),
+            Some(Detection::Desktop("steam".into()))
+        );
+        // An entry stored by an older version is repaired.
+        list[0].linux = Some(Detection::Desktop("steam.desktop".into()));
+        assert!(apply_hub_apps(&mut list, &apps).unwrap());
+        assert_eq!(list[0].linux, Some(Detection::Desktop("steam".into())));
+        assert_eq!(list[0].menu_entry().as_deref(), Some("steam"));
+        list[0].linux = Some(Detection::Exe("/usr/bin/steam".into()));
+        assert_eq!(list[0].menu_entry().as_deref(), Some("steam"));
+    }
+
     #[test]
     fn sidebar_apps_that_are_scripts_are_found_by_name() {
         let script =

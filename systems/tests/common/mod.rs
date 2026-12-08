@@ -55,6 +55,8 @@ impl Env {
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_RUNTIME_DIR", &self.runtime)
             .env("TUXHUB_SYSTEMS_TEST_HELPER", self.root.join("no-helper"))
+            // Only the menu entries of the test.
+            .env("XDG_DATA_DIRS", self.root.join("no-menu"))
             // No desktop session: no portal.
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .stdin(Stdio::null())

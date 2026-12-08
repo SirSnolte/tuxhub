@@ -557,8 +557,121 @@ fn programs_are_detected_and_their_runs_kept() {
     c.call("systems.programs.remove", json!({ "id": id }))
         .unwrap();
     assert!(c.call("systems.programs.get", json!({ "id": id })).is_err());
-    let top = c
-        .call("systems.programs.top", json!({ "by": "ram" }))
+}
+
+/// The running program `name`, as soon as it is listed.
+fn wait_active(c: &mut common::Conn, name: &str) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let r = c.call("systems.programs.active", json!({})).unwrap();
+        let list = r["programs"].as_array().unwrap();
+        if let Some(p) = list.iter().find(|p| p["name"] == name) {
+            return p.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "{name} is not listed");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// 0.3.0: running programs are listed without adding them and can be
+/// watched from there.
+#[test]
+fn running_programs_are_listed_and_can_be_watched() {
+    let env = Env::new("active");
+    // A program with a menu entry, and one without.
+    let menu = env.root.join("data/applications");
+    std::fs::create_dir_all(&menu).unwrap();
+    let file = |name: &str| {
+        let exe = env.root.join(name);
+        std::fs::copy("/usr/bin/sleep", &exe).unwrap();
+        exe
+    };
+    let (app, service) = (file("tsy-app"), file("tsy-service"));
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Tsy App\nExec={}\n",
+        app.display()
+    );
+    std::fs::write(menu.join("tsy-app.desktop"), entry).unwrap();
+    let start = |exe: &std::path::Path| std::process::Command::new(exe).arg("60").spawn().unwrap();
+    let (mut a, mut s) = (start(&app), start(&service));
+    let _service = env.daemon();
+    let mut c = env.connect();
+
+    let p = wait_active(&mut c, "Tsy App");
+    assert_eq!(
+        (&p["id"], &p["app"], &p["live"], &p["watched"]),
+        (
+            &json!("live:app:tsy-app"),
+            &json!(true),
+            &json!(true),
+            &json!(false)
+        )
+    );
+    let id = json!({ "id": p["id"] });
+    let page = c.call("systems.programs.get", id.clone()).unwrap();
+    assert_eq!(page["location"], json!(app));
+    assert_eq!(page["processes"][0]["pid"], json!(a.id()));
+    c.call("systems.programs.show", id.clone()).unwrap();
+    let none = c.call("systems.programs.list", json!({})).unwrap();
+    assert_eq!(none["programs"], json!([]), "looking adds nothing");
+
+    // Services in the background are shown, but never closed.
+    let background = wait_active(&mut c, "tsy-service");
+    assert_eq!(background["app"], json!(false));
+    c.call("systems.programs.stop", json!({ "id": background["id"] }))
+        .unwrap_err();
+    assert!(s.try_wait().unwrap().is_none());
+
+    // Watched: the same program, now with an entry of its own.
+    let watched = c.call("systems.programs.watch", id.clone()).unwrap();
+    let program = watched["program"]["id"].as_str().unwrap().to_string();
+    wait_state(&mut c, &program, "running");
+    let p = wait_active(&mut c, "Tsy App");
+    assert_eq!((&p["id"], &p["watched"]), (&json!(program), &json!(true)));
+
+    // An automation keeps it watched.
+    let off = json!({ "id": program, "on": false });
+    let rule = json!({ "automation": { "id": "pin-it", "name": "Pin", "enabled": true, "mode": "single",
+        "while": { "conditions": [], "keep": [{ "type": "pin", "program": program }] } } });
+    let saved = c.call("systems.automations.save", rule).unwrap();
+    let e = c.call("systems.programs.watch", off.clone()).unwrap_err();
+    assert_eq!(e["field"], json!("on"));
+    let rule = saved["automation"]["id"].clone();
+    c.call("systems.automations.delete", json!({ "id": rule }))
         .unwrap();
-    assert!(!top["top"].as_array().unwrap().is_empty());
+    c.call("systems.programs.watch", off).unwrap();
+    assert_eq!(wait_active(&mut c, "Tsy App")["live"], json!(true));
+
+    c.call("systems.programs.stop", id).unwrap();
+    a.wait().unwrap();
+    s.kill().unwrap();
+    s.wait().unwrap();
+}
+
+/// Apps of the tuxhub sidebar are only listed while they run, unless they
+/// are watched.
+#[test]
+fn sidebar_apps_are_watched_on_request() {
+    let env = Env::new("sidebar");
+    let _service = env.daemon();
+    let mut c = env.connect();
+    let app = json!({ "key": "app.flatpak.org.example.App", "name": "Example", "command": [] });
+    let apps = json!({ "apps": [app] });
+    c.call("hub.apps", apps.clone()).unwrap();
+    let mut watched = || {
+        let r = c.call("systems.programs.list", json!({})).unwrap();
+        r["programs"][0]["watched"].clone()
+    };
+    assert_eq!(watched(), json!(false));
+    // Adding it by hand does not list it twice.
+    let new = json!({ "name": "Example", "linux": { "flatpak": "org.example.App" } });
+    let mut c2 = env.connect();
+    let r = c2.call("systems.programs.add", new).unwrap();
+    assert_eq!(r["new"], json!(false));
+    assert_eq!(watched(), json!(true));
+    c2.call("hub.apps", apps).unwrap();
+    assert_eq!(watched(), json!(true), "the sidebar keeps the choice");
+    let off = json!({ "id": r["program"]["id"], "on": false });
+    c2.call("systems.programs.watch", off).unwrap();
+    assert_eq!(watched(), json!(false));
 }

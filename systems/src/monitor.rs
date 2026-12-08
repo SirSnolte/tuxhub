@@ -2,22 +2,24 @@
 //! the history, sends live values to the clients that asked for them, and
 //! notices removed drives, warnings and sleep.
 
+use crate::active::{self, Group};
 use crate::collect::procs::{self, Proc, Totals, Tracker};
 use crate::collect::{self, Collector, Item, Metrics, Snapshot, Spec};
 use crate::engine::{Event, World, model::ProgramEvent};
 use crate::history::{self, History};
 use crate::live::{Failure, on_field};
 use crate::platform::ExitWatch;
-use crate::programs::{Detection, Program};
+use crate::programs::{Detection, Origin, Program};
 use crate::service::Clients;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const DRIVE_INTERVAL: Duration = Duration::from_secs(5);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
+const MENU_INTERVAL: Duration = Duration::from_secs(60);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(600);
 /// The wall clock ran this much longer than the service: the PC slept.
 const SLEEP_GAP_MS: i64 = 5000;
@@ -45,6 +47,14 @@ pub struct Monitor {
     rules: Vec<Option<Detection>>,
     procs: Vec<Proc>,
     totals: Vec<Totals>,
+    /// Program (index) of each process.
+    assigned: HashMap<u32, usize>,
+    /// Entries of the menu and when they were read.
+    menu: (Option<Instant>, Vec<collect::apps::MenuApp>),
+    /// The running programs, also those that are not watched.
+    groups: Vec<Group>,
+    /// Programs that automations refer to.
+    used: BTreeSet<String>,
     /// Open run of each running program: id in the history.
     runs: BTreeMap<String, i64>,
     /// Programs seen before: one that runs when it is first seen did not
@@ -68,6 +78,10 @@ pub struct Monitor {
     meter: collect::traffic::Meter,
     /// Bytes per second each process receives and sends (TCP, Linux).
     flow: std::collections::HashMap<u32, (f64, f64)>,
+}
+
+fn process_json(p: &Proc) -> Value {
+    json!({ "pid": p.pid, "name": p.name, "exe": p.exe, "own": p.own, "cpu": p.cpu, "ram": p.memory })
 }
 
 impl Monitor {
@@ -113,6 +127,10 @@ impl Monitor {
             rules: Vec::new(),
             procs: Vec::new(),
             totals: Vec::new(),
+            assigned: HashMap::new(),
+            menu: (None, Vec::new()),
+            groups: Vec::new(),
+            used: BTreeSet::new(),
             runs: BTreeMap::new(),
             seen: BTreeSet::new(),
             changes: Vec::new(),
@@ -152,18 +170,17 @@ impl Monitor {
             }
         }
         self.totals = procs::totals(&self.procs, &assigned, self.programs.len());
+        self.assigned = assigned;
     }
 
     /// Watches the programs: values for the history, and a run in the
     /// history (with an event) when one starts or ends.
     fn track(&mut self, snap: &mut Snapshot, clients: &Clients) {
-        let watched: Vec<u32> = self
-            .totals
-            .iter()
-            .flat_map(|t| t.pids.iter().map(|(p, _)| *p))
-            .collect();
         // Values of every process only while an interface shows them.
         let all_values = !self.subs.is_empty();
+        let shown = self.groups.iter().filter(|g| all_values && g.app);
+        let mut watched: Vec<u32> = shown.flat_map(|g| g.pids.clone()).collect();
+        watched.extend(self.totals.iter().flat_map(|t| t.pids.iter().map(|p| p.0)));
         self.procs = self.tracker.scan(&watched, all_values);
         self.assign();
         #[cfg(unix)]
@@ -448,6 +465,7 @@ impl Monitor {
                     let (rx, tx) = self.flow_of(&t);
                     json!({ "cpu": t.cpu, "ram": t.memory, "gpu": t.gpu, "rx": rx, "tx": tx })
                 });
+                m.insert("watched".into(), json!(self.watched(p)));
                 m.insert("supported".into(), json!(p.detection().is_some()));
                 Value::Object(m)
             })
@@ -460,6 +478,17 @@ impl Monitor {
             .get("id")
             .and_then(Value::as_str)
             .ok_or_else(|| on_field("id", "`id` is missing"))?;
+        if let Some(g) = self.live(id) {
+            let mine = self.procs.iter().filter(|p| g.pids.contains(&p.pid));
+            return Ok(json!({
+                "program": self.group_json(g),
+                "processes": mine.map(process_json).collect::<Vec<_>>(),
+                "runs": [], "per_day": [], "events": [],
+                "resolved": g.rule,
+                "folders": self.folders(id),
+                "location": self.location(id),
+            }));
+        }
         let i = self
             .programs
             .iter()
@@ -476,7 +505,7 @@ impl Monitor {
             .procs
             .iter()
             .filter(|p| t.pids.contains(&(p.pid, p.start)))
-            .map(|p| json!({ "pid": p.pid, "name": p.name, "exe": p.exe, "own": p.own, "cpu": p.cpu, "ram": p.memory }))
+            .map(process_json)
             .collect();
         let now = collect::now_ms();
         Ok(json!({
@@ -487,6 +516,7 @@ impl Monitor {
             "events": self.history.events(20, Some(&format!("prog:{id}"))),
             "resolved": self.rules[i],
             "folders": self.folders(id),
+            "location": self.location(id),
             "today": {
                 "rx": self.history.total_since(&format!("prog:{id}"), "rx_bytes", Self::today()),
                 "tx": self.history.total_since(&format!("prog:{id}"), "tx_bytes", Self::today()),
@@ -502,75 +532,129 @@ impl Monitor {
 
     /// Where a program keeps its files.
     fn folders(&self, id: &str) -> Vec<crate::folders::Folder> {
-        let Some(i) = self.programs.iter().position(|p| p.id == id) else {
-            return Vec::new();
+        let (name, rule) = match self.live(id) {
+            Some(g) => (&g.name, g.rule.as_ref()),
+            None => match self.programs.iter().position(|p| p.id == id) {
+                Some(i) => (&self.programs[i].name, self.rules[i].as_ref()),
+                None => return Vec::new(),
+            },
         };
-        let t = &self.totals[i];
-        let running = self
-            .procs
-            .iter()
-            .filter(|p| t.pids.contains(&(p.pid, p.start)));
+        let pids: BTreeSet<u32> = self.program_pids(id).into_iter().map(|p| p.0).collect();
+        let running = self.procs.iter().filter(|p| pids.contains(&p.pid));
         let exes: BTreeSet<String> = running.filter_map(|p| p.exe.clone()).collect();
-        let exes: Vec<String> = exes.into_iter().collect();
-        crate::folders::of(&self.programs[i].name, self.rules[i].as_ref(), &exes)
+        crate::folders::of(name, rule, &exes.into_iter().collect::<Vec<_>>())
     }
 
     /// Processes of a program as `(pid, own)`.
     pub fn program_pids(&self, id: &str) -> Vec<(u32, bool)> {
-        let Some(i) = self.programs.iter().position(|p| p.id == id) else {
-            return Vec::new();
+        let pids: Vec<u32> = match self.live(id) {
+            Some(g) => g.pids.clone(),
+            None => match self.programs.iter().position(|p| p.id == id) {
+                Some(i) => self.totals[i].pids.iter().map(|(p, _)| *p).collect(),
+                None => return Vec::new(),
+            },
         };
-        let t = &self.totals[i];
-        self.procs
-            .iter()
-            .filter(|p| t.pids.contains(&(p.pid, p.start)))
-            .map(|p| (p.pid, p.own))
-            .collect()
+        let mine = self.procs.iter().filter(|p| pids.contains(&p.pid));
+        mine.map(|p| (p.pid, p.own)).collect()
     }
 
-    /// The busiest programs right now, grouped by name, by `cpu`, `ram`,
-    /// `gpu` or `net`.
-    pub fn top(&self, by: &str, limit: usize) -> Vec<Value> {
-        #[derive(Default)]
-        struct Group {
-            cpu: f64,
-            ram: u64,
-            gpu: f64,
-            rx: f64,
-            tx: f64,
-            processes: usize,
+    /// Groups the processes into programs.
+    fn group(&mut self) {
+        let old = |t: &Instant| t.elapsed() >= MENU_INTERVAL;
+        if self.menu.0.as_ref().is_none_or(old) {
+            self.menu = (Some(Instant::now()), collect::apps::menu());
         }
-        let mut groups: BTreeMap<String, Group> = BTreeMap::new();
-        for p in &self.procs {
-            let g = groups.entry(p.display_name()).or_default();
-            g.cpu += p.cpu;
-            g.ram += p.memory;
-            g.gpu += p.gpu.unwrap_or(0.0);
-            let (rx, tx) = self.flow.get(&p.pid).copied().unwrap_or_default();
-            g.rx += rx;
-            g.tx += tx;
-            g.processes += 1;
+        let menu = &self.menu.1;
+        self.groups = active::groups(&self.procs, &self.assigned, &self.programs, menu);
+        // Systems does not list itself.
+        let own = std::env::current_exe().unwrap_or_default();
+        let own: Vec<u32> = (self.procs.iter())
+            .filter(|p| p.exe.as_deref().is_some_and(|e| Path::new(e) == own))
+            .map(|p| p.pid)
+            .collect();
+        self.groups
+            .retain(|g| !g.pids.iter().all(|p| own.contains(p)));
+    }
+
+    fn live(&self, id: &str) -> Option<&Group> {
+        id.starts_with(active::LIVE)
+            .then(|| self.groups.iter().find(|g| g.id == id))?
+    }
+
+    /// A running program that is not in the list, by its `live:` id.
+    pub fn find_live(&mut self, id: &str) -> Option<Group> {
+        self.group();
+        self.live(id).cloned()
+    }
+
+    /// Whether a program stays listed while it does not run: added by hand,
+    /// marked as "always watch" or part of an automation.
+    fn watched(&self, p: &Program) -> bool {
+        p.origin == Origin::Added || p.watch || self.used.contains(&p.id)
+    }
+
+    pub fn set_used(&mut self, used: BTreeSet<String>) {
+        self.used = used;
+    }
+
+    fn group_values(&self, g: &Group) -> Metrics {
+        let mut m = Metrics::from([("cpu", Some(0.0)), ("ram", Some(0.0)), ("gpu", None)]);
+        let mut add = |k, v: f64| *m.entry(k).or_default().get_or_insert(0.0) += v;
+        for p in self.procs.iter().filter(|p| g.pids.contains(&p.pid)) {
+            add("cpu", p.cpu);
+            add("ram", p.memory as f64);
+            add("read", p.read);
+            add("write", p.write);
+            if let Some(gpu) = p.gpu {
+                add("gpu", gpu);
+            }
+            if cfg!(unix) {
+                let (rx, tx) = self.flow.get(&p.pid).copied().unwrap_or_default();
+                add("rx", rx);
+                add("tx", tx);
+            }
         }
-        let key = |g: &Group| match by {
-            "ram" => g.ram as f64,
-            "gpu" => g.gpu,
-            "net" => g.rx + g.tx,
-            _ => g.cpu,
+        m
+    }
+
+    fn group_json(&self, g: &Group) -> Value {
+        let program = self.programs.iter().find(|p| p.id == g.id);
+        let mine = |p: &&Proc| g.pids.contains(&p.pid);
+        let mut out = json!({
+            "id": g.id, "name": g.name, "icon": g.icon, "state": "running",
+            "live": program.is_none(), "app": g.app,
+            "watched": program.is_some_and(|p| self.watched(p)),
+            "can_watch": g.rule.is_some(),
+            "subject": program.map_or(g.id.clone(), |p| format!("prog:{}", p.id)),
+            "processes": g.pids.len(),
+            "foreign": self.procs.iter().filter(mine).any(|p| !p.own),
+            "command": g.command,
+            "values": self.group_values(g),
+        });
+        out[if cfg!(windows) { "windows" } else { "linux" }] = json!(g.rule);
+        out
+    }
+
+    /// Every running program with its values.
+    fn active(&mut self) -> Vec<Value> {
+        self.group();
+        self.groups.iter().map(|g| self.group_json(g)).collect()
+    }
+
+    /// The program file or folder to show for a program.
+    fn location(&self, id: &str) -> Option<std::path::PathBuf> {
+        let (rule, pids) = match self.live(id) {
+            Some(g) => (g.rule.clone(), g.pids.clone()),
+            None => {
+                let i = self.programs.iter().position(|p| p.id == id)?;
+                let pids = self.totals[i].pids.iter().map(|(p, _)| *p).collect();
+                (self.rules[i].clone(), pids)
+            }
         };
-        let mut list: Vec<(String, Group)> = groups.into_iter().collect();
-        if by == "net" {
-            list.retain(|(_, g)| key(g) > 0.0);
-        }
-        list.sort_by(|a, b| key(&b.1).total_cmp(&key(&a.1)));
-        list.into_iter()
-            .take(limit)
-            .map(|(name, g)| {
-                json!({
-                    "name": name, "cpu": g.cpu, "ram": g.ram, "gpu": g.gpu,
-                    "rx": g.rx, "tx": g.tx, "processes": g.processes,
-                })
-            })
-            .collect()
+        let procs: Vec<&Proc> = (self.procs.iter())
+            .filter(|p| pids.contains(&p.pid))
+            .collect();
+        crate::folders::location(rule.as_ref(), &procs)
     }
 
     /// Running processes as candidates for "Add program", one per program.
@@ -654,6 +738,17 @@ impl Monitor {
             self.changes.push(Event::Network(online));
         }
         self.history.record(&snap);
+        // Programs that are not watched have live values, but no history.
+        if !self.subs.is_empty() {
+            self.group();
+            for g in self
+                .groups
+                .iter()
+                .filter(|g| g.id.starts_with(active::LIVE))
+            {
+                snap.subjects.insert(g.id.clone(), self.group_values(g));
+            }
+        }
         self.warn(&snap, clients);
         self.subs.retain(|id, _| clients.contains(*id));
         for (client, subjects) in &self.subs {
@@ -733,6 +828,10 @@ impl Monitor {
         method: &str,
         params: &Value,
     ) -> Option<Result<Value, Failure>> {
+        let id = params["id"].as_str().unwrap_or_default();
+        if id.starts_with(active::LIVE) {
+            self.group();
+        }
         Some(match method {
             "systems.subscribe" => self.subscribe(client, params),
             "systems.unsubscribe" => {
@@ -747,13 +846,15 @@ impl Monitor {
                 Ok(json!({ "system": system, "items": items, "text": text }))
             }
             "systems.history.query" => self.query(params),
-            "systems.programs.top" => {
-                let by = params.get("by").and_then(Value::as_str).unwrap_or("cpu");
-                Ok(json!({ "top": self.top(by, 8) }))
-            }
+            "systems.programs.active" => Ok(json!({ "programs": self.active() })),
+            "systems.programs.show" => match self.location(id) {
+                Some(path) => crate::folders::show(&path)
+                    .map(|()| json!(true))
+                    .map_err(Failure::from),
+                None => Err(on_field("id", "the program file is not known")),
+            },
             "systems.programs.get" => self.program(params),
             "systems.programs.open_folder" => {
-                let id = params["id"].as_str().unwrap_or_default();
                 let path = params["path"].as_str().unwrap_or_default();
                 match self
                     .folders(id)
@@ -767,7 +868,6 @@ impl Monitor {
                 }
             }
             "systems.programs.connections" => {
-                let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
                 let pids: Vec<u32> = self.program_pids(id).into_iter().map(|(p, _)| p).collect();
                 Ok(json!({ "connections": collect::conns::of(&pids) }))
             }
@@ -815,7 +915,6 @@ impl Monitor {
             "values": self.last.to_json(None),
             "warnings": self.collector.warnings(&self.last),
             "events": self.history.events(20, None),
-            "top": self.top("cpu", 5),
         })
     }
 

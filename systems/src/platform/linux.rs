@@ -192,6 +192,40 @@ pub fn open_link(url: &str) {
     }
 }
 
+/// Shows a file in the file manager, selected in its folder.
+pub fn show_file(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for b in path.as_os_str().as_bytes() {
+        match b {
+            b'/' | b'.' | b'-' | b'_' | b'~' => uri.push(char::from(*b)),
+            b if b.is_ascii_alphanumeric() => uri.push(char::from(*b)),
+            b => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    let folder = path.parent().map(std::path::Path::to_path_buf);
+    // The file manager may have to start first.
+    std::thread::spawn(move || {
+        let shown = zbus::block_on(async {
+            let name = "org.freedesktop.FileManager1";
+            let conn = zbus::Connection::session().await?;
+            conn.call_method(
+                Some(name),
+                "/org/freedesktop/FileManager1",
+                Some(name),
+                "ShowItems",
+                &(vec![uri], ""),
+            )
+            .await
+        });
+        if shown.is_err()
+            && let Some(folder) = folder.as_deref().and_then(std::path::Path::to_str)
+        {
+            open_link(folder);
+        }
+    });
+}
+
 /// Language of the desktop session, "de" or "en".
 pub fn desktop_locale() -> &'static str {
     let lang = ["LC_ALL", "LC_MESSAGES", "LANG"]

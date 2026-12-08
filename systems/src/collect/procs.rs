@@ -24,6 +24,8 @@ pub struct Proc {
     pub cmd: String,
     /// Flatpak application id, for sandboxed processes.
     pub flatpak: Option<String>,
+    /// Application id of the systemd unit the desktop started it in (Linux).
+    pub unit: Option<String>,
     /// Runs as the current user; others can only be watched.
     pub own: bool,
     /// Share of all processor cores in percent.
@@ -59,6 +61,13 @@ fn same(a: &str, b: &str) -> bool {
     }
 }
 
+/// The app id in the command line of the process Steam starts a game with:
+/// `reaper SteamLaunch AppId=1808500 -- …`.
+pub fn steam_game(cmd: &str) -> Option<&str> {
+    let id = cmd.split_once(" SteamLaunch AppId=")?.1.split(' ').next()?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+}
+
 /// Whether a (resolved) rule matches a process. Rules by name never match
 /// sandboxed processes, so a native program and its Flatpak with the same
 /// name stay two programs (edge case 3).
@@ -75,13 +84,14 @@ pub fn matches(d: &Detection, p: &Proc) -> bool {
                     .is_some_and(|f| same(f, n))
                     || same(&p.name, n)
                     // Linux shortens process names to 15 characters.
-                    || (n.len() > 15 && cfg!(unix) && p.name.len() == 15 && n.starts_with(&p.name)))
+                    || (n.len() > 15 && cfg!(unix) && p.name.len() == 15 && n.starts_with(&p.name) && (p.cmd.is_empty() || p.cmd.contains(n.as_str()))))
         }
         Detection::Name { name, args } => {
             p.flatpak.is_none()
                 && same(&p.name, name)
                 && args.as_deref().is_none_or(|a| p.cmd.contains(a))
         }
+        Detection::Steam(id) => steam_game(&p.cmd) == Some(id),
         // Resolved to one of the others before matching.
         Detection::Desktop(_) => false,
     }
@@ -165,9 +175,9 @@ pub struct Tracker {
     cleaned: Instant,
     cores: f64,
     own_uid: Option<String>,
-    /// What tells the known processes apart, read once per process.
+    /// What tells the known processes apart, and how often it was read.
     #[cfg(unix)]
-    known: HashMap<u32, Proc>,
+    known: HashMap<u32, (Proc, u8)>,
 }
 
 impl Default for Tracker {
@@ -176,6 +186,10 @@ impl Default for Tracker {
     }
 }
 
+/// A new process is read this often: right after its start it can still
+/// have the program file and the unit of the one that started it.
+#[cfg(unix)]
+const SETTLED: u8 = 4;
 /// Processes whose values are no longer read are forgotten this often.
 const CLEAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -265,11 +279,12 @@ impl Tracker {
         present
             .into_iter()
             .filter_map(|pid| {
-                if let Some(p) = self.known.get(&pid) {
+                if let Some((p, SETTLED)) = self.known.get(&pid) {
                     return Some(p.clone());
                 }
                 let p = read_proc(pid, own.as_deref())?;
-                self.known.insert(pid, p.clone());
+                let known = self.known.entry(pid).or_insert((p.clone(), 0));
+                *known = (p.clone(), known.1 + 1);
                 Some(p)
             })
             .collect()
@@ -338,6 +353,10 @@ fn read_proc(pid: u32, own_uid: Option<&str>) -> Option<Proc> {
         }),
         cmd,
         flatpak: if own { flatpak_id(pid) } else { None },
+        unit: std::fs::read_to_string(dir.join("cgroup"))
+            .ok()
+            .filter(|_| own)
+            .and_then(|c| crate::active::unit_app(c.trim().rsplit('/').next()?)),
         own,
         ..Proc::default()
     })
@@ -435,6 +454,17 @@ mod tests {
             memory: 10,
             ..Proc::default()
         }
+    }
+
+    /// `claude-desktop-2` and `claude-desktop-unofficial` are both shortened
+    /// to the same process name; the command line tells them apart.
+    #[test]
+    fn shortened_names_are_checked_with_the_command_line() {
+        let mut p = proc(1, None, "claude-desktop-", "/usr/bin/bash", None);
+        p.cmd = "bash /usr/bin/claude-desktop-unofficial".into();
+        let rule = |n: &str| Detection::ExeName(n.into());
+        assert!(matches(&rule("claude-desktop-unofficial"), &p));
+        assert!(!matches(&rule("claude-desktop-2"), &p));
     }
 
     /// Edge cases 2 and 3.
