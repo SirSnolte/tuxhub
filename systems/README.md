@@ -1,11 +1,30 @@
-<p align="center">
-  <img src="assets/icon.svg" width="96" height="96" alt="Systems icon">
-</p>
-
-<h1 align="center">Systems</h1>
+<h1 align="center">
+  <img src="assets/readme/hero.svg" alt="Systems" width="100%">
+</h1>
 
 <p align="center">
   Watch and control your whole PC: programs, hardware, drives and automations.
+</p>
+
+<p align="center">
+  <a href="https://github.com/SirSnolte/tuxhub-systems/releases/latest"><img src="https://img.shields.io/github/v/release/SirSnolte/tuxhub-systems?style=for-the-badge&color=36a466&labelColor=15181d&label=release" alt="Latest release"></a>
+  <a href="https://github.com/SirSnolte/tuxhub-systems/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SirSnolte/tuxhub-systems/ci.yml?style=for-the-badge&labelColor=15181d&label=tests" alt="Test status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/SirSnolte/tuxhub-systems?style=for-the-badge&color=36a466&labelColor=15181d" alt="License: MIT"></a>
+  <br>
+  <img src="https://img.shields.io/badge/Linux-supported-5fd08e?style=flat-square&logo=linux&logoColor=white&labelColor=15181d" alt="Linux supported">
+  <img src="https://img.shields.io/badge/Windows%2010%20%7C%2011-supported-5fd08e?style=flat-square&logo=windows&logoColor=white&labelColor=15181d" alt="Windows 10 and 11 supported">
+  <a href="https://github.com/SirSnolte/tuxhub"><img src="https://img.shields.io/badge/Part%20of-tuxhub-5fd08e?style=flat-square&labelColor=15181d" alt="Part of tuxhub"></a>
+</p>
+
+<p align="center">
+  <b><a href="#installation">Installation</a></b> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#building">Building</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <img src="assets/readme/overview.png" alt="The Systems window" width="880">
 </p>
 
 Systems gives every program and every piece of hardware of your PC a page
@@ -20,9 +39,48 @@ Systems is part of the [tuxhub](https://github.com/SirSnolte/tuxhub) family
 of tools. It runs on Linux and Windows, on its own and inside tuxhub, with the
 same interface and the same state.
 
-> **Status:** in development towards 0.1.0. The service, backups, settings,
-> hardware, programs and automations work on Linux. Windows is built and
-> tested under Wine only. See [CHANGELOG.md](CHANGELOG.md).
+> **Windows is new:** 0.1.0 is the first release. The Windows version passes
+> its automated tests, but has had little use on real PCs so far. Some values
+> are [not available on Windows yet](#not-on-windows-yet).
+
+## Features
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>📈 Live and history</h3>
+      Processor, graphics, memory, drives and network, per device and per
+      program, from the last minute to the last week.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🧩 Properties</h3>
+      Block the internet, limit memory or processor, set allowed hours or a
+      time limit: one click on the page of a program.
+    </td>
+    <td width="33%" valign="top">
+      <h3>⚡ Automations</h3>
+      <i>When</i> a program starts, crashes or a value gets too high,
+      <i>then</i> run a script, show a message or close a program.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>📜 Your own scripts</h3>
+      Drop a script on a program and it runs before the program starts, with
+      its output kept.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🖥️ Full specs</h3>
+      Mainboard, processor, graphics cards, memory modules, drives with free
+      space, network adapters and sensors. Copy them as text.
+    </td>
+    <td width="33%" valign="top">
+      <h3>🔒 Private</h3>
+      Everything stays on your PC. Systems only connects to the host of a
+      ping monitor you add yourself.
+    </td>
+  </tr>
+</table>
 
 ## Installation
 
@@ -32,7 +90,9 @@ Open the Workshop in tuxhub and install **Systems**.
 
 ### Without tuxhub (Linux)
 
-Download the release archive, extract it and run from the extracted folder:
+Download the archive from the
+[latest release](https://github.com/SirSnolte/tuxhub-systems/releases/latest),
+extract it and run from the extracted folder:
 
 ```bash
 ./tuxhub-systems install
@@ -109,8 +169,8 @@ Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
   object (Windows) and need no administrator rights.
 - "Before start" works by a copy of the menu entry (Linux) or a changed
   shortcut of the user (Windows) that starts the program through Systems.
-  Shortcuts shared by all users are never changed. If the service does not answer, the program starts anyway
-  after two seconds.
+  Shortcuts shared by all users are never changed. If the service does not
+  answer, the program starts anyway after two seconds.
 - Systems never connects to the internet, except to the host of a ping
   monitor you add.
 
