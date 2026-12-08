@@ -359,6 +359,7 @@ function itemRow(i) {
     el("span", { className: "muted small", textContent: i.blocked ? clBlocked(i.blocked) : itemDetail(i) }),
     i.path ? el("span", { className: "muted small item-path", textContent: i.path, title: i.path }) : "",
   );
+  const open = i.path ? folderButton(() => cleanupCall("open", { scan_id: cl.result.analysis.id, id: i.id })) : "";
   const size = el("strong", { className: "row-size", textContent: i.size == null ? "" : fmtBytes(i.size) });
   if (cl.group === "apps") {
     const open = i.hint === "installed";
@@ -378,7 +379,7 @@ function itemRow(i) {
     else cl.chosen.delete(i.id);
     updateChosen();
   });
-  return el("div", { className: "item" }, box, size);
+  return el("div", { className: "item" }, box, size, open);
 }
 
 function updateChosen() {

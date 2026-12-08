@@ -391,6 +391,37 @@ fn numbers_of_an_older_analysis_never_mean_another_file() {
 }
 
 #[test]
+fn only_known_folders_are_opened() {
+    let mut s = Setup::new("clean-open", |h| {
+        fill(&h.join("big.iso"), 1, 101 * MB);
+        create_dir_all(h.join(".var/app/org.example.App/cache")).unwrap();
+    });
+    let (scan_id, file) = (s.id(), s.items("files")[0]["id"].clone());
+    let open = |id| json!({ "scan_id": scan_id, "id": id });
+    assert_eq!(s.call("open", open(file)).unwrap(), json!(true));
+    assert_eq!(
+        s.call("open", open(json!(1))).unwrap_err()["field"],
+        json!("id")
+    );
+
+    let rule = json!({ "name": "App", "linux": { "flatpak": "org.example.App" } });
+    s.conn.call("systems.programs.add", rule).unwrap();
+    let get = json!({ "id": "app" });
+    let folders = s.conn.call("systems.programs.get", get).unwrap()["folders"].clone();
+    let own = s.home.join(".var/app/org.example.App");
+    assert_eq!(
+        folders,
+        json!([{ "kind": "data", "path": own }, { "kind": "cache", "path": own.join("cache") }])
+    );
+    let mut open = |p: &Path| {
+        let params = json!({ "id": "app", "path": p });
+        s.conn.call("systems.programs.open_folder", params)
+    };
+    assert_eq!(open(&own).unwrap(), json!(true));
+    assert_eq!(open(Path::new("/etc")).unwrap_err()["field"], json!("path"));
+}
+
+#[test]
 fn a_running_install_protects_the_npm_cache() {
     let mut s = Setup::new("clean-npm", |h| fill(&h.join(".npm/_cacache/x"), 1, MB));
     // npm names its process after the command.

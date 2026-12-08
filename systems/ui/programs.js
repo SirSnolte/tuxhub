@@ -196,6 +196,23 @@ function ruleEditor(p) {
   return el("div", { className: "wa-cluster rule-editor" }, select, input, save);
 }
 
+// Where a program keeps its files.
+function foldersCard(p, folders) {
+  const rows = folders.map((f) =>
+    el(
+      "div",
+      { className: "item" },
+      el("span", { className: "row-text" }, el("strong", { textContent: t(`folder.${f.kind}`) }), el("span", { className: "muted small folder-path", textContent: f.path })),
+      folderButton(() => tuxhub.call("systems.programs.open_folder", { id: p.id, path: f.path })),
+    ),
+  );
+  return el(
+    "wa-card",
+    { id: "program-folders" },
+    el("div", { className: "wa-stack" }, el("h2", { textContent: t("folder.title") }), rows.length ? el("div", { className: "list" }, ...rows) : el("p", { className: "muted", textContent: t("folder.none") })),
+  );
+}
+
 // What a program sends and receives, now and today, and where to.
 function networkCard(p, today, running) {
   const connButton = el("wa-button", { size: "s", appearance: "outlined", textContent: t("program.connections"), disabled: !running });
@@ -263,6 +280,7 @@ function renderProgram() {
   if (p.foreign) parts.push(el("wa-callout", { variant: "neutral", textContent: t("program.foreign") }));
   parts.push(graphCard(d));
   parts.push(networkCard(p, d.data.today, running));
+  parts.push(foldersCard(p, d.data.folders));
   parts.push(propertiesCard({ kind: "program", ref: p.id, page: `prog:${p.id}`, name: p.name, values: p.subject }));
 
   const maxDay = Math.max(1, ...d.data.per_day.map((x) => x[1]));

@@ -205,6 +205,22 @@ impl Cleanup {
                 })
             }
             "systems.cleanup.delete" => self.delete(params),
+            "systems.cleanup.open" => {
+                let mut s = self.shared.lock();
+                let a = fresh(&mut s, params)?;
+                let number = params["id"].as_u64().and_then(|n| usize::try_from(n).ok());
+                let path = number
+                    .and_then(|n| a.entry(n)?.1.path)
+                    .ok_or_else(|| live::on_field("id", "unknown entry"))?;
+                // A file is shown in its folder, never started.
+                let dir = if path.is_dir() {
+                    Some(path.as_path())
+                } else {
+                    path.parent()
+                };
+                crate::folders::open(dir.unwrap_or(&path))?;
+                Ok(json!(true))
+            }
             "systems.cleanup.uninstall" => self.uninstall(params),
             other => Err(format!("unknown method {other:?}").into()),
         }

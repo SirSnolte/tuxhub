@@ -486,6 +486,7 @@ impl Monitor {
             "per_day": self.history.runtime_per_day(id, now, 7, offset),
             "events": self.history.events(20, Some(&format!("prog:{id}"))),
             "resolved": self.rules[i],
+            "folders": self.folders(id),
             "today": {
                 "rx": self.history.total_since(&format!("prog:{id}"), "rx_bytes", Self::today()),
                 "tx": self.history.total_since(&format!("prog:{id}"), "tx_bytes", Self::today()),
@@ -497,6 +498,21 @@ impl Monitor {
     fn flow_of(&self, t: &Totals) -> (f64, f64) {
         let flows = t.pids.iter().filter_map(|(p, _)| self.flow.get(p));
         flows.fold((0.0, 0.0), |a, f| (a.0 + f.0, a.1 + f.1))
+    }
+
+    /// Where a program keeps its files.
+    fn folders(&self, id: &str) -> Vec<crate::folders::Folder> {
+        let Some(i) = self.programs.iter().position(|p| p.id == id) else {
+            return Vec::new();
+        };
+        let t = &self.totals[i];
+        let running = self
+            .procs
+            .iter()
+            .filter(|p| t.pids.contains(&(p.pid, p.start)));
+        let exes: BTreeSet<String> = running.filter_map(|p| p.exe.clone()).collect();
+        let exes: Vec<String> = exes.into_iter().collect();
+        crate::folders::of(&self.programs[i].name, self.rules[i].as_ref(), &exes)
     }
 
     /// Processes of a program as `(pid, own)`.
@@ -736,6 +752,20 @@ impl Monitor {
                 Ok(json!({ "top": self.top(by, 8) }))
             }
             "systems.programs.get" => self.program(params),
+            "systems.programs.open_folder" => {
+                let id = params["id"].as_str().unwrap_or_default();
+                let path = params["path"].as_str().unwrap_or_default();
+                match self
+                    .folders(id)
+                    .iter()
+                    .find(|f| f.path.to_str() == Some(path))
+                {
+                    Some(f) => crate::folders::open(&f.path)
+                        .map(|()| json!(true))
+                        .map_err(Failure::from),
+                    None => Err(on_field("path", "not a folder of this program")),
+                }
+            }
             "systems.programs.connections" => {
                 let id = params.get("id").and_then(Value::as_str).unwrap_or_default();
                 let pids: Vec<u32> = self.program_pids(id).into_iter().map(|(p, _)| p).collect();

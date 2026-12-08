@@ -417,6 +417,10 @@ h1 {
   min-width: 0;
 }
 
+.folder-path {
+  overflow-wrap: anywhere;
+}
+
 /* Cleanup of a drive */
 .bar-row {
   display: flex;

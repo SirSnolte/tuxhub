@@ -47,6 +47,13 @@ function icon(kind) {
   return el("wa-icon", { src: `icons/${ICONS[kind] ?? "activity"}.svg`, ariaHidden: "true" });
 }
 
+// Shows a folder in the file manager.
+function folderButton(onClick) {
+  const b = el("wa-button", { appearance: "plain", size: "s", title: t("folder.open") }, el("wa-icon", { src: "icons/folder-open.svg", label: t("folder.open") }));
+  b.addEventListener("click", () => onClick().catch(showError));
+  return b;
+}
+
 function numberFormat(digits) {
   return new Intl.NumberFormat(locale, { maximumFractionDigits: digits });
 }
