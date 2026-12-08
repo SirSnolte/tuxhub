@@ -19,6 +19,7 @@ pub mod integration;
 pub mod launch;
 pub mod limits;
 pub mod live;
+pub(crate) mod logs;
 pub(crate) mod monitor;
 pub mod paths;
 pub mod platform;

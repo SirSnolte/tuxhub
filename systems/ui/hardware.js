@@ -13,6 +13,7 @@ const ICONS = {
   network: "network",
   sensors: "thermometer",
   battery: "battery",
+  usb: "usb",
 };
 
 // Unit of each metric, for formatting.
@@ -357,6 +358,7 @@ function hardwareRow(item) {
   if (item.kind === "drive") detail = fmtBytes(specValue(item, "size"));
   else if (item.kind === "ram") detail = [fmtBytes(specValue(item, "total")), specValue(item, "type"), specValue(item, "speed") ? `${specValue(item, "speed")} MT/s` : ""].filter(Boolean).join(", ");
   else if (item.kind === "network") detail = specValue(item, "addresses") ?? "";
+  else if (item.kind === "usb") detail = specValue(item, "vendor") ?? "";
   else if (item.kind === "gpu") detail = specValue(item, "vendor") ?? "";
   else if (item.kind === "cpu") detail = t("hardware.cores", { cores: specValue(item, "cores") ?? "?", threads: specValue(item, "threads") ?? "?" });
   return el(
@@ -367,7 +369,7 @@ function hardwareRow(item) {
       "span",
       { className: "row-text" },
       el("strong", { textContent: itemName(item) }),
-      el("span", { className: "muted small", textContent: [itemName(item) === t(`kind.${item.kind}`) ? "" : t(`kind.${item.kind}`), detail].filter(Boolean).join(", ") }),
+      el("span", { className: "muted small", textContent: [item.kind === "usb" || itemName(item) === t(`kind.${item.kind}`) ? "" : t(`kind.${item.kind}`), detail].filter(Boolean).join(", ") }),
     ),
     el("span", { className: "row-value", textContent: rowValue(item) }),
     item.connected ? "" : el("wa-badge", { variant: "neutral", textContent: t("hardware.disconnected") }),
@@ -385,26 +387,17 @@ function renderHardwareList() {
     ),
   );
   $("hw-summary").replaceChildren(table);
-  $("hw-items").replaceChildren(...s.items.map(hardwareRow));
+  // Hubs only pass on what is plugged into them.
+  const isHub = (i) => specValue(i, "driver") === "hub";
+  const usb = s.items.filter((i) => i.kind === "usb").sort((a, b) => isHub(a) - isHub(b) || a.name.localeCompare(b.name));
+  $("hw-items").replaceChildren(...s.items.filter((i) => i.kind !== "usb").map(hardwareRow));
+  $("usb-title").textContent = t("hardware.usb", { n: usb.length });
+  $("usb-items").replaceChildren(...usb.map(hardwareRow));
+  $("usb-none").hidden = usb.length > 0;
 }
 
-async function copySummary() {
-  const text = hw.summary?.text ?? "";
-  let ok = false;
-  try {
-    await navigator.clipboard.writeText(text);
-    ok = true;
-  } catch {
-    // Pages without the clipboard API: copy through a selected text field.
-    const area = el("textarea", { value: text });
-    document.body.append(area);
-    area.select();
-    ok = document.execCommand("copy");
-    area.remove();
-  }
-  const label = $("copy-label");
-  label.textContent = t(ok ? "hardware.copied" : "hardware.copy");
-  setTimeout(() => (label.textContent = t("hardware.copy")), 2000);
+function copySummary() {
+  return copyText(hw.summary?.text ?? "", $("copy-label"), "hardware.copy");
 }
 
 function renderDetail() {
@@ -595,7 +588,13 @@ async function loadHardware(sub) {
     hw.detail = null;
     hw.summary = await tuxhub.call("systems.specs");
     renderHardwareList();
+    await loadLogs();
     return;
+  }
+  if (sub.startsWith("log:")) {
+    closeGraph();
+    hw.detail = null;
+    return loadLog(decodeURIComponent(sub.slice(4)));
   }
   let item = null;
   let events = [];

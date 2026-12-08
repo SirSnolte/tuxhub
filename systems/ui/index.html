@@ -127,6 +127,9 @@
             <div class="wa-stack" id="hw-list">
               <h1 class="wa-visually-hidden" data-i18n="nav.hardware"></h1>
               <div class="list" id="hw-items"></div>
+              <h2 id="usb-title"></h2>
+              <div class="list" id="usb-items"></div>
+              <p class="muted" id="usb-none" data-i18n="hardware.usb.none" hidden></p>
               <wa-card>
                 <div class="wa-stack">
                   <div class="wa-split">
@@ -139,6 +142,15 @@
                   <div id="hw-summary"></div>
                 </div>
               </wa-card>
+              <div>
+                <h2 data-i18n="log.title"></h2>
+                <p class="muted small" data-i18n="log.about"></p>
+              </div>
+              <div class="list" id="log-main"></div>
+              <wa-details id="log-files" hidden>
+                <span slot="summary" id="log-files-title"></span>
+                <div class="list" id="log-files-list"></div>
+              </wa-details>
             </div>
             <div class="wa-stack" id="hw-detail" hidden></div>
           </section>
@@ -238,6 +250,7 @@
     <script src="core.js"></script>
     <script src="chart.js"></script>
     <script src="hardware.js"></script>
+    <script src="logs.js"></script>
     <script src="cleanup.js"></script>
     <script src="explore.js"></script>
     <script src="programs.js"></script>

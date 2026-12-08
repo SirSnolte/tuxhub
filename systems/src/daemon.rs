@@ -1149,6 +1149,8 @@ impl Service {
                 .request(method, &params, &self.monitor.partitions());
         }
         match method {
+            "systems.logs.list" => Ok(json!({ "logs": crate::logs::list() })),
+            "systems.logs.read" => crate::logs::read(&params),
             "hello" => {
                 let answer = live::hello(&params)?;
                 // tuxhub registers the hotkeys right away.

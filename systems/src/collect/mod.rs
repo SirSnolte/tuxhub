@@ -115,11 +115,17 @@ impl Spec {
     }
 }
 
+/// The USB ports with a device, to notice changes.
+pub fn usb_ports() -> Vec<String> {
+    os::usb_ports()
+}
+
 /// A piece of hardware.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Item {
     pub id: String,
-    /// `cpu`, `gpu`, `ram`, `drive`, `partition`, `network`, `sensors`, `battery`.
+    /// `cpu`, `gpu`, `ram`, `drive`, `partition`, `network`, `sensors`, `battery`,
+    /// `usb`.
     pub kind: &'static str,
     pub name: String,
     /// False for a removed drive, which stays listed with its last specs.
@@ -628,6 +634,7 @@ impl Collector {
             ));
         }
         items.push(sensors);
+        items.extend(os::usb());
 
         if let Some(b) = os::battery() {
             let mut item = Item::new("battery", "battery", "Battery");

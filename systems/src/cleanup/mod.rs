@@ -17,6 +17,7 @@ use crate::collect::Partition;
 use crate::live::{self, Failure};
 use crate::service::Clients;
 use fs::{Outcome, Space};
+pub(crate) use outside::run;
 use rules::Places;
 use scan::{Cat, Found, Item, Kind, PersonalFile, Scan};
 use serde_json::{Value, json};

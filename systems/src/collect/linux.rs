@@ -2,7 +2,7 @@
 //! database (memory modules), `/usr/share/hwdata/pci.ids` (card names),
 //! udisks2 (drive health) and `nvidia-smi` for NVIDIA cards.
 
-use super::{Battery, Drive, Gpu, GpuValues, Module, Partition, Spec};
+use super::{Battery, Drive, Gpu, GpuValues, Item, Module, Partition, Spec};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use sysinfo::Disks;
@@ -151,6 +151,73 @@ pub(crate) fn pci_name(db: &str, vendor: u16, device: u16) -> (Option<String>, O
         }
     }
     (vendor_name, None)
+}
+
+/// The devices on the USB ports, without the ports of the PC itself.
+pub fn usb() -> Vec<Item> {
+    static NAMES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let names = || {
+        NAMES.get_or_init(|| {
+            ["/usr/share/hwdata/usb.ids", "/usr/share/misc/usb.ids"]
+                .iter()
+                .find_map(|p| std::fs::read(p).ok())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default()
+        })
+    };
+    let mut out = Vec::new();
+    for port in usb_ports() {
+        let dir = Path::new("/sys/bus/usb/devices").join(&port);
+        let text = |f: &str| read(dir.join(f)).filter(|t| !t.is_empty());
+        let (Some(vendor), Some(product)) =
+            (hex_id(dir.join("idVendor")), hex_id(dir.join("idProduct")))
+        else {
+            continue;
+        };
+        let known = || pci_name(names(), vendor, product);
+        let hub = text("bDeviceClass").as_deref() == Some("09");
+        let id = format!("{vendor:04x}:{product:04x}");
+        let name = text("product").or_else(|| known().1);
+        let name = name.unwrap_or_else(|| if hub { "USB hub".into() } else { id.clone() });
+        let mut item = Item::new(format!("usb-{port}"), "usb", name);
+        if let Some(v) = text("manufacturer").or_else(|| known().0) {
+            item.specs.push(Spec::new("vendor", v));
+        }
+        item.specs.push(Spec::new("usb_id", id));
+        item.specs.push(Spec::new("port", port.clone()));
+        if let Some(s) = text("speed").and_then(|s| s.parse::<f64>().ok()) {
+            item.specs.push(Spec::with_unit("usb_speed", s, "Mbit/s"));
+        }
+        if let Some(v) = text("version") {
+            item.specs.push(Spec::new("usb_version", v));
+        }
+        if let Some(p) = text("bMaxPower") {
+            item.specs.push(Spec::new("power", p));
+        }
+        let parts = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+        let drivers: std::collections::BTreeSet<String> = parts
+            .filter(|e| e.file_name().to_string_lossy().contains(':'))
+            .filter_map(|e| std::fs::read_link(e.path().join("driver")).ok())
+            .filter_map(|d| Some(d.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        if !drivers.is_empty() {
+            let drivers: Vec<String> = drivers.into_iter().collect();
+            item.specs.push(Spec::new("driver", drivers.join(", ")));
+        }
+        out.push(item);
+    }
+    out
+}
+
+/// Ports with a device, such as `1-12.1`.
+pub fn usb_ports() -> Vec<String> {
+    let list = std::fs::read_dir("/sys/bus/usb/devices");
+    let mut ports: Vec<String> = (list.into_iter().flatten().flatten())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(|c: char| c.is_ascii_digit()) && !n.contains(':'))
+        .collect();
+    ports.sort();
+    ports
 }
 
 fn hex_id(path: PathBuf) -> Option<u16> {

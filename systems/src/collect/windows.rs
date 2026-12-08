@@ -5,7 +5,7 @@
 //! Not available yet (shown as such, never as 0): temperatures, drive
 //! models and health, fans.
 
-use super::{Battery, Drive, Gpu, GpuValues, Module, Partition, Spec, slug, smbios};
+use super::{Battery, Drive, Gpu, GpuValues, Item, Module, Partition, Spec, slug, smbios};
 use std::sync::Mutex;
 use sysinfo::{DiskKind, Disks};
 
@@ -48,6 +48,64 @@ pub struct GpuSource {
 
 const DISPLAY_CLASS: &str =
     r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+/// The connected USB devices, without the ports of the PC itself.
+pub fn usb() -> Vec<Item> {
+    let mut out = Vec::new();
+    for port in usb_ports() {
+        let key = format!(r"SYSTEM\CurrentControlSet\Enum\{port}");
+        let Ok(k) = windows_registry::LOCAL_MACHINE.open(key) else {
+            continue;
+        };
+        // "@usb.inf,%name%;USB Input Device" holds the name at its end.
+        let text = |n: &str| {
+            let t = k.get_string(n).ok()?;
+            Some(t.rsplit(';').next()?.to_string()).filter(|t| !t.is_empty())
+        };
+        let name = text("FriendlyName").or_else(|| text("DeviceDesc"));
+        let place = port.trim_start_matches(r"USB\");
+        let name = name.unwrap_or_else(|| place.to_string());
+        let mut item = Item::new(format!("usb-{}", place.replace('\\', "-")), "usb", name);
+        for (spec, value) in [
+            ("vendor", text("Mfg")),
+            ("location", text("LocationInformation")),
+            ("driver", text("Service")),
+        ] {
+            item.specs.extend(value.map(|v| Spec::new(spec, v)));
+        }
+        out.push(item);
+    }
+    out
+}
+
+/// Instance ids of the devices that are connected now.
+pub fn usb_ports() -> Vec<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation as dev;
+    let mut out = Vec::new();
+    let Ok(usb) = windows_registry::LOCAL_MACHINE.open(r"SYSTEM\CurrentControlSet\Enum\USB") else {
+        return out;
+    };
+    for model in usb.keys().into_iter().flatten() {
+        // Parts of a device and the ports themselves.
+        if model.contains("&MI_") || !model.starts_with("VID_") {
+            continue;
+        }
+        let Ok(k) = usb.open(&model) else { continue };
+        for instance in k.keys().into_iter().flatten() {
+            let id = format!(r"USB\{model}\{instance}");
+            let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+            let mut node = 0;
+            // SAFETY: `wide` is NUL-terminated and `node` outlives the call.
+            let found = unsafe {
+                dev::CM_Locate_DevNodeW(&mut node, wide.as_ptr(), dev::CM_LOCATE_DEVNODE_NORMAL)
+            };
+            if found == dev::CR_SUCCESS {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
 
 pub fn gpus() -> Vec<Gpu> {
     let Ok(class) = windows_registry::LOCAL_MACHINE.open(DISPLAY_CLASS) else {

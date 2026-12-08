@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 /// Runs a program without a terminal and returns its output. English
 /// output; a question is answered with no.
-fn run(program: &str, args: &[&str], seconds: u64) -> Result<String, String> {
+pub(crate) fn run(program: &str, args: &[&str], seconds: u64) -> Result<String, String> {
     let mut child = Command::new(program)
         .args(args)
         .env("LC_ALL", "C.UTF-8")

@@ -53,6 +53,7 @@ pub struct Monitor {
     menu: (Option<Instant>, Vec<collect::apps::MenuApp>),
     /// The running programs, also those that are not watched.
     groups: Vec<Group>,
+    usb: Vec<String>,
     /// Programs that automations refer to.
     used: BTreeSet<String>,
     /// Open run of each running program: id in the history.
@@ -130,6 +131,7 @@ impl Monitor {
             assigned: HashMap::new(),
             menu: (None, Vec::new()),
             groups: Vec::new(),
+            usb: collect::usb_ports(),
             used: BTreeSet::new(),
             runs: BTreeMap::new(),
             seen: BTreeSet::new(),
@@ -764,6 +766,10 @@ impl Monitor {
     /// change is logged.
     fn check_drives(&mut self, clients: &Clients) {
         let (added, removed) = self.collector.refresh_drives();
+        let ports = collect::usb_ports();
+        if std::mem::replace(&mut self.usb, ports.clone()) != ports {
+            clients.notify("hardware-changed", json!({}));
+        }
         if added.is_empty() && removed.is_empty() {
             return;
         }
@@ -897,7 +903,7 @@ impl Monitor {
         let items: Vec<Value> = self
             .items()
             .into_iter()
-            .filter(|i| i.kind != "sensors")
+            .filter(|i| i.kind != "sensors" && i.kind != "usb")
             .map(|i| {
                 let parts: Vec<Value> = i
                     .children

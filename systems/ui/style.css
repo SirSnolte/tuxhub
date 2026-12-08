@@ -376,9 +376,11 @@ wa-icon.app-icon {
   flex: 1 1 24rem;
   max-width: 60ch;
 }
+#log-files::part(content),
 #background::part(content) {
   padding: 0;
 }
+#log-files .list,
 #background .list {
   border-width: var(--wa-border-width-s) 0 0;
   border-radius: 0;
@@ -886,7 +888,7 @@ button.tree-name:enabled,
   flex: 1 1 14rem;
 }
 .explore-tools wa-select {
-  flex: 0 1 11rem;
+  flex: 0 1 14rem;
 }
 .way {
   display: flex;
@@ -949,6 +951,26 @@ button.tree-name:enabled,
 .map-tile.space-media { background: var(--wa-color-pink-40); }
 .map-tile.space-caches { background: var(--wa-color-yellow-40); }
 .map-tile.space-system { background: var(--wa-color-gray-40); }
+
+/* Logs */
+.log {
+  box-sizing: border-box;
+  height: 60vh;
+  min-height: 300px;
+  margin: 0;
+  padding: var(--wa-space-s);
+  overflow: auto;
+  border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  font: var(--wa-font-size-xs) / 1.6 var(--wa-font-family-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.log .bad {
+  color: var(--wa-color-danger-on-quiet);
+}
 
 /* Search results */
 .list {

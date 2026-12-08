@@ -187,6 +187,8 @@ function render() {
   renderSettings();
   renderOverview();
   renderHardwareList();
+  renderLogs();
+  if (logs.id && route()[1]?.startsWith("log:")) renderLog();
   if (hw.detail) renderDetail();
   if (cl.result && currentPage() === "cleanup") renderCleanup();
   renderPrograms();
