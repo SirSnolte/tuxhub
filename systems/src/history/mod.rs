@@ -181,6 +181,22 @@ impl History {
         }
     }
 
+    /// Adds to a sum of the open minute, such as transferred bytes.
+    pub fn add(&mut self, subject: &str, metric: &str, value: f64) {
+        let key = (subject.to_string(), metric.to_string());
+        let a = self.acc.entry(key).or_default();
+        a.sum += value;
+        a.max = a.sum;
+        // The "mean" of one value is the sum.
+        a.count = 1;
+    }
+
+    /// The total of what `add` got since `from_ms`.
+    pub fn total_since(&self, subject: &str, metric: &str, from_ms: i64) -> f64 {
+        let open = self.acc.get(&(subject.to_string(), metric.to_string()));
+        self.sum_since(subject, metric, from_ms) + open.map_or(0.0, |a| a.sum)
+    }
+
     /// Marks a gap, after the PC slept: no line is drawn across it.
     pub fn gap(&mut self, ts_ms: i64) {
         for ring in self.ring.values_mut() {
@@ -620,5 +636,21 @@ mod tests {
         h.close();
         h.reopen(T0);
         assert_eq!(h.events(5, None).len(), 1);
+    }
+
+    /// A short transfer counts its bytes, not a whole minute at its speed.
+    #[test]
+    fn transferred_bytes_add_up() {
+        let dir = std::env::temp_dir().join(format!("tuxhub-systems-sum-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = History::open(&dir.join("h.sqlite"), T0);
+        h.add("prog:a", "rx_bytes", 30.0);
+        h.add("prog:a", "rx_bytes", 20.0);
+        assert_eq!(h.total_since("prog:a", "rx_bytes", T0 - MINUTE_MS), 50.0);
+        h.flush();
+        h.add("prog:a", "rx_bytes", 5.0);
+        assert_eq!(h.total_since("prog:a", "rx_bytes", T0 - MINUTE_MS), 55.0);
+        drop(h);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

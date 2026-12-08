@@ -28,6 +28,9 @@ use std::time::{Duration, Instant};
 /// How long entries can be deleted after the analysis or the last use.
 const FRESH: Duration = Duration::from_secs(30 * 60);
 const PAGE: usize = 200;
+/// Entry numbers start at a new multiple for every analysis, so an old
+/// number can never mean another file.
+const NUMBERS: usize = 10_000_000;
 
 /// Groups in the order of their level; `safe` is the one-click cleanup.
 fn tier(group: &str) -> &'static str {
@@ -35,6 +38,18 @@ fn tier(group: &str) -> &'static str {
         "safe" => "safe",
         "files" | "duplicates" | "apps" => "personal",
         _ => "review",
+    }
+}
+
+impl Analysis {
+    fn number(&self, position: usize) -> usize {
+        self.id as usize * NUMBERS + position
+    }
+
+    /// An entry by its number, with its position.
+    fn entry(&self, number: usize) -> Option<(usize, Item)> {
+        let position = number.checked_sub(self.number(0))?;
+        Some((position, self.items.get(position)?.clone()?))
     }
 }
 
@@ -62,6 +77,8 @@ struct State {
     last: Option<Value>,
     error: Option<String>,
     next: u64,
+    /// When the interfaces heard about the progress last.
+    told: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -84,7 +101,16 @@ impl Shared {
     }
 
     fn progress(&self, share: f64) {
-        self.lock().progress = share.clamp(0.0, 0.99);
+        let mut s = self.lock();
+        s.progress = share.clamp(0.0, 0.99);
+        // Some jobs report thousands of steps per second.
+        if s.told
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+        {
+            return;
+        }
+        s.told = Some(Instant::now());
+        drop(s);
         self.tell();
     }
 }
@@ -171,7 +197,9 @@ impl Cleanup {
                     if shared.stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    if let Ok(a) = fresh(&mut s, &json!({ "scan_id": id })) {
+                    // The search itself may take longer than `FRESH`.
+                    if let Some(a) = s.analysis.as_mut().filter(|a| id == json!(a.id)) {
+                        a.used_at = Instant::now();
                         add_duplicates(a, sets);
                     }
                 })
@@ -270,6 +298,7 @@ impl Cleanup {
         let running = Running::now();
         let mut s = self.shared.lock();
         let a = fresh(&mut s, params)?;
+        let first = a.number(0);
         let group = params["group"].as_str().unwrap_or_default();
         let mut list: Vec<(usize, &Item)> = a
             .items
@@ -293,7 +322,7 @@ impl Cleanup {
             .take(PAGE)
             .map(|(n, i)| {
                 json!({
-                    "id": n,
+                    "id": first + n,
                     "name": i.name,
                     "hint": i.hint,
                     "path": i.path.as_deref().map(display),
@@ -320,8 +349,9 @@ impl Cleanup {
             }
             let mut chosen = Vec::new();
             for &n in &ids {
-                let item = a.items.get(n).cloned().flatten();
-                let item = item.ok_or_else(|| live::on_field("ids", "unknown entry"))?;
+                let (n, item) = a
+                    .entry(n)
+                    .ok_or_else(|| live::on_field("ids", "unknown entry"))?;
                 if item.group == "apps" {
                     return Err(live::on_field("ids", "apps are uninstalled one by one"));
                 }
@@ -332,7 +362,7 @@ impl Cleanup {
                 .items
                 .iter()
                 .enumerate()
-                .filter(|(n, _)| !ids.contains(n))
+                .filter(|(n, _)| !ids.contains(&a.number(*n)))
                 .filter_map(|(_, i)| i.clone().filter(|i| i.set.is_some()))
                 .collect();
             (a.drive.clone(), a.mount.clone(), chosen, spare)
@@ -351,7 +381,7 @@ impl Cleanup {
         let (drive, mount, n, item) = {
             let mut s = self.shared.lock();
             let a = fresh(&mut s, params)?;
-            let found = number.and_then(|n| Some((n, a.items.get(n)?.clone()?)));
+            let found = number.and_then(|n| a.entry(n));
             let (n, item) = found.ok_or_else(|| live::on_field("id", "unknown entry"))?;
             (a.drive.clone(), a.mount.clone(), n, item)
         };
@@ -534,9 +564,10 @@ fn remove(mount: &Path, chosen: &[(usize, Item)], mut spare: Vec<Item>, shared: 
     if !system.is_empty() && !shared.stop.load(Ordering::Relaxed) {
         let actions: Vec<&str> = system.iter().map(|s| s.1).collect();
         let result = outside::clean_system(&actions);
-        for (n, _, item) in system {
+        for (n, action, item) in system {
             match &result {
-                Ok(()) => {
+                Ok(failed) if failed.contains(&action) => report.skip(&item.name, 1, "failed"),
+                Ok(_) => {
                     report.freed += item.size.unwrap_or(0);
                     report.done.push((n, item.size.unwrap_or(0)));
                 }
@@ -620,7 +651,7 @@ fn finish(shared: &Shared, report: Report, before: Space, after: Space) {
         return;
     };
     a.space = after;
-    let mut paths = Vec::new();
+    let mut paths = std::collections::HashSet::new();
     for (n, size) in report.done {
         if let Some(item) = a.items[n].take() {
             if let Some(c) = item.cat.and_then(|c| a.categories.get_mut(&c)) {
@@ -666,6 +697,8 @@ fn finish(shared: &Shared, report: Report, before: Space, after: Space) {
 
 struct Process {
     name: String,
+    /// First words of the command, without folders.
+    words: Vec<String>,
     exe: Option<PathBuf>,
     /// Working folder, for build tools.
     cwd: Option<PathBuf>,
@@ -694,9 +727,17 @@ impl Running {
                     let cwd = (cfg!(unix) && tool)
                         .then(|| std::fs::read_link(format!("/proc/{}/cwd", p.pid)).ok())
                         .flatten();
+                    let words = p.cmd.split_whitespace().take(3);
+                    let words = words
+                        .filter_map(|w| w.rsplit(['/', '\\']).next())
+                        .map(str::to_lowercase)
+                        .collect();
+                    // Scanned paths on Windows start with `\\?\`.
+                    let long = if cfg!(windows) { r"\\?\" } else { "" };
                     Process {
                         name,
-                        exe: p.exe.map(PathBuf::from),
+                        words,
+                        exe: p.exe.map(|e| PathBuf::from(format!("{long}{e}"))),
                         cwd,
                         flatpak: p.flatpak,
                     }
@@ -722,6 +763,14 @@ impl Running {
         for p in &self.0 {
             let by_name = item.block.iter().any(|b| match &p.flatpak {
                 Some(f) => f == b,
+                None if b.starts_with("tool:") => {
+                    let tool = &b["tool:".len()..];
+                    // "pip3.14" and "npm-cli.js" as well, but not "npmfoo".
+                    p.words.iter().any(|w| {
+                        w.strip_prefix(tool)
+                            .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
+                    })
+                }
                 None => {
                     let b = b.to_lowercase();
                     let file = p.exe.as_deref().and_then(Path::file_stem);
@@ -741,7 +790,14 @@ impl Running {
             {
                 let used = roots.iter().any(|r| {
                     let project = r.path.parent().unwrap_or(&r.path);
-                    p.exe.as_ref().is_some_and(|e| e.starts_with(&r.path))
+                    // Windows does not tell the working folder.
+                    let tool = if r.path.ends_with("target") {
+                        ["cargo", "rustc"].contains(&p.name.as_str())
+                    } else {
+                        p.name == "node"
+                    };
+                    (cfg!(windows) && tool)
+                        || p.exe.as_ref().is_some_and(|e| e.starts_with(&r.path))
                         || p.cwd.as_ref().is_some_and(|c| c.starts_with(project))
                 });
                 if used {
@@ -806,13 +862,24 @@ mod mounts {
             .map(|(_, s)| s.as_str())
     }
 
-    /// Mount points of the system itself are not looked through.
+    /// Mount points of the system itself are not looked through. Other
+    /// drives may be mounted in a home folder or in `/var/mnt`.
     pub fn is_system(p: &Path) -> bool {
-        const SYSTEM: [&str; 13] = [
-            "/home", "/usr", "/var", "/boot", "/efi", "/nix", "/opt", "/sysroot", "/ostree",
-            "/etc", "/root", "/tmp", "/srv",
+        const WITH_CONTENT: [&str; 9] = [
+            "/usr", "/boot", "/efi", "/nix", "/sysroot", "/ostree", "/etc", "/root", "/var",
         ];
-        p == Path::new("/") || SYSTEM.iter().any(|s| p.starts_with(s))
+        const ALONE: [&str; 7] = [
+            "/",
+            "/home",
+            "/opt",
+            "/tmp",
+            "/srv",
+            "/var/home",
+            "/var/mnt",
+        ];
+        let data = p.starts_with("/var/mnt") || p.starts_with("/var/home");
+        ALONE.iter().any(|s| p == Path::new(s))
+            || (!data && WITH_CONTENT.iter().any(|s| p.starts_with(s)))
     }
 }
 
@@ -820,7 +887,10 @@ mod mounts {
 fn folders(mount: &Path, places: &Places) -> Vec<(PathBuf, Cat)> {
     let mut out: Vec<(PathBuf, Cat)> = Vec::new();
     let mut add = |p: &Path, cat| {
-        if p.is_dir() && !out.iter().any(|(o, _)| p.starts_with(o)) {
+        let dev = |p: &Path| std::fs::metadata(p).map(|m| fs::device(p, &m)).ok();
+        // Another file system inside a folder is not entered from there.
+        let covered = |o: &Path| p.starts_with(o) && dev(p) == dev(o);
+        if p.is_dir() && !out.iter().any(|(o, _)| covered(o)) {
             out.push((p.to_path_buf(), cat));
         }
     };

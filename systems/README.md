@@ -204,7 +204,8 @@ asked for it. Windows asks for administrator rights once (UAC).
 
 ### Not on Windows yet
 
-Data usage, do not disturb, tuxhub tools, temperatures and drive health.
+Data usage and what each program sends and receives, do not disturb, tuxhub
+tools, temperatures and drive health.
 
 ## Building
 

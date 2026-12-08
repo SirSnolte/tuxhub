@@ -31,7 +31,7 @@ const cl = {
   // Drives that were analyzed without being asked to, once per visit.
   started: new Set(),
   // What the open dialog deletes.
-  pending: [],
+  pending: null,
 };
 
 function cleanupPart(id = cl.drive) {
@@ -92,6 +92,13 @@ async function refreshCleanup() {
   const drive = cl.drive;
   const result = await cleanupCall("result", { drive });
   if (drive !== cl.drive) return;
+  // A selection belongs to the analysis it was made in.
+  if (result.analysis?.id !== cl.result?.analysis?.id) {
+    cl.chosen.clear();
+    cl.items = [];
+    $("cleanup-dialog").open = false;
+    $("uninstall-dialog").open = false;
+  }
   cl.result = result;
   const stale = !result.analysis || result.analysis.expired;
   if (stale && !result.job && !result.error && !cl.started.has(drive) && cleanupMounted()) {
@@ -135,7 +142,7 @@ tuxhub.on("cleanup-changed", (c) => {
 
 // Shows what goes and what that means. `items` all come from the analysis.
 function askDelete(items, personal) {
-  cl.pending = items.map((i) => i.id);
+  cl.pending = { scan_id: cl.result.analysis.id, ids: items.map((i) => i.id) };
   const size = fmtBytes(totalSize(items));
   const dialog = $("cleanup-dialog");
   const shown = items.slice(0, personal ? 5 : 12);
@@ -156,7 +163,7 @@ function askDelete(items, personal) {
 $("cleanup-confirm").addEventListener("click", async () => {
   $("cleanup-dialog").open = false;
   try {
-    await cleanupCall("delete", { scan_id: cl.result.analysis.id, ids: cl.pending });
+    await cleanupCall("delete", cl.pending);
     cl.chosen.clear();
     await refreshCleanup();
   } catch (e) {

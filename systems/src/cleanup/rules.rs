@@ -57,7 +57,8 @@ pub struct Rule {
     /// Only what is inside is deleted.
     pub roots: Vec<PathBuf>,
     pub min_age: Option<Duration>,
-    /// Programs (names or Flatpak ids) that must be closed first.
+    /// Programs (names or Flatpak ids) that must be closed first. `tool:`
+    /// also finds scripts such as `npm install` and `python -m pip`.
     pub block: Vec<String>,
 }
 
@@ -142,7 +143,7 @@ pub fn rules(p: &Places, mount: &Path) -> Vec<Rule> {
         vec![p.cache.join("thumbnails")],
     ));
     let mut pip = rule("safe", "pip", "downloads", vec![p.cache.join("pip")]);
-    pip.block = vec!["pip".into()];
+    pip.block = vec!["tool:pip".into()];
     out.push(pip);
     let mut npm = rule(
         "safe",
@@ -150,7 +151,7 @@ pub fn rules(p: &Places, mount: &Path) -> Vec<Rule> {
         "downloads",
         vec![p.home.join(".npm/_cacache")],
     );
-    npm.block = vec!["npm".into()];
+    npm.block = vec!["tool:npm".into()];
     out.push(npm);
     let shaders = ["mesa_shader_cache", "mesa_shader_cache_db", "nvidia"];
     let shaders = shaders.map(|s| p.cache.join(s)).to_vec();
@@ -204,7 +205,7 @@ pub fn rules(p: &Places, _mount: &Path) -> Vec<Rule> {
     temp.min_age = Some(Duration::from_secs(7 * 86400));
     out.push(temp);
     let mut pip = rule("safe", "pip", "downloads", vec![l.join(r"pip\Cache")]);
-    pip.block = vec!["pip".into()];
+    pip.block = vec!["tool:pip".into()];
     out.push(pip);
     let mut npm = rule(
         "safe",

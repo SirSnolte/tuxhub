@@ -379,6 +379,30 @@ fn only_entries_of_a_fresh_analysis_can_be_deleted() {
 }
 
 #[test]
+fn numbers_of_an_older_analysis_never_mean_another_file() {
+    let mut s = Setup::new("clean-stale", |h| fill(&h.join("a.iso"), 1, 101 * MB));
+    let old = s.items("files")[0]["id"].clone();
+    std::fs::rename(s.home.join("a.iso"), s.home.join("thesis.mkv")).unwrap();
+    s.scan();
+    let scan_id = s.id();
+    let params = json!({ "scan_id": scan_id, "ids": [old] });
+    assert_eq!(s.call("delete", params).unwrap_err()["field"], json!("ids"));
+    assert!(s.home.join("thesis.mkv").exists());
+}
+
+#[test]
+fn a_running_install_protects_the_npm_cache() {
+    let mut s = Setup::new("clean-npm", |h| fill(&h.join(".npm/_cacache/x"), 1, MB));
+    // npm names its process after the command.
+    let run = std::process::Command::new("bash")
+        .args(["-c", "exec -a 'npm install' sleep 30"])
+        .spawn();
+    let _guard = Guard(run.unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(s.items("safe")[0]["blocked"], json!("npm"));
+}
+
+#[test]
 fn a_running_program_protects_its_cache() {
     let mut s = Setup::new("clean-run", |h| {
         fill(&h.join(".cache/google-chrome/Default/Cache/data"), 1, MB);

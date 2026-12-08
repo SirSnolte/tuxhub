@@ -355,9 +355,11 @@ fn script(action: &str) -> Option<&'static str> {
     Some(match action {
         "packages" => {
             "if [ ! -e /system-update ] && [ ! -L /system-update ] && [ ! -e /var/lib/PackageKit/prepared-update ]; then
-  [ ! -d /var/cache/PackageKit ] || find /var/cache/PackageKit -xdev -type f -name '*.rpm' -delete
-  if [ -x /usr/bin/dnf ]; then /usr/bin/dnf -q clean packages; fi
-  if [ -x /usr/bin/apt-get ]; then /usr/bin/apt-get clean; fi
+  if [ -d /var/cache/PackageKit ]; then /usr/bin/find /var/cache/PackageKit -xdev -type f -name '*.rpm' -delete || exit 1; fi
+  if [ -x /usr/bin/dnf ]; then /usr/bin/dnf -q clean packages || exit 1; fi
+  if [ -x /usr/bin/apt-get ]; then /usr/bin/apt-get clean || exit 1; fi
+else
+  exit 1
 fi
 "
         }
@@ -372,21 +374,41 @@ done
     })
 }
 
-/// Cleans up data of the system. Asks for the password once.
+/// Exit code of the script when every action worked; each failed one adds
+/// its bit. Far from the codes of pkexec (126, 127) and the shell.
 #[cfg(unix)]
-pub fn clean_system(actions: &[&str]) -> Result<(), String> {
-    let text: String = actions.iter().filter_map(|a| script(a)).collect();
+const DONE: i32 = 32;
+
+#[cfg(unix)]
+fn combined(actions: &[&str]) -> String {
+    let parts = actions.iter().enumerate().filter_map(|(n, a)| {
+        let text = script(a)?;
+        Some(format!("(\n{text}) || code=$((code + {}))\n", 1 << n))
+    });
+    parts.collect()
+}
+
+/// Cleans up data of the system. Asks for the password once. Returns the
+/// actions that did not work.
+#[cfg(unix)]
+pub fn clean_system<'a>(actions: &[&'a str]) -> Result<Vec<&'a str>, String> {
+    let text = combined(actions);
     if text.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let status = Command::new("/usr/bin/pkexec")
-        .args(["/bin/sh", "-c", &format!("{text}exit 0")])
+        .args(["/bin/sh", "-c", &format!("code={DONE}\n{text}exit $code")])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .status()
         .map_err(|_| "failed")?;
     match status.code() {
-        Some(0) => Ok(()),
+        Some(code) if (DONE..DONE + 8).contains(&code) => Ok(actions
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| (code - DONE) & (1 << n) != 0)
+            .map(|(_, a)| *a)
+            .collect()),
         // Closed the dialog, or the password was wrong.
         Some(126 | 127) => Err("cancelled".into()),
         _ => Err("failed".into()),
@@ -394,9 +416,9 @@ pub fn clean_system(actions: &[&str]) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-pub fn clean_system(actions: &[&str]) -> Result<(), String> {
+pub fn clean_system<'a>(actions: &[&'a str]) -> Result<Vec<&'a str>, String> {
     if !actions.contains(&"components") {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let dism = system_folder().ok_or("failed")?.join("Dism.exe");
     crate::platform::run_elevated_for(
@@ -404,6 +426,7 @@ pub fn clean_system(actions: &[&str]) -> Result<(), String> {
         "/Online /Cleanup-Image /StartComponentCleanup /Quiet /NoRestart",
         3600,
     )
+    .map(|()| Vec::new())
     .map_err(|_| "cancelled".into())
 }
 
@@ -486,12 +509,12 @@ mod tests {
     fn root_commands_are_a_fixed_list() {
         for a in ["packages", "journal", "snaps"] {
             let ok = Command::new("sh")
-                .args(["-n", "-c", script(a).unwrap()])
+                .args(["-n", "-c", &combined(&[a])])
                 .status();
             assert!(ok.unwrap().success(), "{a}");
         }
         assert_eq!(script("packages; rm -rf /"), None);
-        assert_eq!(clean_system(&["other"]), Ok(()));
+        assert_eq!(clean_system(&["other"]), Ok(Vec::new()));
     }
 
     #[test]

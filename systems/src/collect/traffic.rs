@@ -33,6 +33,8 @@ pub struct Meter {
     /// Process of each socket; `None` when it belongs to none of `pids`.
     owners: HashMap<u64, Option<u32>>,
     pids: HashSet<u32>,
+    /// Time the last rates cover.
+    pub seconds: f64,
 }
 
 impl Meter {
@@ -57,7 +59,10 @@ impl Meter {
         }
         self.pids = pids;
         let out = match seconds {
-            Some(s) => self.rates(&sockets, s.max(0.1)),
+            Some(s) => {
+                self.seconds = s.max(0.1);
+                self.rates(&sockets, self.seconds)
+            }
             None => HashMap::new(),
         };
         self.last = sockets

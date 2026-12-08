@@ -177,6 +177,16 @@ impl Monitor {
                 own.filter(|p| programs.contains(p)).collect()
             };
             self.flow = self.meter.sample(pids);
+            let seconds = self.meter.seconds;
+            for (p, t) in self.programs.iter().zip(&self.totals) {
+                let (rx, tx) = self.flow_of(t);
+                for (metric, rate) in [("rx_bytes", rx), ("tx_bytes", tx)] {
+                    if rate > 0.0 {
+                        let subject = format!("prog:{}", p.id);
+                        self.history.add(&subject, metric, rate * seconds);
+                    }
+                }
+            }
         }
         let flows: Vec<(f64, f64)> = self.totals.iter().map(|t| self.flow_of(t)).collect();
         for ((p, t), (rx, tx)) in self.programs.iter().zip(&self.totals).zip(flows) {
@@ -476,10 +486,9 @@ impl Monitor {
             "per_day": self.history.runtime_per_day(id, now, 7, offset),
             "events": self.history.events(20, Some(&format!("prog:{id}"))),
             "resolved": self.rules[i],
-            // Means per second of each minute, so times 60.
             "today": {
-                "rx": self.history.sum_since(&format!("prog:{id}"), "rx", Self::today()) * 60.0,
-                "tx": self.history.sum_since(&format!("prog:{id}"), "tx", Self::today()) * 60.0,
+                "rx": self.history.total_since(&format!("prog:{id}"), "rx_bytes", Self::today()),
+                "tx": self.history.total_since(&format!("prog:{id}"), "tx_bytes", Self::today()),
             },
         }))
     }

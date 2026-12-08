@@ -308,6 +308,14 @@ mod unix {
         Ok(list)
     }
 
+    fn is_recent(s: &libc::stat, min_age: Option<Duration>) -> bool {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let age = now
+            .map_or(0, |n| n.as_secs())
+            .saturating_sub(s.st_mtime.max(0) as u64);
+        min_age.is_some_and(|m| age <= m.as_secs())
+    }
+
     /// Returns whether the folder is empty now.
     fn empty(
         dir: OwnedFd,
@@ -340,16 +348,14 @@ mod unix {
                         return Err(io::Error::other("nested too deeply"));
                     }
                     let sub = open_at(dir.as_raw_fd(), &name)?;
-                    if !empty(sub, dev, min_age, stop, depth + 1, out) {
+                    // Emptying a folder changes its time: look before.
+                    let recent = is_recent(&s, min_age);
+                    if !empty(sub, dev, min_age, stop, depth + 1, out) || recent {
                         return Ok(false);
                     }
                     return unlink_at(&dir, &name, true).map(|()| true);
                 }
-                let age = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |n| n.as_secs())
-                    .saturating_sub(s.st_mtime.max(0) as u64);
-                if min_age.is_some_and(|m| age <= m.as_secs()) {
+                if is_recent(&s, min_age) {
                     return Ok(false);
                 }
                 unlink_at(&dir, &name, false)?;
@@ -553,7 +559,12 @@ mod windows {
             }
             let p = e.path();
             let result = std::fs::symlink_metadata(&p).and_then(|m| {
+                // Emptying a folder changes its time: look before.
+                let recent = min_age.is_some_and(|a| !is_older(&m, a));
                 if is_link(&m) {
+                    if recent {
+                        return Ok(false);
+                    }
                     // Removes the link, not what it points to.
                     return if m.is_dir() || m.file_attributes() & w::FILE_ATTRIBUTE_DIRECTORY != 0 {
                         std::fs::remove_dir(&p)
@@ -566,12 +577,12 @@ mod windows {
                     if depth >= MAX_DEPTH {
                         return Err(io::Error::other("nested too deeply"));
                     }
-                    if !empty(&p, None, min_age, stop, depth + 1, out) {
+                    if !empty(&p, None, min_age, stop, depth + 1, out) || recent {
                         return Ok(false);
                     }
                     return std::fs::remove_dir(&p).map(|()| true);
                 }
-                if min_age.is_some_and(|a| !is_older(&m, a)) {
+                if recent {
                     return Ok(false);
                 }
                 std::fs::remove_file(&p)?;
