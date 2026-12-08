@@ -154,7 +154,6 @@ tuxhub.on("cleanup-changed", (c) => {
 // Shows what goes and what that means. `items` all come from the analysis.
 function askDelete(items, personal, text = t(personal ? "cleanup.ask.personal" : "cleanup.ask.safe")) {
   cl.pending = { scan_id: cl.result.analysis.id, ids: items.map((i) => i.id) };
-  cl.picked = items.some((i) => i.group === "picked");
   const size = fmtBytes(totalSize(items));
   const dialog = $("cleanup-dialog");
   const shown = items.slice(0, personal ? 5 : 12);
@@ -371,11 +370,10 @@ function categoryPage(cat) {
 
 function drivePage(part) {
   const a = cl.result?.analysis;
-  // The result of a deletion in the tree is shown next to the tree.
-  const out = [clBack("#cleanup"), spaceCard(part), cl.picked ? null : lastResult(), jobCard()];
+  const out = [clBack("#cleanup"), spaceCard(part), lastResult(), jobCard()];
   if (!a || cl.result.job || a.expired) return out;
   if (a.read_only) out.push(el("wa-callout", { variant: "warning", textContent: t("cleanup.readonly") }));
-  out.push(heroCard(a));
+  out.push(explorer(), heroCard(a));
   const review = a.groups.filter((g) => g.tier === "review").sort((x, y) => y.size + y.blocked - x.size - x.blocked);
   if (review.length) out.push(el("h2", { textContent: t("cleanup.suggestions") }), el("div", { className: "list" }, ...review.map((g) => groupRow(g))));
   out.push(
@@ -383,8 +381,6 @@ function drivePage(part) {
     el("div", { className: "list" }, ...categoryOrder(a).map((c) => categoryRow(a, c))),
     el("h2", { textContent: t("cleanup.browse") }),
     el("div", { className: "list" }, ...BROWSE.map((id) => groupRow(a.groups.find((g) => g.id === id), id))),
-    cl.picked ? lastResult() : null,
-    explorer(),
     el("div", {}, clButton(t("cleanup.again"), startScan, { appearance: "plain", size: "s" })),
   );
   return out;
