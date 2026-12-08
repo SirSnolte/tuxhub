@@ -59,7 +59,12 @@ pub fn find(
     mut progress: impl FnMut(f64),
 ) -> Vec<Vec<PersonalFile>> {
     let mut sizes: HashMap<u64, Vec<&PersonalFile>> = HashMap::new();
-    for f in files {
+    let mut seen = std::collections::HashSet::new();
+    // Two names of one file are no duplicates.
+    for f in files
+        .iter()
+        .filter(|f| seen.insert((f.ident.dev, f.ident.ino)))
+    {
         sizes.entry(f.ident.len).or_default().push(f);
     }
     sizes.retain(|_, v| v.len() > 1);

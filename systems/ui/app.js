@@ -1,12 +1,12 @@
 // Interface of Systems. It runs inside tuxhub and in the tool's own window;
 // both provide window.tuxhub. All state lives in the background service,
 // which notifies every open interface about changes. Texts are in
-// strings.js, shared helpers in core.js, the pages in hardware.js and
-// programs.js and automations.js; this file routes and starts.
+// strings.js, shared helpers in core.js, the pages in hardware.js,
+// cleanup.js, programs.js and automations.js; this file routes and starts.
 
 "use strict";
 
-const PAGES = ["overview", "programs", "hardware", "automations", "settings"];
+const PAGES = ["overview", "programs", "hardware", "cleanup", "automations", "settings"];
 const SETTINGS = ["sample_interval_ms", "history_days", "start_at_login"];
 
 function translate() {
@@ -44,7 +44,7 @@ function showPage() {
   $("automations-page").hidden = page === "automations" && Boolean(sub);
   $("automation-detail").hidden = !(page === "automations" && sub);
   for (const a of document.querySelectorAll(".sidebar a")) {
-    if (a.dataset.page === page && !query) a.setAttribute("aria-current", "page");
+    if (a.dataset.page === (page === "cleanup" ? "hardware" : page) && !query) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
   if (query) renderResults(query);
@@ -58,6 +58,7 @@ async function loadPage() {
     if (page === "overview") await loadOverview();
     if (page === "hardware") await loadHardware(sub);
     if (page === "programs") await loadPrograms(sub);
+    if (page === "cleanup") await loadCleanup(sub);
     if (page === "automations") await loadAutomations(sub);
     if (page === "settings") await renderHelper();
     if (page !== "hardware" && page !== "programs") closeGraph();
@@ -159,6 +160,7 @@ function render() {
   renderOverview();
   renderHardwareList();
   if (hw.detail) renderDetail();
+  if (cl.result && currentPage() === "cleanup") renderCleanup();
   renderProgramList();
   renderAutomationList();
   if (auto.edit && currentPage() === "automations") renderEditor();

@@ -4,6 +4,18 @@ All notable changes are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- Clean up drives: a bar shows what uses the space, one click frees caches
+  that programs create again, and suggestions cover build folders, container
+  images, app caches, shaders, the trash, unused Flatpak runtimes and data of
+  the system (asks for the password).
+- Look through games and apps, large and old files, and duplicates. Nothing is
+  preselected, and one copy of a duplicate always stays.
+- `tuxhub-systems cleanup` prints the analysis without deleting anything.
+
 ## [0.1.0] - 2026-12-08
 
 First release.

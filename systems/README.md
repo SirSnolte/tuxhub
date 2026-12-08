@@ -39,7 +39,7 @@ Systems is part of the [tuxhub](https://github.com/SirSnolte/tuxhub) family
 of tools. It runs on Linux and Windows, on its own and inside tuxhub, with the
 same interface and the same state.
 
-> **Windows is new:** 0.1.0 is the first release. The Windows version passes
+> **Windows is new:** Systems is still young. The Windows version passes
 > its automated tests, but has had little use on real PCs so far. Some values
 > are [not available on Windows yet](#not-on-windows-yet).
 
@@ -80,6 +80,14 @@ same interface and the same state.
       ping monitor you add yourself.
     </td>
   </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>🧹 Clean up drives</h3>
+      See what uses the space. Free caches with one click, then look through
+      build folders, large files and duplicates. Nothing personal is ever
+      preselected.
+    </td>
+  </tr>
 </table>
 
 ## Installation
@@ -117,6 +125,7 @@ open window.
 | `tuxhub-systems` | Open the window |
 | `tuxhub-systems status` | Show whether the service runs |
 | `tuxhub-systems specs [--json]` | Print the specs of this PC: system, mainboard, processor, graphics, memory modules, drives, network, sensors |
+| `tuxhub-systems cleanup` | Show what uses the space of your home drive, without deleting anything |
 | `tuxhub-systems programs list` / `add <file>` | List programs, or add one by its program file or menu entry |
 | `tuxhub-systems automations list` / `run <id>` | List automations, or run one |
 | `tuxhub-systems helper setup` / `status` / `remove` | Manage the helper for network rules |

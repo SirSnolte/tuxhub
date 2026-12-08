@@ -2,7 +2,9 @@
 //! the system. Systems never deletes their folders itself but asks them to.
 
 use super::rules;
-use super::scan::{Cat, Item, Kind, unit};
+#[cfg(unix)]
+use super::scan::Cat;
+use super::scan::{Item, Kind, unit};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -310,7 +312,12 @@ pub fn system() -> Vec<Item> {
     .into_iter()
     .filter(|(_, size)| *size >= 10 << 20)
     .map(|(action, size)| {
-        let mut item = unit("system", action.into(), action, Kind::System(action));
+        let hint = if action == "packages" {
+            "downloads"
+        } else {
+            action
+        };
+        let mut item = unit("system", action.into(), hint, Kind::System(action));
         item.size = Some(size);
         if action == "packages" && update_waits() {
             item.block = vec!["system-update".into()];

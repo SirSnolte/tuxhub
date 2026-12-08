@@ -196,6 +196,21 @@ function tile(item) {
   );
 }
 
+// The cleanup page of a partition (`part-sda1`).
+function cleanupLink(id) {
+  return `#cleanup/${id.replace(/^part-/, "")}`;
+}
+
+function cleanupButton(part) {
+  return el("wa-button", { href: cleanupLink(part.id), appearance: "outlined", size: "s" }, el("wa-icon", { slot: "start", src: "icons/sparkles.svg", ariaHidden: "true" }), t("cleanup.open.page"));
+}
+
+// A drive bar with the way to its cleanup.
+function partitionRow(part, connected) {
+  const bar = partitionBar(part, connected);
+  return connected && specValue(part, "mount") ? el("div", { className: "bar-row" }, bar, cleanupButton(part)) : bar;
+}
+
 // A bar of used and free space of a partition.
 function partitionBar(part, connected) {
   const total = specValue(part, "size") ?? 0;
@@ -228,7 +243,7 @@ function renderOverview() {
         "wa-callout",
         { variant: "warning" },
         el("wa-icon", { slot: "icon", src: "icons/triangle-alert.svg", ariaHidden: "true" }),
-        el("a", { href: `#hardware/${w.item}`, textContent: warningText(w) }),
+        el("a", { href: w.kind === "low-space" ? cleanupLink(w.item) : `#hardware/${w.item}`, textContent: warningText(w) }),
       ),
     ),
   );
@@ -237,7 +252,7 @@ function renderOverview() {
   const bars = [];
   for (const d of o.items.filter((i) => i.kind === "drive")) {
     for (const p of d.partitions) {
-      if (specValue(p, "mount") || !d.connected) bars.push(partitionBar(p, d.connected));
+      if (specValue(p, "mount") || !d.connected) bars.push(partitionRow(p, d.connected));
     }
   }
   $("drives").replaceChildren(...bars);
@@ -377,6 +392,7 @@ function renderDetail() {
     icon(item.kind),
     el("h1", { textContent: itemName(item) }),
     item.connected ? "" : el("wa-badge", { variant: "neutral", textContent: t("hardware.disconnected") }),
+    item.kind === "partition" && item.connected && specValue(item, "mount") ? el("span", { className: "head-actions" }, cleanupButton(item)) : "",
   );
   const parts = [backLink(), head];
 
@@ -385,7 +401,7 @@ function renderDetail() {
 
   const children = item.children ?? [];
   if (item.kind === "drive" && children.length) {
-    parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.partitions") }), ...children.map((c) => partitionBar(c, item.connected)))));
+    parts.push(el("wa-card", {}, el("div", { className: "wa-stack" }, el("h2", { textContent: t("hardware.partitions") }), ...children.map((c) => partitionRow(c, item.connected)))));
   }
   if (item.kind === "ram" && children.length) {
     parts.push(

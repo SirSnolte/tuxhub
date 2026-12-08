@@ -151,6 +151,8 @@
             <div class="wa-stack" id="hw-detail" hidden></div>
           </section>
 
+          <section data-section="cleanup" id="cleanup" hidden></section>
+
           <section data-section="automations" hidden>
             <div class="wa-stack" id="automations-page">
               <div class="wa-split">
@@ -223,11 +225,23 @@
       <wa-button slot="footer" appearance="outlined" data-dialog="close" data-i18n="program.cancel"></wa-button>
       <wa-button slot="footer" variant="danger" id="remove-confirm" data-i18n="program.remove"></wa-button>
     </wa-dialog>
+    <wa-dialog id="cleanup-dialog">
+      <p id="cleanup-ask-text"></p>
+      <ul class="ask-list" id="cleanup-ask-list"></ul>
+      <wa-button slot="footer" appearance="outlined" autofocus data-dialog="close" data-i18n="program.cancel"></wa-button>
+      <wa-button slot="footer" id="cleanup-confirm"></wa-button>
+    </wa-dialog>
+    <wa-dialog id="uninstall-dialog" data-i18n-label="cleanup.uninstall.title">
+      <p><span data-i18n="cleanup.uninstall.text"></span> <strong id="uninstall-name"></strong></p>
+      <wa-button slot="footer" appearance="outlined" autofocus data-dialog="close" data-i18n="program.cancel"></wa-button>
+      <wa-button slot="footer" variant="danger" id="uninstall-confirm" data-i18n="cleanup.uninstall"></wa-button>
+    </wa-dialog>
     <script src="vendor/uplot.js"></script>
     <script src="strings.js"></script>
     <script src="core.js"></script>
     <script src="chart.js"></script>
     <script src="hardware.js"></script>
+    <script src="cleanup.js"></script>
     <script src="programs.js"></script>
     <script src="automations.js"></script>
     <script src="app.js"></script>

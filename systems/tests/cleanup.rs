@@ -111,6 +111,7 @@ fn known_caches_go_and_profiles_stay() {
         fill(&h.join(".cache/thumbnails/a.png"), 1, MB);
         fill(&h.join(".cache/spotify/Storage/song"), 1, 11 * MB);
         fill(&h.join(".cache/tuxhub/x"), 1, 11 * MB);
+        fill(&h.join(".cache/rclone/vfs/upload"), 1, 11 * MB);
     });
     let safe = s.items("safe");
     let names: Vec<_> = safe.iter().map(|i| i["name"].as_str().unwrap()).collect();

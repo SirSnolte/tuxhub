@@ -233,6 +233,12 @@ pub fn rules(p: &Places, _mount: &Path) -> Vec<Rule> {
     out
 }
 
+/// Caches with data that exists nowhere else yet, such as files rclone still
+/// has to upload. They are never offered.
+pub fn keeps_data(name: &str) -> bool {
+    matches!(name, "rclone" | "org.rclone.rclone")
+}
+
 /// What an app cache with downloads inside means for the user.
 pub fn cache_hint(name: &str) -> &'static str {
     let n = name.to_lowercase();
@@ -319,6 +325,7 @@ pub fn is_steam_tool(name: &str) -> bool {
 }
 
 /// `539.3 MB` (Flatpak, decimal units, comma or dot) in bytes.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn parse_size(text: &str) -> Option<u64> {
     let t = text
         .replace(['\u{a0}', '\u{202f}', ' '], "")

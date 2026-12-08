@@ -32,6 +32,7 @@ impl Env {
             .env("USERPROFILE", &self.root)
             .env("ProgramData", self.root.join("shared"))
             .env("TUXHUB_SYSTEMS_TEST_HELPER", self.root.join("no-helper"))
+            .env("TUXHUB_SYSTEMS_TEST_DRIVE", &self.root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -155,6 +156,7 @@ fn pipe_protocol_single_instance_and_backup() {
     );
 
     starts_through_shortcuts(&env, &a);
+    cleans_up(&env, &a);
 
     assert_eq!(call(&a, "quit", json!({})).unwrap(), json!(true));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -162,6 +164,56 @@ fn pipe_protocol_single_instance_and_backup() {
         assert!(Instant::now() < deadline, "the service did not end");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Known caches and old temporary files go; profiles, new files and changed
+/// files stay.
+fn cleans_up(env: &Env, c: &Stream) {
+    let local = env.root.join("local");
+    let fill = |p: PathBuf, len: usize| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, vec![1; len]).unwrap();
+        p
+    };
+    let profile = local.join(r"Google\Chrome\User Data\Default");
+    let cache = fill(profile.join(r"Cache\sub\data"), 1 << 20);
+    let cookies = fill(profile.join("Cookies"), 1 << 20);
+    let recent = fill(local.join(r"Temp\new.txt"), 1 << 20);
+    let video = fill(env.root.join("video.mkv"), 101 << 20);
+    let changed = fill(env.root.join("changed.bin"), 101 << 20);
+    let done = || {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let r = call(c, "systems.cleanup.result", json!({ "drive": "test" })).unwrap();
+            if r["job"].is_null() {
+                return r;
+            }
+            assert!(Instant::now() < end, "{r}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    call(c, "systems.cleanup.scan", json!({ "drive": "test" })).unwrap();
+    let id = done()["analysis"]["id"].clone();
+    let mut ids = Vec::new();
+    for (group, names) in [
+        ("safe", vec!["Google Chrome"]),
+        ("files", vec!["changed.bin", "video.mkv"]),
+    ] {
+        let params = json!({ "scan_id": id, "group": group, "sort": "name" });
+        let r = call(c, "systems.cleanup.items", params).unwrap();
+        let items = r["items"].as_array().unwrap();
+        let found: Vec<_> = items.iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(found, names);
+        ids.extend(items.iter().map(|i| i["id"].clone()));
+    }
+    fill(changed.clone(), 102 << 20);
+    let params = json!({ "scan_id": id, "ids": ids });
+    call(c, "systems.cleanup.delete", params).unwrap();
+    let last = done()["last"].clone();
+    assert_eq!(last["deleted"], json!(2), "{last}");
+    assert_eq!(last["skipped"][0]["reason"], json!("changed"), "{last}");
+    assert!(!cache.exists() && !video.exists());
+    assert!(cookies.exists() && recent.exists() && changed.exists());
 }
 
 /// Shortcuts of the user start through Systems and get their original back;

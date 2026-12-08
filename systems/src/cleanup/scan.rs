@@ -45,6 +45,8 @@ pub struct Root {
     pub seen: (u64, u64),
 }
 
+/// How an entry is deleted. Each system has some of them only.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum Kind {
     Tree {
@@ -60,7 +62,6 @@ pub enum Kind {
     /// Needs administrator rights: `packages`, `journal`, `snaps` or
     /// `components`.
     System(&'static str),
-    #[cfg_attr(unix, allow(dead_code))]
     RecycleBin,
     Steam(u64),
     Flatpak {
@@ -68,7 +69,6 @@ pub enum Kind {
         user: bool,
     },
     /// Opens the list of installed apps of the system.
-    #[cfg_attr(unix, allow(dead_code))]
     Installed,
 }
 
@@ -336,7 +336,7 @@ impl<'a> Scan<'a> {
             None
         };
         if let Some(app) = app {
-            if self.parents.contains(path) {
+            if rules::keeps_data(&app) || self.parents.contains(path) {
                 return Some(foreign(Cat::Caches));
             }
             let mut item = unit("caches", app.clone(), rules::cache_hint(&app), tree(false));
