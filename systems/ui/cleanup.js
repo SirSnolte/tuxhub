@@ -4,7 +4,8 @@
 "use strict";
 
 // Parts of the bar, in order, with their color in style.css.
-const SPACE_PARTS = ["games", "apps", "developer", "documents", "media", "caches", "system"];
+const SPACE_PARTS = ["vms", "games", "apps", "containers", "developer", "documents", "media", "caches", "system"];
+const PART_ICONS = { vms: "monitor", games: "gamepad-2", apps: "layout-grid", containers: "boxes", developer: "hammer", documents: "files", media: "image", caches: "sparkles", system: "lock" };
 const GROUP_ICONS = {
   builds: "hammer",
   containers: "boxes",
@@ -18,6 +19,15 @@ const GROUP_ICONS = {
   duplicates: "copy-check",
 };
 const PERSONAL = ["apps", "files", "duplicates"];
+const BROWSE = ["files", "duplicates"];
+
+// The category of a page such as `#cleanup/sda1/cat-games`.
+const pageCategory = () => (SPACE_PARTS.includes(cl.group?.slice(4)) && cl.group.startsWith("cat-") ? cl.group.slice(4) : null);
+
+// Categories of an analysis by size; the system comes last.
+function categoryOrder(a) {
+  return SPACE_PARTS.filter((p) => a.categories[p] > 0).sort((x, y) => (x === "system") - (y === "system") || a.categories[y] - a.categories[x]);
+}
 
 const cl = {
   // Partition, as in "nvme0n1p3", and the open list.
@@ -96,6 +106,7 @@ async function refreshCleanup() {
   if (result.analysis?.id !== cl.result?.analysis?.id) {
     cl.chosen.clear();
     cl.items = [];
+    resetExplore();
     $("cleanup-dialog").open = false;
     $("uninstall-dialog").open = false;
   }
@@ -118,7 +129,7 @@ async function startScan() {
 
 async function loadItems(offset) {
   const [drive, group] = [cl.drive, cl.group];
-  const r = await cleanupCall("items", { scan_id: cl.result.analysis.id, group, sort: cl.sort, offset });
+  const r = await cleanupCall("items", { scan_id: cl.result.analysis.id, group, cat: pageCategory(), sort: cl.sort, offset });
   if (drive !== cl.drive || group !== cl.group) return;
   cl.items = offset ? [...cl.items, ...r.items] : r.items;
   cl.total = r.total;
@@ -141,17 +152,18 @@ tuxhub.on("cleanup-changed", (c) => {
 // ----------------------------------------------------------------- Deleting
 
 // Shows what goes and what that means. `items` all come from the analysis.
-function askDelete(items, personal) {
+function askDelete(items, personal, text = t(personal ? "cleanup.ask.personal" : "cleanup.ask.safe")) {
   cl.pending = { scan_id: cl.result.analysis.id, ids: items.map((i) => i.id) };
+  cl.picked = items.some((i) => i.group === "picked");
   const size = fmtBytes(totalSize(items));
   const dialog = $("cleanup-dialog");
   const shown = items.slice(0, personal ? 5 : 12);
-  const title = cl.group === "trash" ? "trash" : !personal ? (totalSize(items) ? "free" : "unknown") : items.length === 1 ? "one" : "delete";
+  const title = items.every((i) => i.group === "trash") ? "trash" : !personal ? (totalSize(items) ? "free" : "unknown") : items.length > 1 ? "delete" : items[0].dir ? "folder" : "one";
   dialog.label = t(`cleanup.ask.${title}`, { size, n: items.length });
-  $("cleanup-ask-text").textContent = t(personal ? "cleanup.ask.personal" : "cleanup.ask.safe");
+  $("cleanup-ask-text").textContent = text;
   $("cleanup-ask-text").className = personal ? "error" : "muted";
   $("cleanup-ask-list").replaceChildren(
-    ...shown.map((i) => el("li", {}, el("span", { textContent: clName(i), title: i.path ?? "" }), el("span", { className: "muted", textContent: fmtBytes(i.size) }))),
+    ...shown.map((i) => el("li", {}, el("span", { textContent: i.group === "picked" ? i.path : clName(i), title: i.path ?? "" }), el("span", { className: "muted", textContent: fmtBytes(i.size) }))),
     items.length > shown.length ? el("li", { className: "muted", textContent: t("cleanup.ask.more", { n: items.length - shown.length }) }) : "",
   );
   const ok = $("cleanup-confirm");
@@ -205,7 +217,7 @@ function renderCleanup() {
   }
   // Keeps the place in a long list.
   const scroll = document.querySelector(".content").scrollTop;
-  box.replaceChildren(...(cl.group ? groupPage() : drivePage(part)).filter(Boolean));
+  box.replaceChildren(...(pageCategory() ? categoryPage(pageCategory()) : cl.group ? groupPage() : drivePage(part)).filter(Boolean));
   document.querySelector(".content").scrollTop = scroll;
 }
 
@@ -264,7 +276,7 @@ function spaceCard(part) {
   const total = a?.total ?? specValue(part, "size") ?? 0;
   const free = a?.free ?? latest(part.subject, "free") ?? specValue(part, "free") ?? 0;
   const used = Math.max(0, total - free);
-  const shown = a ? SPACE_PARTS.filter((p) => a.categories[p] > 0).sort((x, y) => (x === "system") - (y === "system") || a.categories[y] - a.categories[x]) : [];
+  const shown = a ? categoryOrder(a) : [];
   const bar = el("div", { className: "space-bar", ariaHidden: "true" });
   for (const p of shown) {
     const piece = el("span", { className: `space-${p}`, title: t(`cleanup.part.${p}`) });
@@ -327,17 +339,52 @@ function groupRow(g, id = g.id) {
   );
 }
 
+// A part of the used space with a page of its own. The system is only shown.
+function categoryRow(a, cat) {
+  return el(
+    "a",
+    { href: `#cleanup/${cl.drive}/cat-${cat}`, className: `row${cat === "system" ? " locked" : ""}` },
+    el("i", { className: `dot space-${cat}`, ariaHidden: "true" }),
+    clIcon(PART_ICONS[cat]),
+    el("span", { className: "row-text" }, el("strong", { textContent: t(`cleanup.part.${cat}`) }), el("span", { className: "muted small", textContent: t(`cleanup.part.${cat}.about`) })),
+    el("strong", { className: "row-size", textContent: fmtBytes(a.categories[cat]) }),
+    clIcon("chevron-right"),
+  );
+}
+
+// What can be cleaned up in a category, and all its folders.
+function categoryPage(cat) {
+  const a = cl.result?.analysis;
+  const out = [
+    clBack(`#cleanup/${cl.drive}`),
+    el("div", { className: "detail-head" }, clIcon(PART_ICONS[cat]), el("h1", { textContent: t(`cleanup.part.${cat}`) }), el("strong", { className: "space-free head-actions", textContent: a ? fmtBytes(a.categories[cat] ?? 0) : "" })),
+    el("p", { className: "muted", textContent: t(`cleanup.part.${cat}.about`) }),
+    lastResult(),
+    jobCard(),
+  ];
+  if (!a || cl.result.job || a.expired) return out;
+  if (cl.items.length) out.push(el("h2", { textContent: t("cleanup.direct") }), el("div", { className: "list" }, ...cl.items.map(itemRow)));
+  out.push(el("h2", { textContent: t("cleanup.folders") }), ...categoryTree(cat), chosenBar());
+  queueMicrotask(updateChosen);
+  return out;
+}
+
 function drivePage(part) {
   const a = cl.result?.analysis;
-  const out = [clBack("#cleanup"), spaceCard(part), lastResult(), jobCard()];
+  // The result of a deletion in the tree is shown next to the tree.
+  const out = [clBack("#cleanup"), spaceCard(part), cl.picked ? null : lastResult(), jobCard()];
   if (!a || cl.result.job || a.expired) return out;
   if (a.read_only) out.push(el("wa-callout", { variant: "warning", textContent: t("cleanup.readonly") }));
   out.push(heroCard(a));
   const review = a.groups.filter((g) => g.tier === "review").sort((x, y) => y.size + y.blocked - x.size - x.blocked);
   if (review.length) out.push(el("h2", { textContent: t("cleanup.suggestions") }), el("div", { className: "list" }, ...review.map((g) => groupRow(g))));
   out.push(
+    el("h2", { textContent: t("cleanup.everything", { size: fmtBytes(a.total - a.free) }) }),
+    el("div", { className: "list" }, ...categoryOrder(a).map((c) => categoryRow(a, c))),
     el("h2", { textContent: t("cleanup.browse") }),
-    el("div", { className: "list" }, ...PERSONAL.map((id) => groupRow(a.groups.find((g) => g.id === id), id))),
+    el("div", { className: "list" }, ...BROWSE.map((id) => groupRow(a.groups.find((g) => g.id === id), id))),
+    cl.picked ? lastResult() : null,
+    explorer(),
     el("div", {}, clButton(t("cleanup.again"), startScan, { appearance: "plain", size: "s" })),
   );
   return out;
@@ -346,7 +393,7 @@ function drivePage(part) {
 function itemDetail(i) {
   const parts = [];
   if (i.hint && STRINGS.en[`cleanup.hint.${i.hint}`]) parts.push(t(`cleanup.hint.${i.hint}`));
-  if (PERSONAL.includes(cl.group) && i.used) parts.push(t("cleanup.lastused", { date: new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(i.used)) }));
+  if (PERSONAL.includes(i.group) && i.used) parts.push(t("cleanup.lastused", { date: new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(i.used)) }));
   return parts.join(" · ");
 }
 
@@ -360,7 +407,7 @@ function itemRow(i) {
   );
   const open = i.path ? folderButton(() => cleanupCall("open", { scan_id: cl.result.analysis.id, id: i.id })) : "";
   const size = el("strong", { className: "row-size", textContent: i.size == null ? "" : fmtBytes(i.size) });
-  if (cl.group === "apps") {
+  if (i.group === "apps") {
     const open = i.hint === "installed";
     const b = clButton(t(open ? "cleanup.open" : "cleanup.uninstall"), () => {
       // Steam and Windows ask on their own.
@@ -392,11 +439,12 @@ function updateChosen() {
 function chosenBar() {
   // Emptying the trash is final as well.
   const personal = PERSONAL.includes(cl.group) || cl.group === "trash";
+  const final = () => personal || [...cl.chosen.values()].some((i) => i.group === "trash");
   return el(
     "div",
     { className: "chosen", id: "cleanup-chosen", hidden: true },
     el("strong", { role: "status" }),
-    clButton(t(personal ? "cleanup.delete" : "cleanup.freeup"), () => askDelete([...cl.chosen.values()], personal), { variant: personal ? "danger" : "brand" }),
+    clButton(t(personal ? "cleanup.delete" : "cleanup.freeup"), () => askDelete([...cl.chosen.values()], final()), { variant: personal ? "danger" : "brand" }),
   );
 }
 

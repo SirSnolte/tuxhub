@@ -11,6 +11,7 @@ mod fs;
 mod outside;
 pub(crate) mod rules;
 mod scan;
+mod tree;
 
 use crate::collect::Partition;
 use crate::live::{self, Failure};
@@ -24,10 +25,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use tree::{Filter, Tree};
 
 /// How long entries can be deleted after the analysis or the last use.
 const FRESH: Duration = Duration::from_secs(30 * 60);
 const PAGE: usize = 200;
+/// Tiles of the map; more are too small to see.
+const TILES: usize = 260;
 /// Entry numbers start at a new multiple for every analysis, so an old
 /// number can never mean another file.
 const NUMBERS: usize = 10_000_000;
@@ -36,7 +40,7 @@ const NUMBERS: usize = 10_000_000;
 fn tier(group: &str) -> &'static str {
     match group {
         "safe" => "safe",
-        "files" | "duplicates" | "apps" => "personal",
+        "files" | "duplicates" | "apps" | "picked" => "personal",
         _ => "review",
     }
 }
@@ -64,6 +68,10 @@ struct Analysis {
     items: Vec<Option<Item>>,
     candidates: Vec<PersonalFile>,
     compared: bool,
+    tree: Tree,
+    places: Places,
+    user_dirs: Vec<PathBuf>,
+    libraries: Vec<PathBuf>,
 }
 
 #[derive(Default)]
@@ -154,11 +162,12 @@ impl Cleanup {
                     .ok_or_else(|| live::on_field("drive", "this drive is not connected"))?;
                 let name = drive.to_string();
                 self.start("scan", drive, move |shared| {
-                    let found = analyze(&mount, &shared.stop, |p| shared.progress(p));
+                    let found = analyze(&mount, &shared.stop, |p| shared.progress(p))
+                        .and_then(|f| Ok((f, Places::current().map_err(|e| e.to_string())?)));
                     let mut s = shared.lock();
                     s.last = None;
                     match found {
-                        Ok(Some((space, found))) => {
+                        Ok((Some((space, found)), places)) => {
                             s.next += 1;
                             s.analysis = Some(Analysis {
                                 id: s.next,
@@ -170,9 +179,13 @@ impl Cleanup {
                                 items: found.items.into_iter().map(Some).collect(),
                                 candidates: found.candidates,
                                 compared: false,
+                                tree: found.tree,
+                                user_dirs: tree::user_dirs(&places.home),
+                                places,
+                                libraries: found.libraries,
                             });
                         }
-                        Ok(None) => {}
+                        Ok((None, _)) => {}
                         Err(e) => s.error = Some(e),
                     }
                 })
@@ -183,6 +196,10 @@ impl Cleanup {
             }
             "systems.cleanup.result" => Ok(self.result(drive)),
             "systems.cleanup.items" => self.items(params),
+            "systems.cleanup.tree" => self.tree(params),
+            "systems.cleanup.map" => self.map(params),
+            "systems.cleanup.find" => self.find(params),
+            "systems.cleanup.pick" => self.pick(params),
             "systems.cleanup.duplicates" => {
                 let (drive, files) = {
                     let mut s = self.shared.lock();
@@ -209,9 +226,11 @@ impl Cleanup {
                 let mut s = self.shared.lock();
                 let a = fresh(&mut s, params)?;
                 let number = params["id"].as_u64().and_then(|n| usize::try_from(n).ok());
-                let path = number
-                    .and_then(|n| a.entry(n)?.1.path)
-                    .ok_or_else(|| live::on_field("id", "unknown entry"))?;
+                let path = match params["node"].as_u64() {
+                    Some(n) => node(a, n).ok().map(|n| a.tree.path(n)),
+                    None => number.and_then(|n| a.entry(n)?.1.path),
+                };
+                let path = path.ok_or_else(|| live::on_field("id", "unknown entry"))?;
                 // A file is shown in its folder, never started.
                 let dir = if path.is_dir() {
                     Some(path.as_path())
@@ -274,7 +293,7 @@ impl Cleanup {
             return out;
         };
         let mut groups: BTreeMap<&str, (u64, u64, u64, BTreeSet<String>)> = BTreeMap::new();
-        for i in a.items.iter().flatten() {
+        for i in a.items.iter().flatten().filter(|i| i.group != "picked") {
             let g = groups.entry(i.group).or_default();
             let size = i.size.unwrap_or(0);
             match running.blocks(i) {
@@ -305,6 +324,8 @@ impl Cleanup {
             "categories": categories,
             "groups": groups,
             "compared": a.compared,
+            // Files take less than their size on compressed drives.
+            "listed": a.tree.totals().values().sum::<u64>(),
         });
         out
     }
@@ -316,12 +337,16 @@ impl Cleanup {
         let a = fresh(&mut s, params)?;
         let first = a.number(0);
         let group = params["group"].as_str().unwrap_or_default();
+        let cat = category(params)?;
         let mut list: Vec<(usize, &Item)> = a
             .items
             .iter()
             .enumerate()
             .filter_map(|(n, i)| Some((n, i.as_ref()?)))
-            .filter(|(_, i)| i.group == group)
+            .filter(|(_, i)| match cat {
+                Some(c) => page(i) == Some(c),
+                None => i.group == group,
+            })
             .collect();
         match params["sort"].as_str().unwrap_or("size") {
             // Sets stay together, in the order of their gain.
@@ -339,6 +364,7 @@ impl Cleanup {
             .map(|(n, i)| {
                 json!({
                     "id": first + n,
+                    "group": i.group,
                     "name": i.name,
                     "hint": i.hint,
                     "path": i.path.as_deref().map(display),
@@ -350,6 +376,115 @@ impl Cleanup {
             })
             .collect();
         Ok(json!({ "total": total, "items": items }))
+    }
+
+    /// A folder of the tree: the way to it and what is inside. Without `id`
+    /// the first folder with a choice.
+    fn tree(&self, params: &Value) -> Result<Value, Failure> {
+        let mut s = self.shared.lock();
+        let a = fresh(&mut s, params)?;
+        let filter = filter(params)?;
+        let start = a.tree.start(filter);
+        let id = match params["id"].as_u64() {
+            Some(id) => node(a, id)?,
+            None => start,
+        };
+        // `flat`: what the category consists of, wherever it is.
+        let flat = params["flat"].as_bool() == Some(true);
+        let (id, children) = if flat {
+            let shelf = |p: &Path| tree::is_shelf(p, &a.places, &a.user_dirs, &a.libraries);
+            (0, a.tree.units(filter, shelf))
+        } else {
+            (id, a.tree.children(id, filter))
+        };
+        let size = a.tree.get(id).map_or(0, |n| filter.size(&n.sizes));
+        let shown: u64 = children.iter().take(PAGE).map(|c| c.1).sum();
+        let way: Vec<Value> = (a.tree.above(id).into_iter())
+            .map(|i| json!({ "id": i, "name": a.tree.get(i).map(|n| n.name.to_string_lossy()) }))
+            .collect();
+        let list: Vec<Value> = (children.iter().take(PAGE))
+            .map(|(i, size)| a.node_json(*i, *size, filter))
+            .collect();
+        Ok(json!({
+            "id": id, "start": start, "path": display(&a.tree.path(id)), "way": way, "size": size,
+            "children": list, "rest": size.saturating_sub(shown),
+        }))
+    }
+
+    /// The tiles of the map of a folder.
+    fn map(&self, params: &Value) -> Result<Value, Failure> {
+        let mut s = self.shared.lock();
+        let a = fresh(&mut s, params)?;
+        let filter = filter(params)?;
+        let id = match params["id"].as_u64() {
+            Some(id) => node(a, id)?,
+            None => a.tree.start(filter),
+        };
+        let tiles: Vec<Value> = (a.tree.tiles(id, filter, TILES).into_iter())
+            .map(|(i, size)| {
+                let path = a.tree.path(i);
+                json!({
+                    "id": i, "size": size, "path": display(&path),
+                    "name": path.file_name().map(|n| n.to_string_lossy()),
+                    "cat": filter.cat.unwrap_or_else(|| a.tree.main_cat(i)),
+                })
+            })
+            .collect();
+        Ok(json!({ "id": id, "tiles": tiles }))
+    }
+
+    /// Searches the tree by name.
+    fn find(&self, params: &Value) -> Result<Value, Failure> {
+        let mut s = self.shared.lock();
+        let a = fresh(&mut s, params)?;
+        let filter = filter(params)?;
+        let text = params["text"].as_str().unwrap_or_default().trim();
+        if text.is_empty() || text.len() > 256 {
+            return Err(live::on_field("text", "expected a short text"));
+        }
+        let list: Vec<Value> = (a.tree.find(text, filter, 100).into_iter())
+            .map(|(i, size)| a.node_json(i, size, filter))
+            .collect();
+        Ok(json!({ "children": list }))
+    }
+
+    /// Makes a file or folder of the tree an entry that can be deleted.
+    fn pick(&self, params: &Value) -> Result<Value, Failure> {
+        let mut s = self.shared.lock();
+        let a = fresh(&mut s, params)?;
+        let id = node(a, params["id"].as_u64().unwrap_or(u64::MAX))?;
+        let path = a.tree.path(id);
+        if let Some(why) = a.protected(id, &path) {
+            return Err(live::on_field("id", why));
+        }
+        let changed = || live::on_field("id", "this changed, analyze again");
+        let m = std::fs::symlink_metadata(&path).map_err(|_| changed())?;
+        let ident = fs::ident(&path, &m).ok_or_else(changed)?;
+        let found = a.tree.get(id).ok_or_else(changed)?;
+        if found.dir != m.is_dir() {
+            return Err(changed());
+        }
+        let root = scan::Root {
+            path: path.clone(),
+            seen: (ident.dev, ident.ino),
+        };
+        let kind = if m.is_dir() {
+            Kind::Folder(root)
+        } else {
+            Kind::File(ident)
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut item = scan::unit("picked", name.into_owned(), "", kind);
+        item.size = Some(found.sizes.iter().sum());
+        item.cat = (!found.dir).then(|| a.tree.main_cat(id));
+        let keys = found.keys;
+        item.path = Some(path.clone());
+        let out = json!({
+            "id": a.number(a.items.len()), "name": item.name, "path": display(&path),
+            "size": item.size, "dir": m.is_dir(), "keys": keys, "used_by": tree::in_use(&path),
+        });
+        a.items.push(Some(item));
+        Ok(out)
     }
 
     fn delete(&self, params: &Value) -> Result<Value, Failure> {
@@ -430,6 +565,69 @@ impl Cleanup {
             }),
             _ => Err(live::on_field("id", "not an app")),
         }
+    }
+}
+
+/// The category whose page lists an entry. Files and duplicates have lists
+/// of their own.
+fn page(i: &Item) -> Option<Cat> {
+    match i.group {
+        "apps" if matches!(i.kind, Kind::Steam(_)) || scan::is_game(&i.name) => Some(Cat::Games),
+        "apps" => Some(Cat::Apps),
+        "builds" => Some(Cat::Developer),
+        "containers" => Some(Cat::Containers),
+        "runtimes" | "system" => Some(Cat::System),
+        "safe" | "caches" | "shaders" | "trash" => Some(Cat::Caches),
+        _ => None,
+    }
+}
+
+fn category(params: &Value) -> Result<Option<Cat>, Failure> {
+    serde_json::from_value(params["cat"].clone())
+        .map_err(|_| live::on_field("cat", "unknown category"))
+}
+
+fn filter(params: &Value) -> Result<Filter, Failure> {
+    Ok(Filter {
+        cat: category(params)?,
+        min: params["min"].as_u64().unwrap_or(0),
+    })
+}
+
+fn node(a: &Analysis, id: u64) -> Result<u32, Failure> {
+    let id = u32::try_from(id).ok().filter(|i| a.tree.get(*i).is_some());
+    id.ok_or_else(|| live::on_field("id", "unknown folder"))
+}
+
+impl Analysis {
+    /// Why a file or folder of the tree stays.
+    fn protected(&self, id: u32, path: &Path) -> Option<&'static str> {
+        if self.tree.is_vm_part(id) {
+            return Some("part");
+        }
+        let why = tree::protected(path, &self.places, &self.user_dirs, &self.libraries);
+        if why.is_some() {
+            return why;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if fs::is_own(&m) && !fs::is_link(&m) => None,
+            _ => Some("system"),
+        }
+    }
+
+    fn node_json(&self, id: u32, size: u64, filter: Filter) -> Value {
+        let path = self.tree.path(id);
+        let node = self.tree.get(id);
+        json!({
+            "id": id,
+            "name": path.file_name().map(|n| n.to_string_lossy()),
+            "path": display(&path),
+            "size": size,
+            "cat": filter.cat.unwrap_or_else(|| self.tree.main_cat(id)),
+            "dir": node.is_some_and(|n| n.dir),
+            "open": !self.tree.children(id, filter).is_empty(),
+            "protected": self.protected(id, &path),
+        })
     }
 }
 
@@ -551,6 +749,12 @@ fn remove(mount: &Path, chosen: &[(usize, Item)], mut spare: Vec<Item>, shared: 
             }
             Kind::File(ident) => {
                 let path = item.path.as_deref().unwrap_or(Path::new(""));
+                if item.group == "picked"
+                    && let Some(name) = tree::in_use(path)
+                {
+                    report.skip(&item.name, 1, format!("running:{name}"));
+                    continue;
+                }
                 match spare_copy(item, path, ident, &spare, &shared.stop) {
                     Ok(true) => fs::delete_file(path, ident)
                         .map(|freed| report.freed += freed)
@@ -562,6 +766,24 @@ fn remove(mount: &Path, chosen: &[(usize, Item)], mut spare: Vec<Item>, shared: 
                     }
                     Err(e) => Err(e),
                 }
+            }
+            Kind::Folder(r) => {
+                let mut out = Outcome::default();
+                if let Some(name) = tree::in_use(&r.path) {
+                    report.skip(&item.name, 1, format!("running:{name}"));
+                    continue;
+                }
+                fs::delete_tree(&r.path, r.seen, true, None, &shared.stop, &mut out);
+                report.freed += out.freed;
+                if let Some(reason) = out.reason {
+                    report.skip(&item.name, out.skipped, reason);
+                }
+                if out.skipped > 0 || shared.stop.load(Ordering::Relaxed) {
+                    report.partly.push((*n, out.freed));
+                } else {
+                    report.done.push((*n, size));
+                }
+                continue;
             }
             Kind::System(action) => {
                 system.push((*n, *action, item));
@@ -668,8 +890,37 @@ fn finish(shared: &Shared, report: Report, before: Space, after: Space) {
     };
     a.space = after;
     let mut paths = std::collections::HashSet::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
     for (n, size) in report.done {
         if let Some(item) = a.items[n].take() {
+            match &item.kind {
+                Kind::File(_) => drop(item.path.as_deref().and_then(|p| a.tree.remove(p))),
+                Kind::Folder(r) => {
+                    for (c, gone) in Cat::ALL
+                        .iter()
+                        .zip(a.tree.remove(&r.path).unwrap_or_default())
+                    {
+                        let sum = a.categories.entry(*c).or_default();
+                        *sum = sum.saturating_sub(gone);
+                    }
+                    folders.push(r.path.clone());
+                }
+                Kind::Containers(_) => {
+                    if let Some(node) = a.tree.containers() {
+                        let mut gone = [0; Cat::ALL.len()];
+                        gone[Cat::Containers as usize] = size;
+                        a.tree.shrink(node, gone);
+                    }
+                }
+                Kind::Tree {
+                    roots, whole: true, ..
+                } => {
+                    for r in roots {
+                        a.tree.remove(&r.path);
+                    }
+                }
+                _ => {}
+            }
             if let Some(c) = item.cat.and_then(|c| a.categories.get_mut(&c)) {
                 *c = c.saturating_sub(size);
             }
@@ -687,13 +938,14 @@ fn finish(shared: &Shared, report: Report, before: Space, after: Space) {
         }
     }
     // The same file may be listed as large and as a duplicate.
-    let gone = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| paths.contains(p));
+    let inside = |p: &PathBuf| paths.contains(p) || folders.iter().any(|f| p.starts_with(f));
+    let gone = |p: &Option<PathBuf>| p.as_ref().is_some_and(inside);
     for i in &mut a.items {
         if i.as_ref().is_some_and(|i| gone(&i.path)) {
             *i = None;
         }
     }
-    a.candidates.retain(|c| !paths.contains(&c.path));
+    a.candidates.retain(|c| !inside(&c.path));
     // A file without another copy is no duplicate any more.
     let mut copies: BTreeMap<usize, usize> = BTreeMap::new();
     for set in a.items.iter().flatten().filter_map(|i| i.set) {
@@ -764,7 +1016,7 @@ impl Running {
 
     /// Files of the user are not bound to a program: no need to look.
     fn now_for(item: &Item) -> Self {
-        if matches!(item.kind, Kind::File(_)) {
+        if matches!(item.kind, Kind::File(_) | Kind::Folder(_)) {
             Self::default()
         } else {
             Self::now()
@@ -935,7 +1187,7 @@ fn folders(mount: &Path, places: &Places) -> Vec<(PathBuf, Cat)> {
             }
         }
         // Only counted; nothing is offered there.
-        for p in ["/usr", "/var"] {
+        for p in ["/usr", "/var", "/etc", "/srv", "/root"] {
             if mounts::source(&mounts, Path::new(p)) == own {
                 add(Path::new(p), Cat::System);
             }
@@ -995,15 +1247,24 @@ fn analyze(
             .filter(|s| here(s))
             .and_then(|storage| {
                 let found = outside::podman()?;
-                skip.push(storage);
-                Some(found)
+                skip.push(storage.clone());
+                Some((storage, found))
             })
     };
     let mut scan = Scan::new(
         &places,
         rules::rules(&places, mount),
         std::mem::take(&mut skip),
+        if cfg!(windows) {
+            std::fs::canonicalize(mount).unwrap_or_else(|_| mount.to_path_buf())
+        } else {
+            PathBuf::from("/")
+        },
     );
+    #[cfg(unix)]
+    if let Some((storage, (_, total))) = &images {
+        scan.containers(storage, *total);
+    }
     for (dir, cat) in &folders {
         let mut report = |counted: u64| progress(counted as f64 / used as f64);
         if !scan.walk(dir, *cat, stop, &mut report) {
@@ -1017,8 +1278,7 @@ fn analyze(
     }
     #[cfg(unix)]
     {
-        if let Some((item, total)) = images {
-            *found.categories.entry(Cat::Developer).or_default() += total;
+        if let Some((_, (item, _))) = images {
             found.items.extend(item);
         }
         if here(&places.home) {

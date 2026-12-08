@@ -15,6 +15,12 @@ All notable changes are documented in this file. The format follows
 - "Always watch" keeps a program listed while it does not run. The most
   wanted rules are switches on its page; a rule turns "Always watch" on.
 - Steam games are programs of their own, apart from Steam.
+- Clean up shows everything on a drive: every used gigabyte belongs to a
+  category with a page of its own, now also virtual machines and containers.
+  The system is listed as well, to look at.
+- Explore a drive as a map of tiles and a tree of folders, with search and
+  filters by category and size. Your own files and folders can be deleted
+  there; what the system, Steam, Flatpak or a running program needs cannot.
 - The overview says when everything is fine, shows which programs fill the
   memory and how full the drives are, and names the program that uses the
   most memory when it runs out.

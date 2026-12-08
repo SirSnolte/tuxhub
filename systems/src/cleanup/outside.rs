@@ -102,7 +102,7 @@ fn container_item(name: &str, engine: &'static str, size: Option<u64>) -> Option
         Kind::Containers(engine),
     );
     item.size = size.filter(|s| *s > 0);
-    item.cat = Some(Cat::Developer);
+    item.cat = Some(Cat::Containers);
     item.size.is_some().then_some(item)
 }
 
@@ -197,7 +197,7 @@ pub fn flatpak() -> Vec<Item> {
             .sum();
         let mut item = unit("runtimes", "Flatpak".into(), "runtimes", Kind::Runtimes);
         item.size = Some(size);
-        item.cat = Some(Cat::Apps);
+        item.cat = Some(Cat::System);
         out.push(item);
     }
     out

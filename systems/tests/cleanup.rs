@@ -454,3 +454,104 @@ fn a_running_program_protects_its_cache() {
     );
     drop(guard);
 }
+
+/// 0.3.0: every folder can be looked at, searched and deleted, except those
+/// that are needed.
+#[test]
+fn the_tree_shows_everything_and_deletes_only_own_data() {
+    let mut s = Setup::new("tree", |home| {
+        fill(&home.join("vmware/Win/disk.vmdk"), 1, 6 * MB);
+        fill(&home.join("Old/Backup/a.bin"), 2, 4 * MB);
+        fill(&home.join("Old/note.txt"), 3, 10);
+        fill(&home.join("Old/vault.kdbx"), 4, 2 * MB);
+        fill(&home.join("Documents/b.bin"), 5, 2 * MB);
+        fill(&home.join(".ssh/big"), 6, 2 * MB);
+        symlink(home.join("Documents"), home.join("Old/link")).unwrap();
+    });
+    let result = s.call("result", json!({ "drive": "test" })).unwrap();
+    let scan = result["analysis"]["id"].clone();
+    let categories = &result["analysis"]["categories"];
+    assert!(
+        categories["vms"].as_u64().unwrap() >= 6 * MB as u64,
+        "{categories}"
+    );
+
+    let top = s.call("tree", json!({ "scan_id": scan })).unwrap();
+    assert_eq!(top["path"], json!(s.home));
+    let find = |list: &Value, name: &str| {
+        let list = list["children"].as_array().unwrap();
+        let found = list.iter().find(|c| c["name"] == name).cloned();
+        found.unwrap_or_else(|| panic!("no {name} in {list:#?}"))
+    };
+    assert_eq!(top["children"][0]["name"], json!("Old"));
+    assert_eq!(find(&top, "vmware")["cat"], json!("vms"));
+    assert_eq!(find(&top, "Documents")["protected"], json!("needed"));
+    assert_eq!(find(&top, ".ssh")["protected"], json!("needed"));
+    let vms = json!({ "scan_id": scan, "cat": "vms" });
+    let vm = s.call("tree", vms.clone()).unwrap();
+    assert_eq!(vm["children"][0]["name"], json!("disk.vmdk"));
+    assert_eq!(s.call("map", vms).unwrap()["tiles"][0]["cat"], json!("vms"));
+    s.call("tree", json!({ "scan_id": scan, "cat": "nonsense" }))
+        .unwrap_err();
+
+    // Nothing that is needed can be picked.
+    for name in ["Documents", ".ssh"] {
+        let id = find(&top, name)["id"].clone();
+        let e = s.call("pick", json!({ "scan_id": scan, "id": id }));
+        assert_eq!(e.unwrap_err()["message"], json!("needed"), "{name}");
+    }
+    s.call("pick", json!({ "scan_id": scan, "id": 0 }))
+        .unwrap_err();
+    s.call("pick", json!({ "scan_id": scan })).unwrap_err();
+
+    // A folder that a program has open stays.
+    let open = std::fs::File::open(s.home.join("vmware/Win/disk.vmdk")).unwrap();
+    let id = find(&top, "vmware")["id"].clone();
+    let picked = s
+        .call("pick", json!({ "scan_id": scan, "id": id }))
+        .unwrap();
+    assert_ne!(picked["used_by"], Value::Null);
+    s.delete(std::slice::from_ref(&picked));
+    assert!(s.home.join("vmware/Win/disk.vmdk").exists());
+    drop(open);
+
+    // The rest goes, with a warning about the password database in it.
+    let text = json!({ "scan_id": scan, "text": "OLD" });
+    let found = s.call("find", text).unwrap();
+    let id = find(&found, "Old")["id"].clone();
+    let picked = s
+        .call("pick", json!({ "scan_id": scan, "id": id }))
+        .unwrap();
+    assert_eq!(
+        (&picked["keys"], &picked["dir"]),
+        (&json!(true), &json!(true))
+    );
+    s.delete(std::slice::from_ref(&picked));
+    assert!(!s.home.join("Old").exists());
+    assert!(
+        s.home.join("Documents/b.bin").exists(),
+        "links are not followed"
+    );
+    let top = s.call("tree", json!({ "scan_id": scan })).unwrap();
+    let names: Vec<&Value> = (top["children"].as_array().unwrap().iter())
+        .map(|c| &c["name"])
+        .collect();
+    assert!(!names.contains(&&json!("Old")), "{names:?}");
+}
+
+/// A folder that was replaced after the analysis is not deleted.
+#[test]
+fn a_replaced_folder_stays() {
+    let mut s = Setup::new("replaced", |home| fill(&home.join("Old/a.bin"), 2, 4 * MB));
+    let result = s.call("result", json!({ "drive": "test" })).unwrap();
+    let scan = result["analysis"]["id"].clone();
+    let found = s.call("find", json!({ "scan_id": scan, "text": "old" }));
+    let id = found.unwrap()["children"][0]["id"].clone();
+    let picked = s
+        .call("pick", json!({ "scan_id": scan, "id": id }))
+        .unwrap();
+    std::fs::rename(s.home.join("Old"), s.home.join("Kept")).unwrap();
+    fill(&s.home.join("Old/new.bin"), 3, MB);
+    s.delete(std::slice::from_ref(&picked));
+    assert!(s.home.join("Old/new.bin").exists() && s.home.join("Kept/a.bin").exists());
+}

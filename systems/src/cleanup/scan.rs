@@ -2,6 +2,7 @@
 
 use super::fs;
 use super::rules::{self, Places, Rule};
+use super::tree::Tree;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,14 +20,31 @@ const MAX_CANDIDATES: usize = 200_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(serde::Deserialize)]
 pub enum Cat {
+    Vms,
     Games,
     Apps,
+    Containers,
     Developer,
     Documents,
     Media,
     Caches,
     System,
+}
+
+impl Cat {
+    pub const ALL: [Cat; 9] = [
+        Cat::Vms,
+        Cat::Games,
+        Cat::Apps,
+        Cat::Containers,
+        Cat::Developer,
+        Cat::Documents,
+        Cat::Media,
+        Cat::Caches,
+        Cat::System,
+    ];
 }
 
 /// A file of the user that can be looked through.
@@ -56,6 +74,8 @@ pub enum Kind {
         min_age: Option<Duration>,
     },
     File(fs::Ident),
+    /// A folder someone chose in the tree, with everything in it.
+    Folder(Root),
     /// Unused images; the program that manages them.
     Containers(&'static str),
     Runtimes,
@@ -96,6 +116,7 @@ pub struct Found {
     /// Files to compare when looking for duplicates.
     pub candidates: Vec<PersonalFile>,
     pub libraries: Vec<PathBuf>,
+    pub tree: Tree,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -106,6 +127,8 @@ struct Ctx {
     personal: bool,
     duplicates: bool,
     builds: bool,
+    /// The folder in the tree.
+    node: u32,
 }
 
 const DEVELOPER: [&str; 14] = [
@@ -136,7 +159,13 @@ const WINDOWS_SYSTEM: [&str; 8] = [
     "perflogs",
 ];
 
-fn is_game(name: &str) -> bool {
+/// A disk of a virtual machine.
+fn is_vm(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    rules::is_vm_part(&name) || name.ends_with(".vmx")
+}
+
+pub fn is_game(name: &str) -> bool {
     let n = name.to_lowercase();
     GAMES.iter().any(|g| n.contains(g))
 }
@@ -156,7 +185,7 @@ pub struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
-    pub fn new(places: &'a Places, rules: Vec<Rule>, skip: Vec<PathBuf>) -> Self {
+    pub fn new(places: &'a Places, rules: Vec<Rule>, skip: Vec<PathBuf>, base: PathBuf) -> Self {
         let mut scan = Self {
             places,
             rules: HashMap::new(),
@@ -164,7 +193,10 @@ impl<'a> Scan<'a> {
             skip: skip.into_iter().chain(places.own.iter().cloned()).collect(),
             seen: HashSet::new(),
             files: Vec::new(),
-            found: Found::default(),
+            found: Found {
+                tree: Tree::new(base),
+                ..Found::default()
+            },
             counted: 0,
             now: crate::collect::now_ms(),
             last_report: Instant::now(),
@@ -210,6 +242,7 @@ impl<'a> Scan<'a> {
             personal,
             duplicates: personal,
             builds: personal,
+            node: self.found.tree.folder(root),
         };
         let mut stack = vec![(root.to_path_buf(), ctx)];
         while let Some((dir, ctx)) = stack.pop() {
@@ -226,7 +259,7 @@ impl<'a> Scan<'a> {
     }
 
     fn folder(&mut self, dir: &Path, mut ctx: Ctx, dev: u64, stack: &mut Vec<(PathBuf, Ctx)>) {
-        let entries: Vec<_> = std::fs::read_dir(dir)
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
@@ -234,6 +267,9 @@ impl<'a> Scan<'a> {
             .filter(|(_, m)| !fs::is_link(m))
             .collect();
         let has = |name: &str| entries.iter().any(|(n, _)| n == name);
+        if ctx.cat == Cat::Documents && entries.iter().any(|(n, _)| is_vm(n)) {
+            ctx.cat = Cat::Vms;
+        }
         let cargo = has("Cargo.toml");
         let node = has("package.json")
             && [
@@ -257,13 +293,19 @@ impl<'a> Scan<'a> {
             ctx.personal = false;
             ctx.duplicates = false;
         }
+        // Flatpak links the files of its apps into `repo`. Looked at last, they
+        // count for the apps.
+        if dir.ends_with("flatpak") {
+            entries.sort_by_key(|(n, _)| n != "repo");
+        }
         for (name, m) in entries {
             let path = dir.join(&name);
             if m.is_dir() {
                 if fs::device(&path, &m) == dev
                     && !self.skip.contains(&path)
-                    && let Some(next) = self.enter(dir, &path, &m, ctx, (cargo, node))
+                    && let Some(mut next) = self.enter(dir, &path, &m, ctx, (cargo, node))
                 {
+                    next.node = self.found.tree.add(ctx.node, &name, true);
                     stack.push((path, next));
                 }
             } else if m.is_file() {
@@ -300,8 +342,18 @@ impl<'a> Scan<'a> {
                 next = foreign(Cat::Apps);
             }
         }
+        if dir == self.places.data && (name == "containers" || name == "docker") {
+            return Some(foreign(Cat::Containers));
+        }
+        // What all Flatpak apps share; Flatpak removes it when none needs it.
+        if cfg!(unix) && dir.ends_with("flatpak") && (name == "runtime" || name == "repo") {
+            return Some(foreign(Cat::System));
+        }
         if name.eq_ignore_ascii_case("steamapps") {
-            self.found.libraries.push(path.to_path_buf());
+            // Games keep copies of Steam inside their library.
+            if !self.found.libraries.iter().any(|l| path.starts_with(l)) {
+                self.found.libraries.push(path.to_path_buf());
+            }
             return Some(foreign(Cat::Games));
         }
         if name == "shadercache"
@@ -402,6 +454,9 @@ impl<'a> Scan<'a> {
             ctx.cat
         };
         *self.found.categories.entry(cat).or_default() += size;
+        let key = rules::is_sensitive(name);
+        let raw = path.file_name().unwrap_or_default();
+        self.found.tree.file(ctx.node, raw, size, cat, key);
         if let Some(i) = ctx.unit {
             let item = &mut self.found.items[i];
             if let Kind::Tree {
@@ -465,6 +520,17 @@ impl<'a> Scan<'a> {
         self.files.truncate(MAX_FILES);
     }
 
+    /// The storage of Podman, which only Podman can read.
+    #[cfg(unix)]
+    pub fn containers(&mut self, storage: &Path, size: u64) {
+        let node = self.found.tree.folder(storage);
+        let name = std::ffi::OsStr::new("images");
+        self.found
+            .tree
+            .file(node, name, size, Cat::Containers, false);
+        *self.found.categories.entry(Cat::Containers).or_default() += size;
+    }
+
     pub fn finish(mut self) -> Found {
         self.cap_files();
         self.found.items.retain(|i| {
@@ -476,6 +542,7 @@ impl<'a> Scan<'a> {
             deletable && i.size.unwrap_or(0) >= min
         });
         self.found.items.append(&mut self.files);
+        self.found.tree = self.found.tree.finish();
         self.found
     }
 }
@@ -519,6 +586,7 @@ fn foreign(cat: Cat) -> Ctx {
         personal: false,
         duplicates: false,
         builds: false,
+        node: 0,
     }
 }
 

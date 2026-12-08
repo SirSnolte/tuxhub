@@ -84,9 +84,9 @@ same interface and the same state.
   <tr>
     <td width="33%" valign="top">
       <h3>🧹 Clean up drives</h3>
-      See what uses the space. Free caches with one click, then look through
-      build folders, large files and duplicates. Nothing personal is ever
-      preselected.
+      See everything on a drive, by category, as a map or as a tree. Free
+      caches with one click, then look through games, large files and
+      duplicates. Nothing personal is ever preselected.
     </td>
   </tr>
 </table>
