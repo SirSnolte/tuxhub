@@ -14,6 +14,7 @@
 
 <p align="center">
   <b><a href="#-download">Download</a></b> ·
+  <a href="#-the-tuxhub-tools">Tools</a> ·
   <a href="#-features">Features</a> ·
   <a href="#%EF%B8%8F-screenshots">Screenshots</a> ·
   <a href="#-for-app-developers">For developers</a> ·
@@ -75,7 +76,38 @@ with settings rendered natively in tuxhub's own design.
       the apps of the other system, clearly marked.
     </td>
   </tr>
+  <tr>
+    <td colspan="3" valign="top">
+      <h3>💾 Backup and restore</h3>
+      One encrypted file brings everything back on a new PC: drop it on
+      tuxhub, untick what should stay away, and your apps, tools, settings and
+      scripts are set up again.
+    </td>
+  </tr>
 </table>
+
+## 🧰 The tuxhub tools
+
+<table>
+  <tr>
+    <td width="46%"><a href="https://github.com/SirSnolte/tuxhub-systems"><img src="https://raw.githubusercontent.com/SirSnolte/tuxhub-systems/HEAD/assets/readme/hero.svg" alt="Systems"></a></td>
+    <td valign="middle"><b><a href="https://github.com/SirSnolte/tuxhub-systems">Systems</a></b> · Linux, Windows<br>Watch and control your whole PC: live graphs, full specs, limits, internet blocks, scripts and automations per program.</td>
+  </tr>
+  <tr>
+    <td width="46%"><a href="https://github.com/SirSnolte/tuxhub-push-to-mute"><img src="https://raw.githubusercontent.com/SirSnolte/tuxhub-push-to-mute/HEAD/assets/readme/hero.svg" alt="Push-to-Mute"></a></td>
+    <td valign="middle"><b><a href="https://github.com/SirSnolte/tuxhub-push-to-mute">Push-to-Mute</a></b> · Linux<br>Mutes Discord, TeamSpeak and other voice chats while you talk in game with push-to-talk.</td>
+  </tr>
+  <tr>
+    <td width="46%"><a href="https://github.com/SirSnolte/tuxhub-autoclicker"><img src="https://raw.githubusercontent.com/SirSnolte/tuxhub-autoclicker/HEAD/assets/readme/hero.svg" alt="Autoclicker"></a></td>
+    <td valign="middle"><b><a href="https://github.com/SirSnolte/tuxhub-autoclicker">Autoclicker</a></b> · Linux<br>Clicks and keyboard and mouse macros, on Wayland and X11.</td>
+  </tr>
+  <tr>
+    <td width="46%"><a href="https://github.com/SirSnolte/tuxhub-always-online"><img src="https://raw.githubusercontent.com/SirSnolte/tuxhub-always-online/HEAD/assets/readme/hero.svg" alt="Always Online"></a></td>
+    <td valign="middle"><b><a href="https://github.com/SirSnolte/tuxhub-always-online">Always Online</a></b> · Linux<br>Keeps Discord, Steam and other apps from setting you to away while you are at the computer.</td>
+  </tr>
+</table>
+
+Each tool also works on its own, without tuxhub.
 
 ## 📥 Download
 
