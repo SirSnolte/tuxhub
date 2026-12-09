@@ -1,5 +1,6 @@
 //! Updates of every app of the start menu: one `dnf check-update` for all
-//! packages and one `flatpak remote-ls --updates` per installation find them;
+//! packages and one `flatpak remote-ls --updates` per installation find them (see
+//! `tools::pending_flatpaks` for OCI registries);
 //! one `pkexec dnf upgrade` (one password) and one `flatpak update` per
 //! installation install them. Games, AppImages and other programs are
 //! updated elsewhere.
@@ -99,36 +100,16 @@ pub async fn flatpak_updates(
     programs: &Programs,
     installation: Installation,
 ) -> Result<BTreeMap<String, String>, String> {
-    let out = output(
-        programs,
-        &programs.flatpak,
-        &[
-            "remote-ls",
-            "--updates",
-            "--app",
-            installation.flag(),
-            "--columns=application,version,commit",
-        ],
-    )
-    .await?;
-    if !out.status.success() {
-        return Err(tools::failure_text(&out));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut cols = line.split('\t').map(str::trim);
-            let id = cols.next().filter(|i| tools::valid_flatpak_name(i))?;
-            let version = cols.next().unwrap_or_default();
-            let commit: String = cols.next().unwrap_or_default().chars().take(12).collect();
-            let shown = if version.is_empty() {
-                commit
-            } else {
-                version.to_string()
-            };
-            (!shown.is_empty()).then(|| (id.to_string(), shown))
-        })
-        .collect())
+    let pending = programs.flatpak_pending(installation).await?;
+    let shown = |p: tools::PendingFlatpak| {
+        let shown = if p.version.is_empty() {
+            p.commit
+        } else {
+            p.version
+        };
+        (!shown.is_empty()).then_some((p.id, shown))
+    };
+    Ok(pending.into_iter().filter_map(shown).collect())
 }
 
 /// The installation tuxhub uses for a Flatpak: the first one it is in.
@@ -494,11 +475,11 @@ grub2-tools.x86_64                 1:2.12-30.fc44            updates
             "{calls:?}"
         );
         assert!(calls.contains(&"dnf -q check-update".to_string()));
-        // Only the installation that has apps is asked.
-        assert_eq!(
-            calls.iter().filter(|c| c.starts_with("flatpak ")).count(),
-            1
-        );
+        // Only the installation that has apps is asked, and the network once.
+        let flatpak: Vec<&String> = calls.iter().filter(|c| c.starts_with("flatpak ")).collect();
+        assert!(flatpak.iter().all(|c| c.contains(" --user")), "{flatpak:?}");
+        let remote = flatpak.iter().filter(|c| c.contains("remote-ls")).count();
+        assert_eq!(remote, 1, "{flatpak:?}");
     }
 
     #[tokio::test]

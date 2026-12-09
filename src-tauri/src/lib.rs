@@ -4075,14 +4075,57 @@ while True:
         versions: &str,
         updates: &str,
     ) {
+        flatpak_with_remotes(f, installed, versions, updates, "");
+    }
+
+    /// Like [`flatpak_with_versions`], and `remotes` prints `remotes`.
+    fn flatpak_with_remotes(
+        f: &tools::Fakes,
+        installed: &[tools::Installation],
+        versions: &str,
+        updates: &str,
+        remotes: &str,
+    ) {
         let flags: Vec<&str> = installed.iter().map(|i| i.flag()).collect();
         f.set(
             "flatpak",
             &format!(
-                "case \"$1\" in\n info) case \" {} \" in *\" $2 \"*) exit 0;; esac; exit 1;;\n list) printf '{versions}';;\n remote-ls) printf '{updates}';;\nesac\nexit 0",
+                "case \"$1\" in\n info) case \" {} \" in *\" $2 \"*) exit 0;; esac; exit 1;;\n list) printf '{versions}';;\n remotes) printf '{remotes}';;\n remote-ls) printf '{updates}';;\nesac\nexit 0",
                 flags.join(" ")
             ),
         );
+    }
+
+    /// Flatpaks of an OCI registry, such as those of Fedora, list a made-up
+    /// commit as an update forever; only a new version counts there.
+    #[tokio::test]
+    async fn oci_registries_only_count_new_versions() {
+        let (hub, f) = hub_with_fakes("flatpak-update-oci");
+        let inst = adopted_system_flatpak(&hub);
+        let remotes = "fedora\\toci\\nflathub\\t\\n";
+        let installed = "net.example.demo\\t2.3.0\\n";
+        let check = || tools::check_update(&inst, &hub.programs);
+        for (update, expected) in [
+            ("net.example.demo\\t2.3.0\\tabcdef012345\\tfedora\\n", None),
+            ("net.example.demo\\t\\tabcdef012345\\tfedora\\n", None),
+            (
+                "net.example.demo\\t2.4.0\\tabcdef012345\\tfedora\\n",
+                Some("2.4.0"),
+            ),
+            (
+                "net.example.demo\\t2.3.0\\tabcdef012345\\tflathub\\n",
+                Some("2.3.0 (abcdef012345)"),
+            ),
+        ] {
+            flatpak_with_remotes(
+                &f,
+                &[tools::Installation::System],
+                installed,
+                update,
+                remotes,
+            );
+            assert_eq!(check().await.unwrap().as_deref(), expected, "{update}");
+        }
     }
 
     #[tokio::test]
@@ -4103,7 +4146,7 @@ while True:
         );
         assert!(
             f.calls().contains(
-                &"flatpak remote-ls --updates --app --system --columns=application,version,commit"
+                &"flatpak remote-ls --updates --app --system --columns=application,version,commit,origin"
                     .to_string()
             ),
             "{:?}",

@@ -889,27 +889,90 @@ impl Programs {
         flatpak_id: &str,
         installation: Installation,
     ) -> Option<String> {
-        let out = self
-            .query(
-                &self.flatpak,
-                &[
-                    "list",
-                    "--app",
-                    installation.flag(),
-                    "--columns=application,version",
-                ],
-            )
-            .await?;
-        if !out.status.success() {
-            return None;
-        }
+        self.flatpak_versions(installation).await.remove(flatpak_id)
+    }
+
+    /// The versions of all apps of an installation that name one.
+    async fn flatpak_versions(&self, installation: Installation) -> BTreeMap<String, String> {
+        let args = [
+            "list",
+            "--app",
+            installation.flag(),
+            "--columns=application,version",
+        ];
+        let Some(out) = self
+            .query(&self.flatpak, &args)
+            .await
+            .filter(|o| o.status.success())
+        else {
+            return BTreeMap::new();
+        };
+        let line = |l: &str| {
+            let (id, version) = l.split_once('\t')?;
+            let version = version.trim();
+            (!version.is_empty()).then(|| (id.trim().to_string(), version.to_string()))
+        };
         String::from_utf8_lossy(&out.stdout)
             .lines()
-            .find_map(|line| {
-                let (id, version) = line.split_once('\t')?;
-                (id.trim() == flatpak_id && !version.trim().is_empty())
-                    .then(|| version.trim().to_string())
-            })
+            .filter_map(line)
+            .collect()
+    }
+
+    /// Remotes of an installation that are OCI registries, such as the
+    /// Flatpaks of Fedora.
+    async fn oci_remotes(&self, installation: Installation) -> Vec<String> {
+        let args = ["remotes", installation.flag(), "--columns=name,options"];
+        let Some(out) = self
+            .query(&self.flatpak, &args)
+            .await
+            .filter(|o| o.status.success())
+        else {
+            return Vec::new();
+        };
+        let line = |l: &str| {
+            let (name, options) = l.split_once('\t')?;
+            options
+                .split(',')
+                .any(|o| o.trim() == "oci")
+                .then(|| name.trim().to_string())
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(line)
+            .collect()
+    }
+
+    /// The apps of an installation with a real update.
+    pub(crate) async fn flatpak_pending(
+        &self,
+        installation: Installation,
+    ) -> Result<Vec<PendingFlatpak>, String> {
+        let args = [
+            "remote-ls",
+            "--updates",
+            "--app",
+            installation.flag(),
+            "--columns=application,version,commit,origin",
+        ];
+        let out = Command::new(&self.flatpak)
+            .args(args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(self.network_timeout, out)
+            .await
+            .map_err(|_| "flatpak did not answer in time".to_string())?
+            .map_err(|e| format!("could not run flatpak: {e}"))?;
+        if !out.status.success() {
+            return Err(failure_text(&out));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let (oci, installed) = futures_util::future::join(
+            self.oci_remotes(installation),
+            self.flatpak_versions(installation),
+        )
+        .await;
+        Ok(pending_flatpaks(&text, &oci, &installed))
     }
 
     pub(crate) async fn flatpak_installed(
@@ -2460,6 +2523,43 @@ pub async fn update_distro_package(
     Ok(updated)
 }
 
+/// An app of `flatpak remote-ls --updates`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PendingFlatpak {
+    pub id: String,
+    pub version: String,
+    /// The first twelve characters.
+    pub commit: String,
+}
+
+/// The updates in the output of `remote-ls --updates`. An OCI registry has
+/// no ostree commits: flatpak makes one up on each side, so they never
+/// match and the update would be listed for good. There only a new version
+/// counts, the same as `flatpak update` decides.
+pub(crate) fn pending_flatpaks(
+    text: &str,
+    oci: &[String],
+    installed: &BTreeMap<String, String>,
+) -> Vec<PendingFlatpak> {
+    let line = |l: &str| {
+        let mut cols = l.split('\t').map(str::trim);
+        let id = cols.next().filter(|i| valid_flatpak_name(i))?.to_string();
+        let version = cols.next().unwrap_or_default().to_string();
+        let commit: String = cols.next().unwrap_or_default().chars().take(12).collect();
+        let origin = cols.next().unwrap_or_default();
+        let same = installed.get(&id) == Some(&version);
+        if oci.iter().any(|o| o == origin) && (same || version.is_empty()) {
+            return None;
+        }
+        (!version.is_empty() || !commit.is_empty()).then_some(PendingFlatpak {
+            id,
+            version,
+            commit,
+        })
+    };
+    text.lines().filter_map(line).collect()
+}
+
 /// The version of a pending Flatpak update. Its short commit names an update
 /// without a version, and is added when the version is the installed one
 /// (a new build of the same version), e.g. "43.beta (0123456789ab)".
@@ -2468,36 +2568,11 @@ async fn flatpak_update(
     flatpak_id: &str,
     installation: Installation,
 ) -> Result<Option<String>, String> {
-    let out = Command::new(&programs.flatpak)
-        .args([
-            "remote-ls",
-            "--updates",
-            "--app",
-            installation.flag(),
-            "--columns=application,version,commit",
-        ])
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(programs.network_timeout, out)
-        .await
-        .map_err(|_| "flatpak did not answer in time".to_string())?
-        .map_err(|e| format!("could not run flatpak: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    let pending = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .find_map(|line| {
-            let mut cols = line.split('\t').map(str::trim);
-            if cols.next() != Some(flatpak_id) {
-                return None;
-            }
-            let version = cols.next().unwrap_or_default().to_string();
-            let commit: String = cols.next().unwrap_or_default().chars().take(12).collect();
-            Some((version, commit))
-        });
-    let Some((version, commit)) = pending else {
+    let pending = programs.flatpak_pending(installation).await?;
+    let Some(PendingFlatpak {
+        version, commit, ..
+    }) = pending.into_iter().find(|p| p.id == flatpak_id)
+    else {
         return Ok(None);
     };
     if version.is_empty() {
@@ -2823,6 +2898,21 @@ mod platform_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oci_updates_of_the_same_version_are_none() {
+        let oci = ["fedora".to_string()];
+        let installed =
+            BTreeMap::from([("org.gnome.SoundRecorder".to_string(), "43.beta".to_string())]);
+        let text = "org.gnome.SoundRecorder\t43.beta\te7a551df8779\tfedora\n\
+                    org.example.App\t1.1\t0123456789abcdef\tfedora\n\
+                    org.example.Other\t\tabcdef\tflathub\n\
+                    ../bad\t1\tx\tflathub\n";
+        let found = pending_flatpaks(text, &oci, &installed);
+        let ids: Vec<&str> = found.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["org.example.App", "org.example.Other"]);
+        assert_eq!(found[0].commit, "0123456789ab");
+    }
 
     #[test]
     fn reads_announcements_of_external_tools() {
