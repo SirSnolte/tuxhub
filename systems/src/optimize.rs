@@ -117,6 +117,7 @@ impl Optimize {
                 self.start("run", move |me| {
                     me.run(&chosen);
                     me.check();
+                    me.recheck(&chosen);
                 })
             }
             "systems.optimize.autostart" => {
@@ -211,6 +212,26 @@ impl Optimize {
         s.checked = Some(crate::collect::now_ms());
     }
 
+    /// An action that worked, but whose point is still the same, did not
+    /// change anything: that is said, never "done".
+    fn recheck(&self, chosen: &[Point]) {
+        let mut s = self.lock();
+        let unchanged = |p: &Point| {
+            let now = s.points.iter().find(|n| n.id == p.id);
+            let same =
+                now.is_some_and(|n| n.state == "todo" && n.list == p.list && n.count == p.count);
+            same && s.results.get(&p.id).is_some_and(|r| r == "done") && p.kind != "caches"
+        };
+        let ids: Vec<String> = chosen
+            .iter()
+            .filter(|p| unchanged(p))
+            .map(|p| p.id.clone())
+            .collect();
+        for id in ids {
+            s.results.insert(id, "unchanged".into());
+        }
+    }
+
     fn run(&self, chosen: &[Point]) {
         let mut root = Vec::new();
         for p in chosen {
@@ -271,9 +292,19 @@ mod os {
         }
         points.extend(release(points));
         if exists("/usr/bin/flatpak") {
-            let args = ["remote-ls", "--updates", "--columns=application"];
-            let text = run("flatpak", &args, 60).unwrap_or_default();
-            let list: Vec<String> = text.lines().map(str::to_string).collect();
+            let columns = "--columns=application,branch,version,origin";
+            let text = run("flatpak", &["remote-ls", "--updates", columns], 60);
+            let local = run(
+                "flatpak",
+                &["list", "--columns=application,branch,version"],
+                30,
+            );
+            let oci = run("flatpak", &["remotes", "--columns=name,options"], 10);
+            let list = flatpak_updates(
+                &text.unwrap_or_default(),
+                &local.unwrap_or_default(),
+                &oci.unwrap_or_default(),
+            );
             let mut p = point("current", "flatpak", !list.is_empty());
             (p.count, p.auto, p.run) = (Some(list.len()), true, true);
             p.list = list;
@@ -383,6 +414,35 @@ mod os {
         let v: Value = serde_json::from_str(text).ok()?;
         let number = |r: &Value| r["version"].as_str()?.parse::<u32>().ok();
         v.as_array()?.iter().filter_map(number).max()
+    }
+
+    /// Apps and runtimes with an update. Remotes that are OCI registries,
+    /// such as the Flatpaks of Fedora, have no ostree commits: flatpak makes
+    /// one up on each side, so `remote-ls --updates` lists them forever while
+    /// `flatpak update` finds nothing. There only a new version counts.
+    pub fn flatpak_updates(updates: &str, installed: &str, remotes: &str) -> Vec<String> {
+        let cols = |l: &str| {
+            l.split('\t')
+                .map(str::trim)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let oci: Vec<String> = (remotes.lines().map(cols))
+            .filter(|c| c.get(1).is_some_and(|o| o.split(',').any(|o| o == "oci")))
+            .map(|c| c[0].clone())
+            .collect();
+        let have: Vec<Vec<String>> = installed.lines().map(cols).collect();
+        let real = |c: &Vec<String>| {
+            let (id, branch, version, origin) = (&c[0], c.get(1)?, c.get(2)?, c.get(3)?);
+            let same = have.iter().any(|h| {
+                h.first() == Some(id) && h.get(1) == Some(branch) && h.get(2) == Some(version)
+            });
+            let phantom = oci.contains(origin) && (same || version.is_empty());
+            (!phantom && !id.is_empty()).then(|| id.clone())
+        };
+        let mut list: Vec<String> = updates.lines().map(cols).filter_map(|c| real(&c)).collect();
+        list.dedup();
+        list
     }
 
     /// Packages in the output of `pkcon get-updates`.
@@ -903,6 +963,22 @@ mod tests {
             ["wine-11.23-1.fc44.x86_64", "qt6-6.11.2-4.fc44.noarch"]
         );
         assert!(os::updates("There are no updates available.").is_empty());
+    }
+
+    /// The Flatpaks of Fedora come from an OCI registry.
+    #[test]
+    fn oci_updates_of_the_same_version_are_none() {
+        let remotes = "fedora\toci\nflathub\t\n";
+        let installed =
+            "org.gnome.SoundRecorder\tstable\t43.beta\norg.fedoraproject.Platform\tf45\t45\n";
+        let updates = "org.gnome.SoundRecorder\tstable\t43.beta\tfedora\n\
+                       org.fedoraproject.Platform\tf45\t46\tfedora\n\
+                       org.fedoraproject.Gtk3theme.Breeze\t3.22\t\tfedora\n\
+                       com.discordapp.Discord\tstable\t0.1\tflathub\n";
+        assert_eq!(
+            os::flatpak_updates(updates, installed, remotes),
+            ["org.fedoraproject.Platform", "com.discordapp.Discord"]
+        );
     }
 
     #[test]

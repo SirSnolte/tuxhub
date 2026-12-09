@@ -54,6 +54,8 @@ All notable changes are documented in this file. The format follows
 - Menu entries from the tuxhub sidebar, such as Steam, were "not found".
 - Rules for a Steam game added from the menu applied to Steam itself.
 - Programs whose long names begin alike were mixed up.
+- Flatpaks of OCI registries, such as Fedora's, are no longer counted as
+  updates for good.
 - The reserve of a file system was counted as used space of a drive.
 
 ## [0.2.0] - 2026-12-08
