@@ -1,5 +1,4 @@
-// The logs of the system: the list on the hardware page and the page of one
-// log, to read, filter and copy.
+// The logs of the system: the list under "Optimize" and the page of one log, to read, filter and copy.
 
 "use strict";
 
@@ -31,8 +30,10 @@ function logRow(l) {
   const text = el("span", { className: "row-text" }, el("strong", { textContent: logName(l) }), el("span", { className: "muted small", textContent: l.readable ? logAbout(l) : t("log.admin") }));
   const symbol = (name) => el("wa-icon", { src: `icons/${name}.svg`, ariaHidden: "true" });
   if (!l.readable) return el("div", { className: "row item locked" }, symbol("lock"), text);
-  return el("a", { href: `#hardware/log:${encodeURIComponent(l.id)}`, className: "row" }, symbol("file-text"), text, symbol("chevron-right"));
+  return el("a", { href: `#logs/${encodeURIComponent(l.id)}`, className: "row" }, symbol("file-text"), text, symbol("chevron-right"));
 }
+
+const logBack = () => el("a", { href: "#logs", className: "back" }, el("wa-icon", { src: "icons/arrow-left.svg", ariaHidden: "true" }), el("span", { textContent: t("back") }));
 
 async function loadLogs() {
   logs.list = (await tuxhub.call("systems.logs.list")).logs;
@@ -60,7 +61,7 @@ function renderLog() {
   // The log of one service is not in the list.
   const unit = logs.id?.match(/^unit:\w+:(.+)$/)?.[1];
   const l = unit ? { id: logs.id, unit } : logs.list?.find((x) => x.id === logs.id);
-  if (!l) return $("hw-detail").replaceChildren(backLink(), el("p", { className: "muted", textContent: t("hardware.unknown") }));
+  if (!l) return $("log-detail").replaceChildren(logBack(), el("p", { className: "muted", textContent: t("hardware.unknown") }));
   const out = el("pre", { className: "log", tabIndex: 0 });
   const count = el("span", { className: "muted small", role: "status" });
   const shown = () => {
@@ -93,8 +94,8 @@ function renderLog() {
   copy.addEventListener("click", () => copyText(shown().join("\n"), label, "log.copy"));
   const again = el("wa-button", { appearance: "outlined", textContent: t("log.reload") });
   again.addEventListener("click", () => loadLog(logs.id).catch(showError));
-  $("hw-detail").replaceChildren(
-    backLink(),
+  $("log-detail").replaceChildren(
+    logBack(),
     el("div", { className: "detail-head program-head" }, el("div", {}, el("h1", { textContent: logName(l) }), el("p", { className: "muted small location", textContent: logAbout(l) })), el("div", { className: "wa-cluster head-actions" }, again, copy)),
     el("div", { className: "explore-tools" }, search, lines),
     out,

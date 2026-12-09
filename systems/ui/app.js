@@ -6,7 +6,7 @@
 
 "use strict";
 
-const PAGES = ["overview", "programs", "cleanup", "hardware", "automations", "settings"];
+const PAGES = ["overview", "programs", "cleanup", "hardware", "automations", "settings", "logs"];
 const SETTINGS = ["sample_interval_ms", "history_days", "start_at_login"];
 
 function translate() {
@@ -39,11 +39,14 @@ function showPage() {
   for (const s of document.querySelectorAll("main > section")) s.hidden = s.dataset.section !== visible;
   $("hw-list").hidden = page === "hardware" && Boolean(sub);
   $("hw-detail").hidden = !(page === "hardware" && sub);
+  $("log-list").hidden = page === "logs" && Boolean(sub);
+  $("log-detail").hidden = !(page === "logs" && sub);
   $("programs-page").hidden = page === "programs" && Boolean(sub);
   $("program-detail").hidden = !(page === "programs" && sub);
   $("automations-page").hidden = page === "automations" && Boolean(sub);
   $("automation-detail").hidden = !(page === "automations" && sub);
-  $("tabs").active = page;
+  // The logs belong to "Optimize", which has no tab of its own for them.
+  $("tabs").active = page === "logs" ? "cleanup" : page;
   // A new page fades in; drawing the same one again does not.
   const shown = `${visible}/${query ? "" : sub ?? ""}`;
   if (shownPage !== shown && shownPage !== null) fadeIn(document.querySelector(`main > [data-section="${visible}"]`));
@@ -62,6 +65,7 @@ async function loadPage() {
     if (page === "cleanup") await loadCleanup(sub);
     if (page === "automations") await loadAutomations(sub);
     if (page === "settings") await renderHelper();
+    if (page === "logs") await (sub ? loadLog(decodeURIComponent(sub)) : loadLogs());
     if (page !== "hardware" && page !== "programs") closeGraph();
     await subscribeFor(page, sub);
   } catch (e) {
@@ -194,7 +198,7 @@ function render() {
   renderOverview();
   renderHardwareList();
   renderLogs();
-  if (logs.id && route()[1]?.startsWith("log:")) renderLog();
+  if (logs.id && route()[0] === "logs" && route()[1]) renderLog();
   if (hw.detail) renderDetail();
   if (cl.result && currentPage() === "cleanup") renderCleanup();
   renderPrograms();

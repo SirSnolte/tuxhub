@@ -650,13 +650,7 @@ async function loadHardware(sub) {
     hw.detail = null;
     hw.summary = await tuxhub.call("systems.specs");
     renderHardwareList();
-    await loadLogs();
     return;
-  }
-  if (sub.startsWith("log:")) {
-    closeGraph();
-    hw.detail = null;
-    return loadLog(decodeURIComponent(sub.slice(4)));
   }
   let item = null;
   let events = [];

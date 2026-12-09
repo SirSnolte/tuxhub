@@ -22,8 +22,8 @@ All notable changes are documented in this file. The format follows
   there as well.
 - The tiles of the overview have a small live graph.
 - USB devices are part of the hardware list.
-- System logs: the journal, log files and, on Windows, the event logs, to
-  read, filter and copy.
+- System logs under "Optimize": the journal, log files and, on Windows, the
+  event logs, to read, filter and copy.
 - Clean up shows everything on a drive: every used gigabyte belongs to a
   category with a page of its own, now also virtual machines and containers.
   The system is listed as well, to look at.

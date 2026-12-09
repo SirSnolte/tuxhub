@@ -94,7 +94,7 @@ function optActions(p) {
   if (status.os === "windows" && p.kind !== "caches") return [optButton(t("cleanup.open"), () => tuxhub.call("systems.optimize.open", { kind: p.kind }))];
   if (p.section === "problem") {
     const scope = p.id.split(":")[1];
-    if (p.name && p.kind !== "crash") out.push(optButton(t("opt.log"), () => (location.hash = `#hardware/log:${encodeURIComponent(`unit:${scope}:${p.name}`)}`), { appearance: "plain" }));
+    if (p.name && p.kind !== "crash") out.push(optButton(t("opt.log"), () => (location.hash = `#logs/${encodeURIComponent(`unit:${scope}:${p.name}`)}`), { appearance: "plain" }));
     if (p.run) out.push(optButton(t("opt.fix"), () => askOptimize([p]), { variant: "brand", appearance: "accent" }));
     return out;
   }
@@ -182,6 +182,10 @@ function optimizePage(drives) {
     }
   }
   out.push(el("h2", { textContent: t("opt.drives") }), clCard(...drives));
+  out.push(
+    el("h2", { textContent: t("opt.section.help") }),
+    el("div", { className: "list" }, el("a", { href: "#logs", className: "row" }, clIcon("file-text"), el("span", { className: "row-text" }, el("strong", { textContent: t("log.title") }), el("span", { className: "muted small", textContent: t("log.about") })), clIcon("chevron-right"))),
+  );
   if (opt.data?.checked) out.push(el("div", {}, optButton(t("opt.again"), optimizeCheck, { appearance: "plain" })));
   return out;
 }

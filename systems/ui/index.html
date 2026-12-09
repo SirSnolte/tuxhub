@@ -142,9 +142,18 @@
               <h2 id="usb-title"></h2>
               <div class="list" id="usb-items"></div>
               <p class="muted" id="usb-none" data-i18n="hardware.usb.none" hidden></p>
+            </div>
+            <div class="wa-stack" id="hw-detail" hidden></div>
+          </section>
+
+          <section data-section="cleanup" id="cleanup" hidden></section>
+
+          <section data-section="logs" hidden>
+            <div class="wa-stack" id="log-list">
+              <a href="#cleanup" class="back"><wa-icon src="icons/arrow-left.svg" aria-hidden="true"></wa-icon><span data-i18n="back"></span></a>
               <div>
-                <h2 data-i18n="log.title"></h2>
-                <p class="muted small" data-i18n="log.about"></p>
+                <h1 data-i18n="log.title"></h1>
+                <p class="muted" data-i18n="log.about"></p>
               </div>
               <div class="list" id="log-main"></div>
               <wa-details id="log-files" hidden>
@@ -152,10 +161,8 @@
                 <div class="list" id="log-files-list"></div>
               </wa-details>
             </div>
-            <div class="wa-stack" id="hw-detail" hidden></div>
+            <div class="wa-stack" id="log-detail" hidden></div>
           </section>
-
-          <section data-section="cleanup" id="cleanup" hidden></section>
 
           <section data-section="automations" hidden>
             <div class="wa-stack" id="automations-page">
