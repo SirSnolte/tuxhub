@@ -45,6 +45,9 @@ All notable changes are documented in this file. The format follows
   offers them as a new profile. Stopping brings back the old curves at
   once. The graphics load comes from a small Vulkan program
   (`tuxhub-systems-gpuload`).
+- Fans on Windows through LibreHardwareMonitor and PawnIO, run by the
+  helper service with the same control and safety (not tested on real
+  Windows yet).
 - Fan settings are part of the backup. Older backups without them still
   import; a chosen group that is missing is still an error.
 
