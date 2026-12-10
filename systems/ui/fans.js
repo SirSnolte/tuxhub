@@ -755,6 +755,7 @@ function setupCards() {
         "lock",
         t("fans.setup.reboot.title"),
         el("p", { className: "small", textContent: t("fans.setup.reboot.text") }),
+        callout("warning", "triangle-alert", t("fans.setup.reboot.hurry")),
         el(
           "ol",
           { className: "steps-list small" },

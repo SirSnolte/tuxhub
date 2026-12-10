@@ -243,8 +243,14 @@ if [ "$5" != none ]; then
     printf 'PACKAGE_NAME="%s"\nPACKAGE_VERSION="%s"\nBUILT_MODULE_NAME[0]="%s"\nDEST_MODULE_LOCATION[0]="/updates"\nMAKE[0]="make -C ${kernel_source_dir} M=${dkms_tree}/${PACKAGE_NAME}/${PACKAGE_VERSION}/build modules"\nAUTOINSTALL="yes"\n' "$5" "$6" "$7" > "$src/dkms.conf"
     dkms status -m "$5" -v "$6" 2>/dev/null | grep -q . || dkms add -m "$5" -v "$6" >/dev/null || { echo "state=failed:dkms"; exit 1; }
     dkms build -m "$5" -v "$6" >/dev/null && dkms install -m "$5" -v "$6" --force >/dev/null || { echo "state=failed:build"; exit 1; }
-    mkdir -p "$R/etc/modules-load.d" "$R/etc/modprobe.d"
-    printf '%s\n' "$7" > "$R/etc/modules-load.d/tuxhub-systems-fans.conf"
+    # Loaded at every start by a unit of its own whose failure is ignored:
+    # until the key is confirmed in MokManager the kernel refuses the module,
+    # and systemd-modules-load would fail at every start.
+    rm -f "$R/etc/modules-load.d/tuxhub-systems-fans.conf"
+    mkdir -p "$R/etc/modprobe.d" "$R/etc/systemd/system"
+    printf '[Unit]\nDescription=Systems fan driver\nBefore=tuxhub-systems-fans.service\n\n[Service]\nType=oneshot\nExecStart=-/usr/sbin/modprobe %s\n\n[Install]\nWantedBy=multi-user.target\n' "$7" > "$R/etc/systemd/system/tuxhub-systems-fans-driver.service"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable tuxhub-systems-fans-driver.service >/dev/null 2>&1 || true
     : > "$R/etc/modprobe.d/tuxhub-systems-fans.conf"
     for m in $8; do printf 'blacklist %s\n' "$m" >> "$R/etc/modprobe.d/tuxhub-systems-fans.conf"; done
     [ -n "$9" ] && printf 'options %s %s\n' "$7" "$9" >> "$R/etc/modprobe.d/tuxhub-systems-fans.conf"
@@ -276,7 +282,8 @@ if [ -f "$R/var/lib/tuxhub-systems-fans/setup.json" ]; then
       rm -rf "$R/usr/src/$d-$v"
     done
   done
-  rm -f "$R/etc/modules-load.d/tuxhub-systems-fans.conf" "$R/etc/modprobe.d/tuxhub-systems-fans.conf"
+  systemctl disable tuxhub-systems-fans-driver.service >/dev/null 2>&1 || true
+  rm -f "$R/etc/modules-load.d/tuxhub-systems-fans.conf" "$R/etc/modprobe.d/tuxhub-systems-fans.conf" "$R/etc/systemd/system/tuxhub-systems-fans-driver.service"
   if [ -f "$R/var/lib/dkms/mok.pub" ] && mokutil --test-key "$R/var/lib/dkms/mok.pub" 2>/dev/null | grep -qi "already enrolled"; then
     hash=$(mktemp)
     mokutil --generate-hash="$(cat)" > "$hash" && mokutil --delete "$R/var/lib/dkms/mok.pub" --hash-file "$hash" || true
@@ -537,7 +544,7 @@ mod tests {
                 .unwrap();
                 std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             };
-            for c in ["dnf", "dkms", "modprobe", "grubby"] {
+            for c in ["dnf", "dkms", "modprobe", "grubby", "systemctl"] {
                 stub(c, "");
             }
             // Like the real one: writes the key and the certificate.
@@ -651,9 +658,25 @@ mod tests {
             s.file(&format!("usr/src/nct6687d-{v}/dkms.conf"))
                 .contains("BUILT_MODULE_NAME[0]=\"nct6687\"")
         );
-        assert_eq!(
-            s.file("etc/modules-load.d/tuxhub-systems-fans.conf"),
-            "nct6687\n"
+        // Loaded by its own unit that may fail until the key is confirmed,
+        // instead of systemd-modules-load, which would fail at every start.
+        let unit = s.file("etc/systemd/system/tuxhub-systems-fans-driver.service");
+        assert!(
+            unit.contains("ExecStart=-/usr/sbin/modprobe nct6687"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("Before=tuxhub-systems-fans.service"),
+            "{unit}"
+        );
+        assert!(
+            calls.contains("systemctl enable tuxhub-systems-fans-driver.service"),
+            "{calls}"
+        );
+        assert!(
+            !s.root
+                .join("etc/modules-load.d/tuxhub-systems-fans.conf")
+                .exists()
         );
         assert_eq!(
             s.file("etc/modprobe.d/tuxhub-systems-fans.conf"),
@@ -784,8 +807,26 @@ mod tests {
             "nct6687\n",
         )
         .unwrap();
+        std::fs::create_dir_all(s.root.join("etc/systemd/system")).unwrap();
+        std::fs::write(
+            s.root
+                .join("etc/systemd/system/tuxhub-systems-fans-driver.service"),
+            "x",
+        )
+        .unwrap();
         let (ok, _) = s.run(DRIVER_REMOVE, &[], b"87654321");
         assert!(ok);
+        assert!(
+            !s.root
+                .join("etc/systemd/system/tuxhub-systems-fans-driver.service")
+                .exists()
+        );
+        assert!(
+            s.calls()
+                .contains("systemctl disable tuxhub-systems-fans-driver.service"),
+            "{}",
+            s.calls()
+        );
         assert!(
             !s.root
                 .join("etc/modules-load.d/tuxhub-systems-fans.conf")

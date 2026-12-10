@@ -1132,6 +1132,7 @@ const STRINGS = {
     "fans.setup.pawnio.title": "Set up fan control",
     "fans.setup.pawnio.text": "Systems controls the fans through LibreHardwareMonitor. Mainboard fans need its driver PawnIO; Windows asks once for permission (UAC) and PawnIO's own setup opens.",
     "fans.setup.pawnio.anticheat": "Some anti-cheat programs react to PawnIO. Without PawnIO only graphics card fans can be set. It can be removed again in the settings.",
+    "fans.setup.reboot.hurry": "The blue screen waits only 10 seconds. If the time runs out, the PC starts as usual and the key is not confirmed; then set up again here and restart once more.",
   },
   de: {
     "nav.label": "Bereiche",
@@ -2262,5 +2263,6 @@ const STRINGS = {
     "fans.setup.pawnio.title": "Lüftersteuerung einrichten",
     "fans.setup.pawnio.text": "Systems steuert die Lüfter über LibreHardwareMonitor. Mainboard-Lüfter brauchen dessen Treiber PawnIO; Windows fragt einmal nach der Erlaubnis (UAC), und das Setup von PawnIO öffnet sich.",
     "fans.setup.pawnio.anticheat": "Manche Anti-Cheat-Programme reagieren auf PawnIO. Ohne PawnIO lassen sich nur Grafikkarten-Lüfter steuern. Entfernen geht in den Einstellungen.",
+    "fans.setup.reboot.hurry": "Der blaue Bildschirm wartet nur 10 Sekunden. Läuft die Zeit ab, startet der PC normal weiter und der Schlüssel ist nicht bestätigt; dann hier erneut einrichten und noch einmal neu starten.",
   },
 };
