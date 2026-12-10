@@ -221,9 +221,7 @@
   gap: var(--wa-space-xs);
 }
 .title-input {
-  min-width: 0;
-  flex: 1 1 220px;
-  max-width: 360px;
+  width: min(360px, 100%);
 }
 .flat-box {
   display: grid;
@@ -309,4 +307,7 @@ td.better {
   .live-big {
     align-items: start;
   }
+}
+.fan-head wa-select {
+  width: 12rem;
 }

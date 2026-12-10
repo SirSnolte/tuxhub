@@ -11,6 +11,15 @@ All notable changes are documented in this file. The format follows
 - **Fans** tab: every fan and pump with speed and output, the temperatures
   of processor, graphics card, water and mainboard, own names, fan or pump,
   and groups. Fans in Hardware link to their page.
+- Fan control by a small root service of its own
+  (`tuxhub-systems-fans.service`): curves (graph, linear, fixed, threshold,
+  mix, follow) with hysteresis, response time and smoothing, a fixed value
+  or the BIOS per fan, fine tuning (minimum, maximum, start value, switch
+  off, offset, ramps). Curves are edited by dragging points or with the
+  keyboard.
+- Safety that cannot be switched off: emergency at set temperatures, full
+  speed for failed sensors and stuck fans, a floor for pumps, and the BIOS
+  takes over again whenever the service ends, also after a crash.
 
 ## [0.3.0] - Unreleased
 

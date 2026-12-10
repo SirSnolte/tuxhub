@@ -1,7 +1,8 @@
-// Fans tab: every fan and pump with live values, the temperature sources
-// and the groups. `#fans` is the overview, `#fans/fan/<id>` one fan.
-// The service reads hwmon itself; this page asks for the values once a
-// second while it is visible.
+// Fans tab: every fan and pump with live values, the temperature sources,
+// groups, curves, who controls each fan, its fine tuning and the safety
+// limits. `#fans` is the overview, `#fans/fan/<id>` one fan,
+// `#fans/curve/<id>` one curve (fan-curves.js). The root service controls;
+// this page asks the service of the user once a second while visible.
 
 "use strict";
 
@@ -9,13 +10,33 @@ const fan = { data: null, timer: null, sub: null, shape: "" };
 
 const SOURCE_ICONS = { cpu: "cpu", gpu: "monitor", water: "droplet", board: "circuit-board" };
 const DEVICE_ORDER = ["board", "cooler", "gpu", "cpu", "drive", "memory", "other"];
+const DANGER = new Set(["emergency", "sensor_failed", "stopped"]);
+const TUNING = [
+  ["min", 0, 100, "%"],
+  ["max", 0, 100, "%"],
+  ["start", 0, 100, "%"],
+  ["stop_below", 0, 100, "%"],
+  ["offset", -100, 100, "%"],
+  ["up", 1, 100, "%/s"],
+  ["down", 1, 100, "%/s"],
+];
+const TUNING_DEFAULT = { min: 20, max: 100, start: 30, stop_below: 0, offset: 0, up: 10, down: 5, allow_off: false, offset_above_start: false };
 
 function fanConfig() {
-  return fan.data?.config ?? { fans: {}, groups: [] };
+  return fan.data?.config ?? { fans: {}, groups: [], curves: [], profiles: [], profile: "", safety: {} };
 }
 
 function fanEntry(id) {
-  return fanConfig().fans[id] ?? { kind: "fan", cpu: false };
+  return fanConfig().fans[id] ?? { kind: "fan", cpu: false, off_confirmed: false, tuning: { ...TUNING_DEFAULT } };
+}
+
+function activeProfile() {
+  const c = fanConfig();
+  return c.profiles.find((p) => p.id === c.profile) ?? null;
+}
+
+function fanServiceRunning() {
+  return fan.data?.service === "running";
 }
 
 // The own name, else the label of the driver; plain channel names like
@@ -40,8 +61,14 @@ function fmtTemp(c) {
   return c == null ? "–" : `${numberFormat(0).format(c)} °C`;
 }
 
-// Who sets the fan today. Systems itself controls nothing yet.
+// The output the fan gets now: Systems' value when it sets it.
+function fanOutput(f) {
+  return f.taken && f.output != null ? f.output : f.percent;
+}
+
+// Who sets the fan, as a word.
 function fanState(f) {
+  if (f.reason && f.reason !== "bios" && f.taken) return f.reason;
   if (f.control === "none") return f.read_only ? "read_only" : "speed_only";
   return f.device === "gpu" ? "card" : "bios";
 }
@@ -49,6 +76,16 @@ function fanState(f) {
 function fanGroup(f) {
   const g = fanEntry(f.id).group;
   return fanConfig().groups.find((x) => x.id === g) ?? null;
+}
+
+// Control key: the group if the fan is in one.
+function controlKey(f) {
+  const g = fanGroup(f);
+  return g ? `group:${g.id}` : f.id;
+}
+
+function fanControl(f) {
+  return activeProfile()?.controls?.[controlKey(f)] ?? { mode: "bios" };
 }
 
 // ------------------------------------------------------------- Overview
@@ -69,32 +106,42 @@ function spinFor(icon, rpm) {
   icon.style.setProperty("--spin", `${rpm > 0 ? Math.min(3, Math.max(0.2, 1200 / rpm)) : 0}s`);
 }
 
+function stateTag(f) {
+  const state = fanState(f);
+  if (state === "curve") {
+    const c = fanCurve(fanControl(f).curve);
+    return el("wa-tag", { size: "small", appearance: "outlined", textContent: c?.name ?? t("fans.state.curve") });
+  }
+  if (state === "fixed") return el("wa-tag", { size: "small", variant: "brand", textContent: t("fans.state.fixed.n", { n: fanControl(f).percent ?? f.output }) });
+  return el("wa-tag", { size: "small", variant: DANGER.has(state) ? "danger" : "neutral", appearance: DANGER.has(state) ? "filled-outlined" : "outlined", textContent: t(`fans.state.${state}`) });
+}
+
 function fanTags(f) {
   const tags = [];
-  if (isPump(f)) tags.push(el("wa-tag", { size: "small", variant: "warning", textContent: t("fans.kind.pump") }));
-  const state = fanState(f);
-  tags.push(el("wa-tag", { size: "small", variant: "neutral", appearance: "outlined", textContent: t(`fans.state.${state}`) }));
+  if (isPump(f)) tags.push(el("wa-tag", { size: "small", variant: "warning", textContent: t("fans.pump.floor", { n: fanConfig().safety.pump_floor ?? 60 }) }));
+  tags.push(stateTag(f));
   return tags;
 }
 
 function fanCard(f) {
   const icon = el("wa-icon", { src: "icons/fan.svg", ariaHidden: "true" });
   spinFor(icon, f.rpm ?? 0);
-  const bar = el("wa-progress-bar", { value: f.percent ?? 0, ariaLabel: t("fans.output") });
-  bar.hidden = f.percent == null;
+  const out = fanOutput(f);
+  const bar = el("wa-progress-bar", { value: out ?? 0, ariaLabel: t("fans.output") });
+  bar.hidden = out == null;
   return el(
     "a",
-    { className: "fan", href: `#fans/fan/${encodeURIComponent(f.id)}`, dataset: { fan: f.id, key: f.id } },
+    { className: `fan${fan.data.state === "released" ? " released" : ""}`, href: `#fans/fan/${encodeURIComponent(f.id)}`, dataset: { fan: f.id, key: f.id } },
     el("span", { className: "tile-head" }, icon, el("strong", { className: "tile-name", textContent: fanName(f) })),
     el(
       "span",
       { className: "wa-split" },
       el("span", { className: "rpm", textContent: fmtRpm(f.rpm), dataset: { rpm: "" } }),
-      el("span", { className: "muted small", textContent: f.percent == null ? "" : `${f.percent} %`, dataset: { pct: "" } }),
+      el("span", { className: "muted small", textContent: out == null ? "" : `${out} %`, dataset: { pct: "" } }),
     ),
     bar,
     el("span", { className: "muted small tile-detail", textContent: `${f.header} · ${f.chip}` }),
-    el("span", { className: "meta" }, ...fanTags(f)),
+    el("span", { className: "meta", dataset: { tags: "" } }, ...fanTags(f)),
   );
 }
 
@@ -124,21 +171,58 @@ function fanSections() {
   return out;
 }
 
-// Why nothing can be set, in the words of the user.
+function callout(variant, icon, text, button) {
+  return el("wa-callout", { variant, size: "small" }, el("wa-icon", { slot: "icon", src: `icons/${icon}.svg`, ariaHidden: "true" }), el("span", { textContent: `${text} ` }), button ?? "");
+}
+
 function fanNotes() {
-  const fans = fan.data?.fans ?? [];
+  const d = fan.data;
+  const fans = d?.fans ?? [];
   const notes = [];
-  if (!fans.some((f) => f.device === "board" || f.device === "cooler")) notes.push(["warning", "triangle-alert", "fans.note.board"]);
-  if (fans.some((f) => f.chip === "amdgpu" && f.control === "none")) notes.push(["neutral", "monitor", "fans.note.amdgpu"]);
-  if (fans.some((f) => f.read_only && f.chip !== "amdgpu")) notes.push(["neutral", "lock", "fans.note.read_only"]);
+  if (d.state === "emergency") notes.push(callout("danger", "triangle-alert", t("fans.note.emergency")));
+  for (const w of d.warnings ?? []) {
+    if (w.kind === "sensor_failed") notes.push(callout("danger", "thermometer", t("fans.note.sensor_failed", { name: sensorName(w.sensor) })));
+    if (w.kind === "stopped") {
+      const f = fans.find((x) => x.id === w.fan);
+      notes.push(callout("danger", "fan", t("fans.note.stopped", { name: f ? fanName(f) : w.fan })));
+    }
+  }
+  for (const m of (d.messages ?? []).slice(-3)) notes.push(callout("warning", "triangle-alert", m));
+  if (d.service === "missing" && fans.some((f) => f.controllable)) {
+    notes.push(callout("brand", "lock", t("fans.note.setup"), el("wa-button", { size: "small", appearance: "outlined", textContent: t("fans.setup"), onclick: setupFans })));
+  }
+  if (d.service === "refused") notes.push(callout("warning", "lock", t("fans.note.refused")));
+  if (d.state === "released") notes.push(callout("neutral", "lock", t("fans.note.released"), el("wa-button", { size: "small", appearance: "outlined", textContent: t("fans.take"), onclick: () => fanCommand("take") })));
+  if (!fans.some((f) => f.device === "board" || f.device === "cooler")) notes.push(callout("warning", "triangle-alert", t("fans.note.board")));
+  if (fans.some((f) => f.chip === "amdgpu" && f.control === "none")) notes.push(callout("neutral", "monitor", t("fans.note.amdgpu")));
+  if (fans.some((f) => f.read_only && f.chip !== "amdgpu")) notes.push(callout("neutral", "lock", t("fans.note.read_only")));
   return notes;
 }
 
 function stateLine() {
-  const fans = fan.data?.fans ?? [];
+  const d = fan.data;
+  const fans = d?.fans ?? [];
   if (!fans.length) return t("fans.head.none");
-  const able = fans.filter((f) => f.control !== "none").length;
-  return t("fans.head.read", { n: fans.length, able });
+  const able = fans.filter((f) => f.controllable).length;
+  if (!fanServiceRunning()) return t("fans.head.read", { n: fans.length, able });
+  if (d.state === "released") return t("fans.head.released");
+  if (d.state === "emergency") return t("fans.head.emergency");
+  const taken = fans.filter((f) => f.taken).length;
+  const trouble = (d.warnings ?? []).length;
+  if (!taken && !trouble) return t("fans.head.idle");
+  return t(trouble ? "fans.head.trouble" : "fans.head.fine", { n: taken });
+}
+
+function headActions() {
+  const parts = [];
+  if (!fanServiceRunning()) return parts;
+  const c = fanConfig();
+  const profile = el("wa-select", { size: "small", value: c.profile, ariaLabel: t("fans.profile") }, ...c.profiles.map((p) => el("wa-option", { value: p.id, textContent: p.name })));
+  profile.addEventListener("change", () => fanCommand("profile", { name: profile.value }));
+  const release = el("wa-button", { size: "small", appearance: "outlined", textContent: t(fan.data.state === "released" ? "fans.take" : "fans.release") });
+  release.addEventListener("click", () => fanCommand(fan.data.state === "released" ? "take" : "release"));
+  parts.push(profile, release);
+  return parts;
 }
 
 function renderFanOverview() {
@@ -149,20 +233,18 @@ function renderFanOverview() {
     "div",
     { className: "wa-split fan-head" },
     el("div", { className: "wa-stack wa-gap-3xs" }, el("h1", { textContent: t("nav.fans") }), el("span", { className: "muted", textContent: stateLine(), id: "fans-state" })),
-    el(
-      "wa-button",
-      { size: "small", appearance: "outlined", onclick: () => askGroup(null) },
-      el("wa-icon", { slot: "start", src: "icons/plus.svg", ariaHidden: "true" }),
-      t("fans.group.new"),
-    ),
+    el("div", { className: "wa-cluster wa-gap-xs" }, ...headActions()),
   );
-  const notes = fanNotes().map(([variant, icon, key]) =>
-    el("wa-callout", { variant, size: "small" }, el("wa-icon", { slot: "icon", src: `icons/${icon}.svg`, ariaHidden: "true" }), t(key)),
-  );
-  const parts = [head, ...notes];
+  const parts = [head, ...fanNotes()];
   if (sources.length) parts.push(el("div", { className: "tiles" }, ...sources.map(sourceTile)));
+  const listHead = el(
+    "div",
+    { className: "wa-split" },
+    el("h2", { className: "section-title", textContent: t("fans.list") }),
+    el("wa-button", { size: "small", appearance: "plain", onclick: () => askGroup(null) }, el("wa-icon", { slot: "start", src: "icons/plus.svg", ariaHidden: "true" }), t("fans.group.new")),
+  );
+  parts.push(listHead);
   if (fans.length) {
-    parts.push(el("h2", { className: "section-title", textContent: t("fans.list") }));
     const box = el("div", { className: "fan-groups" });
     for (const s of fanSections()) {
       box.append(groupHead(s.title, s.list.length, s.group));
@@ -172,19 +254,28 @@ function renderFanOverview() {
   } else {
     parts.push(el("p", { className: "muted", textContent: t("fans.none") }));
   }
+  if (fans.some((f) => f.controllable)) parts.push(...curveSection());
   parts.push(safetyCard());
   page.replaceChildren(...parts);
 }
 
 function safetyCard() {
-  const rules = ["fans.rule.end", "fans.rule.sensor", "fans.rule.stopped", "fans.rule.pump"];
+  const rules = ["fans.rule.end", "fans.rule.sensor", "fans.rule.stopped", "fans.rule.pump", "fans.rule.write"];
+  const s = fanConfig().safety;
+  const limit = (key, min, max, unit) =>
+    numberField(t(`fans.safety.${key}`), s[key], unit, min, max, (v) => {
+      const config = structuredClone(fanConfig());
+      config.safety[key] = v;
+      saveFanConfig(config);
+    }, { hint: t(`fans.safety.${key}.help`) });
   return el(
     "wa-details",
     { summary: t("fans.safety") },
     el(
       "div",
-      { className: "wa-stack wa-gap-s" },
+      { className: "wa-stack wa-gap-m" },
       el("p", { className: "muted small", textContent: t("fans.safety.help") }),
+      el("div", { className: "form-grid" }, limit("cpu", 80, 100, "°C"), limit("gpu", 85, 105, "°C"), limit("water", 35, 55, "°C"), limit("pump_floor", 40, 100, "%")),
       el("ul", { className: "rules" }, ...rules.map((k) => el("li", {}, el("wa-icon", { src: "icons/circle-check.svg", ariaHidden: "true" }), el("span", { textContent: t(k) })))),
     ),
   );
@@ -196,59 +287,154 @@ function updateFanValues() {
     const n = document.querySelector(`[data-source="${s.role}"]`);
     if (n) setValue(n, fmtTemp(s.celsius));
   }
+  if ($("fans-state")) setValue($("fans-state"), stateLine());
   for (const f of fan.data?.fans ?? []) {
     const card = document.querySelector(`.fan[data-fan="${CSS.escape(f.id)}"]`);
     if (!card) continue;
+    const out = fanOutput(f);
     setValue(card.querySelector("[data-rpm]"), fmtRpm(f.rpm));
-    setValue(card.querySelector("[data-pct]"), f.percent == null ? "" : `${f.percent} %`);
-    card.querySelector("wa-progress-bar").value = f.percent ?? 0;
+    setValue(card.querySelector("[data-pct]"), out == null ? "" : `${out} %`);
+    card.querySelector("wa-progress-bar").value = out ?? 0;
     spinFor(card.querySelector(".tile-head wa-icon"), f.rpm ?? 0);
+    card.querySelector("[data-tags]").replaceChildren(...fanTags(f));
   }
-  if (fan.sub) updateFanDetailValues();
+  if (fan.sub?.kind === "fan") updateFanDetailValues();
+  if (fan.sub?.kind === "curve") updateCurveLive();
 }
 
 // ---------------------------------------------------------------- Detail
 
 function currentFan() {
-  return fan.data?.fans.find((f) => f.id === fan.sub) ?? null;
+  return fan.sub?.kind === "fan" ? (fan.data?.fans.find((f) => f.id === fan.sub.id) ?? null) : null;
 }
 
 function fact(label, value, key) {
   return el("div", {}, el("span", { className: "muted small", textContent: label }), el("strong", { textContent: value, dataset: key ? { fact: key } : {} }));
 }
 
-function renderFanDetail() {
-  const box = $("fan-detail");
-  const f = currentFan();
-  const back = el("a", { href: "#fans", className: "back" }, el("wa-icon", { src: "icons/arrow-left.svg", ariaHidden: "true" }), el("span", { textContent: t("back") }));
-  if (!f) {
-    // Edge case 5: the driver went away while the page was open.
-    box.replaceChildren(back, el("wa-callout", { variant: "warning" }, el("wa-icon", { slot: "icon", src: "icons/triangle-alert.svg", ariaHidden: "true" }), t("fans.gone")));
-    return;
-  }
-  const entry = fanEntry(f.id);
-  const group = fanGroup(f);
-  const sub = [f.header, f.chip, group ? t("fans.in_group", { name: group.name }) : ""].filter(Boolean).join(" · ");
-  const head = el(
-    "div",
-    { className: "wa-split fan-head" },
-    el("div", { className: "wa-stack wa-gap-3xs" }, el("h1", { textContent: fanName(f) }), el("span", { className: "muted", textContent: sub })),
-    el("div", { className: "live-big" }, el("span", { textContent: fmtRpm(f.rpm), id: "fan-rpm" }), el("span", { className: "muted small", textContent: f.percent == null ? "" : `${f.percent} %`, id: "fan-pct" })),
-  );
+// Changes the control of the fan (or of its group) in the active profile.
+function setControl(f, control) {
+  const config = structuredClone(fanConfig());
+  const p = config.profiles.find((x) => x.id === config.profile);
+  if (control.mode === "bios") delete p.controls[controlKey(f)];
+  else p.controls[controlKey(f)] = control;
+  return saveFanConfig(config);
+}
 
-  const state = fanState(f);
-  const control = el(
+function controlCard(f) {
+  const group = fanGroup(f);
+  const ctl = fanControl(f);
+  const card = el("wa-card", {}, el("strong", { slot: "header", textContent: t("fans.control") }));
+  const body = el("div", { className: "wa-stack wa-gap-m" });
+  card.append(body);
+  if (!f.controllable || !fanServiceRunning()) {
+    const state = fanState(f);
+    body.append(
+      el("div", { className: "facts" }, fact(t("fans.who"), t(`fans.state.${state}`)), fact(t("fans.mode"), f.enable == null ? "–" : t(`fans.enable.${Math.min(f.enable, 2)}`), "enable")),
+      el("p", { className: "muted small", textContent: t(!f.controllable ? `fans.state.${state}.help` : "fans.note.setup") }),
+    );
+    return card;
+  }
+  if (group) body.append(el("p", { className: "muted small", textContent: t("fans.control.group", { name: group.name }) }));
+  const mode = el(
+    "wa-radio-group",
+    { label: t("fans.who"), orientation: "horizontal", value: ctl.mode },
+    el("wa-radio", { value: "curve", appearance: "button", textContent: t("fans.mode.curve") }),
+    el("wa-radio", { value: "fixed", appearance: "button", textContent: t("fans.mode.fixed") }),
+    el("wa-radio", { value: "bios", appearance: "button", textContent: t(f.device === "gpu" ? "fans.mode.card" : "fans.mode.bios") }),
+  );
+  const curves = fanConfig().curves.filter((c) => !(c.type === "follow" && c.fan === f.id));
+  const curve = el("wa-select", { label: t("fans.curve"), value: ctl.curve ?? curves[0]?.id ?? "" }, ...curves.map((c) => el("wa-option", { value: c.id, textContent: `${c.name} (${t(`fans.type.${c.type}`)})` })));
+  const fixed = el("wa-slider", { label: t("fans.mode.fixed"), min: 0, max: 100, value: ctl.percent ?? fanOutput(f) ?? 50, withTooltip: true });
+  fixed.valueFormatter = (v) => `${v} %`;
+  const biosHint = el("p", { className: "muted small", textContent: t(f.device === "gpu" ? "fans.control.card" : "fans.control.bios") });
+  const noCurve = el("p", { className: "muted small" }, t("fans.control.nocurve"), " ", el("wa-button", { size: "small", appearance: "outlined", textContent: t("fans.curve.new"), onclick: () => newCurve() }));
+  const show = (m) => {
+    curve.hidden = m !== "curve" || !curves.length;
+    noCurve.hidden = m !== "curve" || curves.length > 0;
+    fixed.hidden = m !== "fixed";
+    biosHint.hidden = m !== "bios";
+  };
+  show(ctl.mode);
+  mode.addEventListener("change", () => {
+    show(mode.value);
+    if (mode.value === "curve" && curves.length) setControl(f, { mode: "curve", curve: curve.value || curves[0].id });
+    if (mode.value === "fixed") setControl(f, { mode: "fixed", percent: Math.round(fixed.value) });
+    if (mode.value === "bios") setControl(f, { mode: "bios" });
+  });
+  curve.addEventListener("change", () => setControl(f, { mode: "curve", curve: curve.value }));
+  fixed.addEventListener("change", () => setControl(f, { mode: "fixed", percent: Math.round(fixed.value) }));
+  body.append(mode, curve, noCurve, fixed, biosHint);
+  return card;
+}
+
+// Fine tuning of the fan, or of its group.
+function tuningCard(f) {
+  const group = fanGroup(f);
+  const pump = isPump(f);
+  const entry = fanEntry(f.id);
+  const tuning = { ...TUNING_DEFAULT, ...(group ? group.tuning : entry.tuning) };
+  const save = (change) => {
+    const config = structuredClone(fanConfig());
+    if (group) {
+      const g = config.groups.find((x) => x.id === group.id);
+      g.tuning = { ...tuning, ...change };
+    } else {
+      const e = { ...fanEntry(f.id), ...(config.fans[f.id] ?? {}) };
+      e.tuning = { ...tuning, ...change };
+      if (change.allow_off && entry.cpu) e.off_confirmed = true;
+      config.fans[f.id] = e;
+    }
+    if ((change.min ?? tuning.min) > (change.max ?? tuning.max)) {
+      showError(t("fans.tuning.minmax"));
+      return renderFans(true);
+    }
+    return saveFanConfig(config);
+  };
+  const fields = TUNING.filter(([k]) => !(pump && k === "stop_below")).map(([key, min, max, unit]) =>
+    numberField(t(`fans.tuning.${key}`), tuning[key], unit, min, max, (v) => save({ [key]: v }), { hint: t(`fans.tuning.${key}.help`) }),
+  );
+  const off = el("wa-switch", { checked: tuning.allow_off }, t("fans.tuning.allow_off"));
+  off.addEventListener("change", async () => {
+    if (off.checked && entry.cpu && !entry.off_confirmed && !group) {
+      if (!(await confirmFan(t("fans.tuning.cpu_off.title"), t("fans.tuning.cpu_off.text", { name: fanName(f) }), t("fans.tuning.cpu_off.ok")))) {
+        off.checked = false;
+        return;
+      }
+    }
+    save({ allow_off: off.checked });
+  });
+  const above = el("wa-switch", { checked: tuning.offset_above_start }, t("fans.tuning.offset_above_start"));
+  above.addEventListener("change", () => save({ offset_above_start: above.checked }));
+  const switches = pump ? [above] : [off, above];
+  const note = group ? el("p", { className: "muted small", textContent: t("fans.tuning.group", { name: group.name }) }) : "";
+  const pumpNote = pump ? el("p", { className: "muted small", textContent: t("fans.tuning.pump", { n: fanConfig().safety.pump_floor ?? 60 }) }) : "";
+  return el(
     "wa-card",
     {},
-    el("strong", { slot: "header", textContent: t("fans.control") }),
-    el(
-      "div",
-      { className: "wa-stack wa-gap-s" },
-      el("div", { className: "facts" }, fact(t("fans.who"), t(`fans.state.${state}`)), fact(t("fans.mode"), f.enable == null ? "–" : t(`fans.enable.${Math.min(f.enable, 2)}`), "enable")),
-      el("p", { className: "muted small", textContent: t(`fans.state.${state}.help`) }),
-    ),
+    el("strong", { slot: "header", textContent: t("fans.tuning") }),
+    el("div", { className: "wa-stack wa-gap-m" }, note, pumpNote, el("div", { className: "form-grid wide" }, ...fields, el("div", { className: "switch-cell" }, ...switches))),
   );
+}
 
+function confirmFan(label, text, ok) {
+  return new Promise((resolve) => {
+    const dialog = el("wa-dialog", { label });
+    let answer = false;
+    const yes = el("wa-button", { slot: "footer", variant: "danger", textContent: ok, onclick: () => ((answer = true), (dialog.open = false)) });
+    const no = el("wa-button", { slot: "footer", appearance: "outlined", textContent: t("fans.cancel"), onclick: () => (dialog.open = false) });
+    dialog.addEventListener("wa-after-hide", () => {
+      dialog.remove();
+      resolve(answer);
+    });
+    dialog.append(el("p", { textContent: text }), no, yes);
+    document.body.append(dialog);
+    dialog.open = true;
+  });
+}
+
+function settingsCard(f) {
+  const entry = fanEntry(f.id);
   const name = el("wa-input", { label: t("fans.name"), value: entry.name ?? "", placeholder: fanName({ ...f, id: "" }), maxlength: 64 });
   name.addEventListener("change", () => saveFanEntry(f.id, { name: name.value.trim() || undefined }));
   const kind = el("wa-select", { label: t("fans.kind"), value: isPump(f) ? "pump" : "fan" }, el("wa-option", { value: "fan", textContent: t("fans.kind.fan") }), el("wa-option", { value: "pump", textContent: t("fans.kind.pump") }));
@@ -261,14 +447,33 @@ function renderFanDetail() {
   );
   groups.addEventListener("change", () => saveFanEntry(f.id, { group: groups.value === "none" ? undefined : groups.value }));
   const cpu = el("wa-switch", { checked: entry.cpu, hint: t("fans.cpu.help") }, t("fans.cpu"));
-  cpu.addEventListener("change", () => saveFanEntry(f.id, { cpu: cpu.checked }));
-  const settingsCard = el(
+  cpu.addEventListener("change", () => saveFanEntry(f.id, { cpu: cpu.checked, off_confirmed: false }));
+  return el(
     "wa-card",
     {},
     el("strong", { slot: "header", textContent: t("fans.settings") }),
     el("div", { className: "wa-stack wa-gap-m" }, name, el("div", { className: "form-grid" }, kind, groups), cpu),
   );
+}
 
+function renderFanDetail() {
+  const box = $("fan-detail");
+  const f = currentFan();
+  const back = el("a", { href: "#fans", className: "back" }, el("wa-icon", { src: "icons/arrow-left.svg", ariaHidden: "true" }), el("span", { textContent: t("back") }));
+  if (!f) {
+    // Edge case 5: the driver went away while the page was open.
+    box.replaceChildren(back, callout("warning", "triangle-alert", t("fans.gone")));
+    return;
+  }
+  const group = fanGroup(f);
+  const sub = [f.header, f.chip, group ? t("fans.in_group", { name: group.name }) : ""].filter(Boolean).join(" · ");
+  const out = fanOutput(f);
+  const head = el(
+    "div",
+    { className: "wa-split fan-head" },
+    el("div", { className: "wa-stack wa-gap-3xs" }, el("h1", { textContent: fanName(f) }), el("span", { className: "muted", textContent: sub })),
+    el("div", { className: "live-big" }, el("span", { textContent: fmtRpm(f.rpm), id: "fan-rpm" }), el("span", { className: "muted small", textContent: out == null ? "" : `${out} %`, id: "fan-pct" })),
+  );
   const characteristic = el(
     "wa-card",
     {},
@@ -277,21 +482,24 @@ function renderFanDetail() {
       "div",
       { className: "wa-stack wa-gap-s" },
       el("p", { className: "muted small", textContent: t("fans.characteristic.none") }),
-      el("div", { className: "facts" }, fact(t("fans.rpm.now"), fmtRpm(f.rpm), "rpm"), fact(t("fans.output"), f.percent == null ? "–" : `${f.percent} %`, "pct"), fact(t("fans.pwm.raw"), f.pwm == null ? "–" : String(f.pwm), "pwm")),
+      el("div", { className: "facts" }, fact(t("fans.rpm.now"), fmtRpm(f.rpm), "rpm"), fact(t("fans.output"), out == null ? "–" : `${out} %`, "pct"), fact(t("fans.pwm.raw"), f.pwm == null ? "–" : String(f.pwm), "pwm")),
     ),
   );
-
-  box.replaceChildren(back, head, el("div", { className: "two-col" }, characteristic, control), settingsCard);
+  const parts = [back, head, el("div", { className: "two-col" }, characteristic, controlCard(f))];
+  if (f.controllable && fanServiceRunning()) parts.push(tuningCard(f));
+  parts.push(settingsCard(f));
+  box.replaceChildren(...parts);
 }
 
 function updateFanDetailValues() {
   const f = currentFan();
   if (!f || !$("fan-rpm")) return;
+  const out = fanOutput(f);
   setValue($("fan-rpm"), fmtRpm(f.rpm));
-  setValue($("fan-pct"), f.percent == null ? "" : `${f.percent} %`);
+  setValue($("fan-pct"), out == null ? "" : `${out} %`);
   for (const [key, text] of [
     ["rpm", fmtRpm(f.rpm)],
-    ["pct", f.percent == null ? "–" : `${f.percent} %`],
+    ["pct", out == null ? "–" : `${out} %`],
     ["pwm", f.pwm == null ? "–" : String(f.pwm)],
     ["enable", f.enable == null ? "–" : t(`fans.enable.${Math.min(f.enable, 2)}`)],
   ]) {
@@ -302,15 +510,19 @@ function updateFanDetailValues() {
 
 // ------------------------------------------------------------- Changes
 
+// Saves a whole configuration; true when the services took it.
 async function saveFanConfig(next) {
+  let ok = false;
   try {
     const config = await tuxhub.call("systems.fans.save", { config: next });
     fan.data.config = config;
     showError(null);
+    ok = true;
   } catch (e) {
     showError(e);
   }
   renderFans(true);
+  return ok;
 }
 
 function saveFanEntry(id, change) {
@@ -319,6 +531,25 @@ function saveFanEntry(id, change) {
   for (const k of Object.keys(entry)) if (entry[k] === undefined) delete entry[k];
   config.fans[id] = entry;
   return saveFanConfig(config);
+}
+
+async function fanCommand(name, params = {}) {
+  try {
+    await tuxhub.call(`systems.fans.${name}`, params);
+    showError(null);
+  } catch (e) {
+    showError(e);
+  }
+  await refreshFans(true);
+}
+
+// Fan control comes with the helper: one password dialog.
+async function setupFans() {
+  try {
+    await tuxhub.call("systems.helper.setup");
+  } catch (e) {
+    showError(e);
+  }
 }
 
 function groupId(name) {
@@ -353,46 +584,59 @@ function askGroup(group) {
   dialog.updateComplete.then(() => input.focus());
 }
 
-// The fans of a deleted group keep their own settings.
+// The fans of a deleted group keep their own settings; its controls go.
 function deleteGroup(group) {
   const config = structuredClone(fanConfig());
   config.groups = config.groups.filter((g) => g.id !== group.id);
   for (const e of Object.values(config.fans)) if (e.group === group.id) delete e.group;
+  for (const p of config.profiles) delete p.controls[`group:${group.id}`];
   saveFanConfig(config);
 }
 
 // ---------------------------------------------------------------- Loading
 
-// The structure (which fans, names, groups) decides whether the page is
-// built anew; values alone only update the numbers.
+// The structure (which fans, names, groups, curves, states) decides
+// whether the page is built anew; values alone only update the numbers.
 function fanShape() {
   const d = fan.data;
-  return JSON.stringify([d?.fans.map((f) => [f.id, f.control, f.header]), d?.sources.map((s) => s.role), d?.config, locale]);
+  return JSON.stringify([
+    d?.fans.map((f) => [f.id, f.control, f.header, f.controllable]),
+    d?.sources.map((s) => s.role),
+    d?.config,
+    d?.service,
+    d?.state,
+    d?.warnings,
+    d?.messages,
+    locale,
+  ]);
 }
 
 function renderFans(force = false) {
   if (!fan.data) return;
   const shape = fanShape();
   if (!force && shape === fan.shape) return updateFanValues();
+  // Never rebuild under a field that is being edited.
+  if (!force && document.activeElement?.closest?.("#fan-detail wa-input, #fans-page wa-input")) return updateFanValues();
   fan.shape = shape;
   $("fans-page").hidden = Boolean(fan.sub);
   $("fan-detail").hidden = !fan.sub;
-  if (fan.sub) renderFanDetail();
+  if (fan.sub?.kind === "fan") renderFanDetail();
+  else if (fan.sub?.kind === "curve") renderCurveEditor(fan.sub.id);
   else renderFanOverview();
 }
 
-async function refreshFans() {
+async function refreshFans(force = false) {
   try {
     fan.data = await tuxhub.call("systems.fans.get");
-    renderFans();
+    renderFans(force);
   } catch (e) {
     showError(e);
   }
 }
 
 async function loadFans(sub) {
-  const m = /^fan\/(.+)$/.exec(sub ?? "");
-  fan.sub = m ? decodeURIComponent(m[1]) : null;
+  const m = /^(fan|curve)\/(.+)$/.exec(sub ?? "");
+  fan.sub = m ? { kind: m[1], id: decodeURIComponent(m[2]) } : null;
   fan.data = await tuxhub.call("systems.fans.get");
   renderFans(true);
   clearInterval(fan.timer);
@@ -408,4 +652,7 @@ function stopFans() {
 
 tuxhub.on("fans-changed", () => {
   if (currentPage() === "fans") refreshFans();
+});
+tuxhub.on("helper-changed", () => {
+  if (currentPage() === "fans") refreshFans(true);
 });
