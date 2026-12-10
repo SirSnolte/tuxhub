@@ -200,10 +200,13 @@ if [ "$5" != none ]; then
   tar -x -C "$work"
   # The drivers of the kernel first: they ask the chip without risk.
   for m in nct6775 it87 nct6683 asus_ec_sensors; do modprobe -q "$m" 2>/dev/null || true; done
+  module="$7"
   board_writable() {
     for f in "$R"/sys/class/hwmon/*/pwm[1-9]; do
       [ -e "$f" ] || continue
-      case "$(cat "$(dirname "$f")/name")" in amdgpu|radeon|nouveau|i915|xe) continue ;; esac
+      # Graphics cards, and Systems' own driver from an earlier setup, are
+      # not drivers of the kernel for the mainboard.
+      case "$(cat "$(dirname "$f")/name")" in amdgpu|radeon|nouveau|i915|xe|"$module") continue ;; esac
       # Root may write everything; the mode tells what the driver allows.
       case "$(stat -L -c %a "$f")" in [2367]??) return 0 ;; esac
     done
@@ -722,6 +725,35 @@ mod tests {
         let (ok, out) = run_driver(&s, "nct6687d");
         assert!(ok && out.ends_with("state=kernel\n"), "{out}");
         assert!(!s.calls().contains("dkms") && !s.calls().contains("dnf"));
+    }
+
+    // Set up again with Systems' own driver already running: that is not
+    // a driver of the kernel; the setup goes on (and moves to the unit).
+    #[test]
+    fn the_own_driver_does_not_count_as_a_kernel_driver() {
+        let s = Stubs::new("script-own", true, true);
+        std::fs::create_dir_all(s.root.join("var/lib/dkms")).unwrap();
+        std::fs::write(s.root.join("var/lib/dkms/mok.pub"), "key").unwrap();
+        let mut sys = FakeSys::new(&s.root.join("sys"));
+        sys.chip("nct6687", Some(("platform/nct6687.2592", "platform")))
+            .fan(1, 900, 100, 5);
+        std::fs::create_dir_all(s.root.join("etc/modules-load.d")).unwrap();
+        std::fs::write(
+            s.root.join("etc/modules-load.d/tuxhub-systems-fans.conf"),
+            "nct6687\n",
+        )
+        .unwrap();
+        let (ok, out) = run_driver(&s, "nct6687d");
+        assert!(ok && out.ends_with("state=loaded\n"), "{out}");
+        assert!(
+            !s.root
+                .join("etc/modules-load.d/tuxhub-systems-fans.conf")
+                .exists()
+        );
+        assert!(
+            s.file("etc/systemd/system/tuxhub-systems-fans-driver.service")
+                .contains("modprobe nct6687")
+        );
     }
 
     #[test]
