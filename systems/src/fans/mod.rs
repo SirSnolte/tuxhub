@@ -7,6 +7,9 @@
 
 pub mod base;
 #[cfg(unix)]
+mod lab;
+pub mod optimize;
+#[cfg(unix)]
 pub mod setup;
 
 #[cfg(unix)]
@@ -254,6 +257,38 @@ impl Fans {
         json!({ "plan": { "need": "nothing" }, "helper": crate::helper::status() })
     }
 
+    /// "Apply" after "Optimize automatically": the new profile with its
+    /// curves, bound to the sensors of this PC, becomes active.
+    pub fn optimize_apply(&mut self, run: &Optimizing) -> Result<Value, (String, String)> {
+        let mut config = run
+            .lock()
+            .ok()
+            .and_then(|r| r.outcome.clone())
+            .ok_or_else(|| failure("nothing to apply"))?;
+        let status = call(&json!({ "command": "fans.status" }))
+            .map_err(|_| failure("fan control is not set up"))?;
+        let roles: std::collections::BTreeMap<&str, String> = status["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                let role = match s["role"].as_str()? {
+                    "cpu" => "cpu",
+                    "gpu" => "gpu",
+                    "water" => "water",
+                    _ => return None,
+                };
+                Some((role, s["sensor"].as_str()?.to_string()))
+            })
+            .collect();
+        optimize::bind(&mut config, &roles).map_err(failure)?;
+        let saved = self.save(&json!({ "config": config }))?;
+        if let Ok(mut r) = run.lock() {
+            r.outcome = None;
+        }
+        Ok(saved)
+    }
+
     /// `systems.fans.profile|hold|release|take|calibrate|abort|identify` go
     /// to the root service as
     /// they are; only known fields pass.
@@ -271,6 +306,7 @@ impl Fans {
                 json!({ "command": "fans.calibrate", "fans": params["fans"] })
             }
             "systems.fans.abort" => json!({ "command": "fans.abort" }),
+            "systems.fans.unhold" => json!({ "command": "fans.unhold", "fans": params["fans"] }),
             // "Find": only this fan turns up for 5 s (spec §5).
             "systems.fans.identify" => json!({
                 "command": "fans.hold",
@@ -452,6 +488,120 @@ pub fn problems(config: &Path) -> Vec<(&'static str, String, Option<String>)> {
         }
     }
     out
+}
+
+/// A running or finished "Optimize automatically".
+#[derive(Default)]
+pub struct OptimizeRun {
+    pub status: Value,
+    pub running: bool,
+    abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    outcome: Option<Config>,
+}
+
+pub type Optimizing = std::sync::Arc<std::sync::Mutex<OptimizeRun>>;
+
+/// Starts "Optimize automatically" (spec §8.6) in its own thread; `notify`
+/// gets every progress.
+#[cfg(unix)]
+pub fn optimize_start(
+    run: &Optimizing,
+    config: &Config,
+    params: &Value,
+    notify: impl Fn(Value) + Send + 'static,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Real load on a PC with a fake /sys would be a load test by accident.
+    refuse_with_test_root()?;
+    let request: optimize::Request =
+        serde_json::from_value(params.clone()).map_err(|e| format!("invalid request: {e}"))?;
+    request.validate()?;
+    let status = call(&json!({ "command": "fans.status" }))
+        .map_err(|_| "fan control is not set up".to_string())?;
+    if status["state"] != json!("control") {
+        return Err("busy".into());
+    }
+    let fans = status["fans"].as_array().cloned().unwrap_or_default();
+    let controllable: Vec<String> = fans
+        .iter()
+        .filter(|f| f["controllable"] == json!(true) && f["od"] != json!(true))
+        .filter_map(|f| f["id"].as_str().map(str::to_string))
+        .collect();
+    let uncalibrated: Vec<String> = fans
+        .iter()
+        .filter(|f| controllable.iter().any(|c| f["id"] == json!(c)))
+        .filter(|f| f["rpm"].is_u64() && f["characteristic"].is_null())
+        .filter_map(|f| f["id"].as_str().map(str::to_string))
+        .collect();
+    let mut guard = run.lock().map_err(|_| "busy")?;
+    if guard.running {
+        return Err("busy".into());
+    }
+    let mic = request.mic;
+    let mut lab = lab::RealLab::new(mic);
+    lab.refresh();
+    let mut opt = optimize::Optimizer::new(
+        request,
+        config,
+        &controllable,
+        uncalibrated,
+        optimize::Lab::now(&lab),
+    )?;
+    let abort = std::sync::Arc::new(AtomicBool::new(false));
+    *guard = OptimizeRun {
+        status: opt.status(0.0),
+        running: true,
+        abort: Some(abort.clone()),
+        outcome: None,
+    };
+    drop(guard);
+    let run = std::sync::Arc::clone(run);
+    std::thread::spawn(move || {
+        loop {
+            if abort.load(Ordering::SeqCst) {
+                opt.abort(&mut lab, "user");
+            } else {
+                lab.refresh();
+                opt.step(&mut lab);
+            }
+            let now = optimize::Lab::now(&lab);
+            let status = opt.status(now);
+            let done = !opt.running();
+            {
+                let mut r = run.lock().unwrap_or_else(|e| e.into_inner());
+                r.status = status.clone();
+                r.running = !done;
+                if done {
+                    r.outcome = opt.outcome.as_ref().map(|o| o.config.clone());
+                }
+            }
+            notify(status);
+            if done {
+                lab.stop();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn optimize_start(
+    _run: &Optimizing,
+    _config: &Config,
+    _params: &Value,
+    _notify: impl Fn(Value) + Send + 'static,
+) -> Result<(), String> {
+    Err("only on Linux yet".into())
+}
+
+pub fn optimize_abort(run: &Optimizing) {
+    if let Ok(r) = run.lock()
+        && let Some(a) = &r.abort
+    {
+        a.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// A fan profile that "While … keep …" automations hold, and the one that

@@ -49,12 +49,12 @@ jobs:
         run: |
           name=tuxhub-systems
           mkdir -p dist/$name
-          cp -r tuxhub.toml ui assets README.md LICENSE CHANGELOG.md dist/$name/
+          cp -r tuxhub.toml ui assets drivers README.md LICENSE CHANGELOG.md dist/$name/
           if [ "$RUNNER_OS" = Windows ]; then
-            cp target/release/$name.exe target/release/$name-helper.exe dist/$name/
+            cp target/release/$name.exe target/release/$name-helper.exe target/release/$name-gpuload.exe dist/$name/
             (cd dist && 7z a ../${{ matrix.archive }} $name)
           else
-            cp target/release/$name target/release/$name-helper dist/$name/
+            cp target/release/$name target/release/$name-helper target/release/$name-gpuload dist/$name/
             tar -C dist -czf ${{ matrix.archive }} $name
           fi
           sha256sum ${{ matrix.archive }} > ${{ matrix.archive }}.sha256

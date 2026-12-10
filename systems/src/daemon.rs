@@ -292,6 +292,7 @@ struct Service {
     optimize: crate::optimize::Optimize,
     fans: crate::fans::Fans,
     fan_hold: crate::fans::ProfileHold,
+    fan_optimize: crate::fans::Optimizing,
 }
 
 impl Service {
@@ -319,6 +320,7 @@ impl Service {
             exe: Exe::new(),
             fans: crate::fans::Fans::load(&roots_config),
             fan_hold: crate::fans::ProfileHold::default(),
+            fan_optimize: crate::fans::Optimizing::default(),
         };
         service.reload();
         // Development builds and tests never open a password dialog.
@@ -1186,6 +1188,35 @@ impl Service {
         }
         match method {
             "systems.fans.get" => Ok(self.fans.get()),
+            "systems.fans.optimize.start" => {
+                let clients = self.clients.clone();
+                crate::fans::optimize_start(
+                    &self.fan_optimize,
+                    &self.fans.config,
+                    &params,
+                    move |status| clients.notify("fans-optimize", status),
+                )?;
+                Ok(json!(true))
+            }
+            "systems.fans.optimize.abort" => {
+                crate::fans::optimize_abort(&self.fan_optimize);
+                Ok(json!(true))
+            }
+            "systems.fans.optimize.status" => {
+                let r = self.fan_optimize.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(json!({ "running": r.running, "status": r.status }))
+            }
+            "systems.fans.optimize.apply" => {
+                let config =
+                    self.fans
+                        .optimize_apply(&self.fan_optimize)
+                        .map_err(|(_, message)| Failure {
+                            message,
+                            field: None,
+                        })?;
+                self.clients.notify("fans-changed", json!({}));
+                Ok(config)
+            }
             "systems.fans.setup.status" => Ok(self.fans.setup_status(&self.roots.config)),
             "systems.fans.setup.run" | "systems.fans.overdrive" => {
                 // The password dialog can take a while.
@@ -1223,7 +1254,8 @@ impl Service {
             | "systems.fans.take"
             | "systems.fans.calibrate"
             | "systems.fans.abort"
-            | "systems.fans.identify" => {
+            | "systems.fans.identify"
+            | "systems.fans.unhold" => {
                 let result =
                     self.fans
                         .command(method, &params)

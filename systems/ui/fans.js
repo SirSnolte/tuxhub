@@ -235,7 +235,9 @@ function headActions() {
   profile.addEventListener("change", () => fanCommand("profile", { name: profile.value }));
   const release = el("wa-button", { size: "small", appearance: "outlined", textContent: t(fan.data.state === "released" ? "fans.take" : "fans.release") });
   release.addEventListener("click", () => fanCommand(fan.data.state === "released" ? "take" : "release"));
-  parts.push(profile, release);
+  const optimize = el("wa-button", { size: "small", variant: "brand", onclick: openOptimize }, el("wa-icon", { slot: "start", src: "icons/sparkles.svg", ariaHidden: "true" }), t(fopt.running ? "fans.opt.running" : "fans.opt.title"));
+  optimize.disabled = !(fan.data?.fans ?? []).some((f) => f.controllable && !f.od);
+  parts.push(profile, optimize, release);
   return parts;
 }
 
@@ -925,6 +927,8 @@ async function loadFans(sub) {
   fan.sub = m ? { kind: m[1], id: decodeURIComponent(m[2]) } : null;
   fan.data = await tuxhub.call("systems.fans.get");
   await loadSetup();
+  const o = await tuxhub.call("systems.fans.optimize.status").catch(() => null);
+  if (o?.status && Object.keys(o.status).length) [fopt.status, fopt.running] = [o.status, o.running];
   renderFans(true);
   clearInterval(fan.timer);
   fan.timer = setInterval(() => {

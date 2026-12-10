@@ -38,6 +38,13 @@ All notable changes are documented in this file. The format follows
   are controlled through NVML when the driver has it (not tested on real
   hardware yet).
 - Values for the BIOS when Systems cannot set the fans itself.
+- "Optimize automatically": about 20 minutes of idle, processor, graphics
+  and combined load at a few fan levels, with loudness from the
+  microphone if wanted (only the level, nothing is stored); computes the
+  quietest curves that keep the chosen limits, checks them under load and
+  offers them as a new profile. Stopping brings back the old curves at
+  once. The graphics load comes from a small Vulkan program
+  (`tuxhub-systems-gpuload`).
 - Fan settings are part of the backup. Older backups without them still
   import; a chosen group that is missing is still an error.
 

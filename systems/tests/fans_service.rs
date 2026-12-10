@@ -336,7 +336,7 @@ fn fixed_config(percent: u8) -> Value {
 #[test]
 fn the_user_service_shows_saves_and_passes_on() {
     let mut rig = Rig::new("user", true);
-    let env = common::Env::new("fans-user");
+    let env = common::Env::new("fansvc-user");
     let _service = user_service(&rig, &env);
     let mut c = env.connect();
 
@@ -408,7 +408,7 @@ fn the_user_service_shows_saves_and_passes_on() {
 fn the_command_line_lists_and_switches_profiles() {
     let mut rig = Rig::new("cli", true);
     rig.start();
-    let env = common::Env::new("fans-cli");
+    let env = common::Env::new("fansvc-cli");
     let _service = user_service(&rig, &env);
     let mut c = env.connect();
     // The defaults: quiet, balanced, game, full speed.

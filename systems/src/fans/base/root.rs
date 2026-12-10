@@ -45,6 +45,9 @@ pub enum Request {
         percent: u8,
         seconds: u32,
     },
+    /// Ends holds at once; the fans go straight back to their control.
+    #[serde(rename = "fans.unhold")]
+    Unhold { fans: Vec<String> },
     #[serde(rename = "fans.release")]
     Release {},
     #[serde(rename = "fans.take")]
@@ -826,6 +829,17 @@ impl<B: FanBackend> Root<B> {
                     .insert(fan, (percent, self.now + f64::from(seconds)));
                 Ok(json!(true))
             }
+            Request::Unhold { fans } => {
+                if fans.len() > 256 {
+                    return Err("invalid".into());
+                }
+                for fan in fans {
+                    if self.holds.remove(&fan).is_some() {
+                        self.engine.jump(&fan);
+                    }
+                }
+                Ok(json!(true))
+            }
             Request::Release {} => {
                 if let Some(mut cal) = self.calibrating.take() {
                     let fans = std::iter::once(cal.run.fan.clone()).chain(cal.queue.drain(..));
@@ -1421,5 +1435,32 @@ mod tests {
         );
         assert!(report.is_empty(), "{report:?}");
         assert!(log.lock().unwrap().contains(&"r".to_string()));
+    }
+
+    #[test]
+    fn unhold_returns_to_the_control_at_once() {
+        let p = pc("root-unhold");
+        let mut root = p.root();
+        root.tick(0.0);
+        apply(&mut root, fixed(40)).unwrap();
+        // A slow ramp: without the jump it would take seconds.
+        let mut c = fixed(40);
+        c["fans"][FAN1]["tuning"]["down"] = json!(1);
+        apply(&mut root, c).unwrap();
+        ticks(&mut root, 0.25, 4);
+        root.request(Request::Hold {
+            fan: FAN1.into(),
+            percent: 100,
+            seconds: 60,
+        })
+        .unwrap();
+        ticks(&mut root, 1.25, 2);
+        assert_eq!(p.get("pwm1"), "255");
+        root.request(Request::Unhold {
+            fans: vec![FAN1.into(), "x:y:pwm9".into()],
+        })
+        .unwrap();
+        ticks(&mut root, 1.75, 1);
+        assert_eq!(p.get("pwm1"), "102");
     }
 }

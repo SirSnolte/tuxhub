@@ -15,7 +15,13 @@ path = "src/main.rs"
 name = "tuxhub-systems-helper"
 path = "helper/main.rs"
 
+[[bin]]
+name = "tuxhub-systems-gpuload"
+path = "gpuload/main.rs"
+
 [dependencies]
+# GPU load for the fan test; Vulkan is loaded at run time, if present.
+ash = "=0.38.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
