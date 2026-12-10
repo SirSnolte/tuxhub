@@ -199,9 +199,50 @@ SystemCallArchitectures=native
 WantedBy=multi-user.target
 ";
 
+/// The fan service: same program, own unit, no capabilities (writing hwmon
+/// needs only the file rights of root). `fans-restore` runs after every end,
+/// also after a crash or the watchdog, and gives the fans back (spec §6).
+#[cfg(unix)]
+const FANS_UNIT: &str = "[Unit]
+Description=Systems fan control
+After=systemd-modules-load.service
+
+[Service]
+Type=notify
+ExecStart=/usr/local/libexec/tuxhub-systems-helper fans
+ExecStopPost=/usr/local/libexec/tuxhub-systems-helper fans-restore
+WatchdogSec=5
+Restart=always
+RestartSec=1
+RuntimeDirectory=tuxhub-systems-fans
+RuntimeDirectoryMode=0755
+StateDirectory=tuxhub-systems-fans
+StateDirectoryMode=0700
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+";
+
 /// The fixed script that installs the helper. The program comes on standard
 /// input, read before the password dialog, so it cannot be exchanged while
-/// the dialog is open; user id and unit are arguments.
+/// the dialog is open; user id and the two units are arguments.
 #[cfg(unix)]
 const SETUP: &str = r#"set -eu
 mkdir -p /usr/local/libexec
@@ -210,18 +251,20 @@ cat > "$new"
 chmod 0755 "$new"
 mv -f "$new" /usr/local/libexec/tuxhub-systems-helper
 printf %s "$2" > /etc/systemd/system/tuxhub-systems-helper.service
+printf %s "$3" > /etc/systemd/system/tuxhub-systems-fans.service
 touch /etc/tuxhub-systems-helper.conf
 grep -qx -- "$1" /etc/tuxhub-systems-helper.conf || echo "$1" >> /etc/tuxhub-systems-helper.conf
-chmod 0644 /etc/tuxhub-systems-helper.conf /etc/systemd/system/tuxhub-systems-helper.service
-if command -v restorecon >/dev/null; then restorecon /usr/local/libexec/tuxhub-systems-helper /etc/systemd/system/tuxhub-systems-helper.service; fi
+chmod 0644 /etc/tuxhub-systems-helper.conf /etc/systemd/system/tuxhub-systems-helper.service /etc/systemd/system/tuxhub-systems-fans.service
+if command -v restorecon >/dev/null; then restorecon /usr/local/libexec/tuxhub-systems-helper /etc/systemd/system/tuxhub-systems-helper.service /etc/systemd/system/tuxhub-systems-fans.service; fi
 systemctl daemon-reload
-systemctl enable tuxhub-systems-helper.service
-systemctl restart tuxhub-systems-helper.service
+systemctl enable tuxhub-systems-helper.service tuxhub-systems-fans.service
+systemctl restart tuxhub-systems-helper.service tuxhub-systems-fans.service
 "#;
 
 #[cfg(unix)]
-const REMOVE: &str = "systemctl disable --now tuxhub-systems-helper.service || true
-rm -f /etc/systemd/system/tuxhub-systems-helper.service /etc/tuxhub-systems-helper.conf /usr/local/libexec/tuxhub-systems-helper
+const REMOVE: &str = "systemctl disable --now tuxhub-systems-fans.service tuxhub-systems-helper.service || true
+rm -f /etc/systemd/system/tuxhub-systems-helper.service /etc/systemd/system/tuxhub-systems-fans.service /etc/tuxhub-systems-helper.conf /usr/local/libexec/tuxhub-systems-helper
+rm -rf /var/lib/tuxhub-systems-fans
 nft delete table inet tuxhub_systems 2>/dev/null || true
 systemctl daemon-reload
 ";
@@ -248,7 +291,7 @@ pub fn remove() -> Result<(), String> {
 pub fn setup() -> Result<(), String> {
     let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
     let program = std::fs::read(program).map_err(|e| e.to_string())?;
-    as_root(SETUP, &[&own_uid(), UNIT], &program)
+    as_root(SETUP, &[&own_uid(), UNIT, FANS_UNIT], &program)
 }
 
 /// Removes the helper, its rules and its files.
@@ -334,5 +377,30 @@ mod tests {
             assert!(serde_json::from_str::<Request>(bad).is_err(), "{bad}");
         }
         assert!(valid_key("my-app") && !valid_key("a\"b") && !valid_key("../x") && !valid_key(""));
+    }
+
+    // Spec §6: the fan unit gives back after every end and may write /sys,
+    // but has no capabilities and no network.
+    #[test]
+    fn the_fan_unit_is_locked_down_and_gives_back() {
+        let unit = super::FANS_UNIT;
+        for line in [
+            "Type=notify",
+            "WatchdogSec=5",
+            "Restart=always",
+            "ExecStopPost=/usr/local/libexec/tuxhub-systems-helper fans-restore",
+            "StateDirectory=tuxhub-systems-fans",
+            "CapabilityBoundingSet=",
+            "PrivateNetwork=yes",
+            "RestrictAddressFamilies=AF_UNIX",
+            "SystemCallFilter=@system-service",
+        ] {
+            assert!(unit.lines().any(|l| l == line), "missing {line}");
+        }
+        // These would make /sys read-only.
+        assert!(!unit.contains("ProtectKernelTunables"));
+        assert!(!unit.contains("PrivateDevices"));
+        assert!(super::SETUP.contains("tuxhub-systems-fans.service"));
+        assert!(super::REMOVE.contains("disable --now tuxhub-systems-fans.service"));
     }
 }

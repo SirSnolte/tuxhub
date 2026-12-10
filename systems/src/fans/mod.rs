@@ -47,7 +47,62 @@ pub fn inventory() -> Inventory {
     }
 }
 
-/// The part of the service of the user that answers the interface.
+/// Socket of the root fan service. Debug builds may move it (tests).
+#[cfg(unix)]
+pub fn socket() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var_os("TUXHUB_SYSTEMS_FANS_SOCKET") {
+        return PathBuf::from(p);
+    }
+    PathBuf::from("/run/tuxhub-systems-fans/socket")
+}
+
+/// Why the root service could not answer.
+#[derive(Debug, PartialEq)]
+pub enum Unreachable {
+    /// Not installed or not running.
+    Missing,
+    /// It answered with an error.
+    Refused(String),
+}
+
+/// One request to the root service, answered within a few seconds.
+#[cfg(unix)]
+pub fn call(request: &Value) -> Result<Value, Unreachable> {
+    use std::io::{BufRead, BufReader, Write};
+    let stream =
+        std::os::unix::net::UnixStream::connect(socket()).map_err(|_| Unreachable::Missing)?;
+    let timeout = Some(std::time::Duration::from_secs(3));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
+    (&stream)
+        .write_all(format!("{request}\n").as_bytes())
+        .map_err(|_| Unreachable::Missing)?;
+    let mut line = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut line)
+        .map_err(|_| Unreachable::Missing)?;
+    let answer: Value = serde_json::from_str(&line).map_err(|_| Unreachable::Missing)?;
+    match answer.get("error") {
+        Some(e) => Err(Unreachable::Refused(
+            e.as_str().unwrap_or("error").to_string(),
+        )),
+        None => Ok(answer["result"].clone()),
+    }
+}
+
+#[cfg(windows)]
+pub fn call(_request: &Value) -> Result<Value, Unreachable> {
+    Err(Unreachable::Missing)
+}
+
+fn failure(message: impl Into<String>) -> (String, String) {
+    ("fans".to_string(), message.into())
+}
+
+/// The part of the service of the user that answers the interface. The
+/// root service controls; this part shows, keeps the copy for the backup
+/// and passes changes on.
 pub struct Fans {
     file: PathBuf,
     pub config: Config,
@@ -69,28 +124,111 @@ impl Fans {
         Self { file, config }
     }
 
-    pub fn get(&self) -> Value {
-        let inv = inventory();
-        json!({
-            "sources": sources(&inv.sensors),
-            "fans": inv.fans,
-            "sensors": inv.sensors,
-            "config": self.config,
-        })
-    }
-
-    /// Checks and stores a new configuration from the interface.
-    pub fn save(&mut self, params: &Value) -> Result<Value, (String, String)> {
-        let raw = params
-            .get("config")
-            .ok_or_else(|| ("config".to_string(), "`config` is missing".to_string()))?;
-        let config = Config::parse(&raw.to_string())?;
+    fn store(&mut self, config: Config) -> Result<(), (String, String)> {
         let mut text = serde_json::to_string_pretty(&config).expect("serializable");
         text.push('\n');
         write_atomic(&self.file, text.as_bytes())
             .map_err(|e| ("config".to_string(), format!("could not save: {e}")))?;
         self.config = config;
+        Ok(())
+    }
+
+    /// The configuration of the root service counts (another user may have
+    /// changed it). Only when it still has the defaults, the own copy goes
+    /// there (first start, restored backup).
+    fn sync(&mut self, status: &mut Value) {
+        let Ok(theirs) = serde_json::from_value::<Config>(status["config"].clone()) else {
+            return;
+        };
+        if theirs == self.config {
+            return;
+        }
+        if theirs == Config::default() {
+            if call(&json!({ "command": "fans.apply", "config": self.config })).is_ok() {
+                status["config"] = json!(self.config);
+            }
+        } else if theirs.validate().is_ok() {
+            let _ = self.store(theirs);
+        }
+    }
+
+    pub fn get(&mut self) -> Value {
+        match call(&json!({ "command": "fans.status" })) {
+            Ok(mut status) => {
+                self.sync(&mut status);
+                status["service"] = json!("running");
+                status
+            }
+            Err(why) => {
+                let inv = inventory();
+                let fans: Vec<Value> = inv
+                    .fans
+                    .iter()
+                    .map(|f| {
+                        let mut v = json!(f);
+                        v["controllable"] = json!(matches!(
+                            f.control,
+                            model::Control::Pwm | model::Control::PwmOnly
+                        ));
+                        v
+                    })
+                    .collect();
+                json!({
+                    "service": if why == Unreachable::Missing { "missing" } else { "refused" },
+                    "state": "none",
+                    "sources": sources(&inv.sensors),
+                    "fans": fans,
+                    "sensors": inv.sensors,
+                    "warnings": [],
+                    "messages": [],
+                    "config": self.config,
+                })
+            }
+        }
+    }
+
+    /// Checks and stores a new configuration from the interface; the root
+    /// service checks it again and must accept it first.
+    pub fn save(&mut self, params: &Value) -> Result<Value, (String, String)> {
+        let raw = params
+            .get("config")
+            .ok_or_else(|| ("config".to_string(), "`config` is missing".to_string()))?;
+        let config = Config::parse(&raw.to_string())?;
+        match call(&json!({ "command": "fans.apply", "config": config })) {
+            Ok(_) | Err(Unreachable::Missing) => {}
+            Err(Unreachable::Refused(e)) => return Err(("config".to_string(), e)),
+        }
+        self.store(config)?;
         Ok(json!(self.config))
+    }
+
+    /// `systems.fans.profile|hold|release|take` go to the root service as
+    /// they are; only known fields pass.
+    pub fn command(&mut self, method: &str, params: &Value) -> Result<Value, (String, String)> {
+        let request = match method {
+            "systems.fans.profile" => json!({ "command": "fans.profile", "name": params["name"] }),
+            "systems.fans.hold" => json!({
+                "command": "fans.hold",
+                "fan": params["fan"],
+                "percent": params["percent"],
+                "seconds": params["seconds"],
+            }),
+            "systems.fans.release" => json!({ "command": "fans.release" }),
+            "systems.fans.take" => json!({ "command": "fans.take" }),
+            other => return Err(failure(format!("unknown method {other:?}"))),
+        };
+        let result = call(&request).map_err(|e| match e {
+            Unreachable::Missing => failure("fan control is not set up"),
+            Unreachable::Refused(m) => failure(m),
+        })?;
+        if method == "systems.fans.profile"
+            && let Some(name) = params["name"].as_str()
+        {
+            let mut next = self.config.clone();
+            next.profile = name.to_string();
+            self.store(next)?;
+        }
+        Ok(result)
     }
 }
 

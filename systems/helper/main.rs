@@ -3,8 +3,18 @@
 //! requests (see `rules.rs`), runs no scripts of the user, and answers only
 //! the users that were entered at setup. A user can
 //! only set rules for their own programs.
+//!
+//! The same program is the fan service (`fans`, own unit with fewer rights,
+//! see `fans.rs`) and gives the fans back after it (`fans-restore`).
 
 mod rules;
+
+#[cfg(unix)]
+#[path = "../src/fans/base/mod.rs"]
+#[allow(dead_code)]
+mod base;
+#[cfg(unix)]
+mod fans;
 
 #[cfg(windows)]
 mod windows;
@@ -19,7 +29,13 @@ fn main() {
 
 #[cfg(unix)]
 fn main() {
-    if let Err(e) = linux::run() {
+    let result = match std::env::args().nth(1).as_deref() {
+        None => linux::run(),
+        Some("fans") => fans::run(),
+        Some("fans-restore") => fans::restore(),
+        Some(other) => Err(std::io::Error::other(format!("unknown command {other:?}"))),
+    };
+    if let Err(e) = result {
         eprintln!("tuxhub-systems-helper: {e}");
         std::process::exit(1);
     }

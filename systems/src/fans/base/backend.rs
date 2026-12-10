@@ -4,10 +4,9 @@
 //! from a request. Files are opened for writing without `create`, so a wrong
 //! path can never make a new file.
 
-use super::model::{Control, Fan, Inventory};
+use super::model::{Fan, Inventory};
 use serde::{Deserialize, Serialize};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io;
 
 /// What a fan had before Systems took it over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,90 +37,104 @@ pub fn to_pwm(percent: u8) -> u8 {
     ((u32::from(percent.min(100)) * 255 + 50) / 100) as u8
 }
 
-fn put(path: &Path, value: u8) -> io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
-    f.write_all(format!("{value}\n").as_bytes())
-}
+#[cfg(unix)]
+pub use unix::Hwmon;
 
-fn get(path: &Path) -> Option<u8> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
-}
+#[cfg(unix)]
+mod unix {
+    use super::super::model::{Control, Fan, Inventory};
+    use super::{FanBackend, Original};
+    use std::io::{self, Write};
+    use std::path::{Path, PathBuf};
 
-/// Generic hwmon: `pwmN` and `pwmN_enable` (mainboards, AIOs, hubs, laptops).
-pub struct Hwmon {
-    sys: PathBuf,
-}
-
-impl Hwmon {
-    pub fn new(sys: &Path) -> Self {
-        Self {
-            sys: sys.to_path_buf(),
-        }
+    fn put(path: &Path, value: u8) -> io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        f.write_all(format!("{value}\n").as_bytes())
     }
 
-    fn pwm(fan: &Fan) -> PathBuf {
-        fan.dir.join(format!("pwm{}", fan.channel))
+    fn get(path: &Path) -> Option<u8> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
-    fn enable(fan: &Fan) -> PathBuf {
-        fan.dir.join(format!("pwm{}_enable", fan.channel))
-    }
-}
-
-impl FanBackend for Hwmon {
-    fn scan(&mut self) -> Inventory {
-        super::hwmon::scan(&self.sys)
+    /// Generic hwmon: `pwmN` and `pwmN_enable` (mainboards, AIOs, hubs, laptops).
+    pub struct Hwmon {
+        sys: PathBuf,
     }
 
-    fn controls(&self, fan: &Fan) -> bool {
-        matches!(fan.control, Control::Pwm | Control::PwmOnly) && !fan.dir.as_os_str().is_empty()
-    }
-
-    fn snapshot(&self, fan: &Fan) -> Original {
-        Original {
-            enable: get(&Self::enable(fan)),
-            pwm: get(&Self::pwm(fan)),
-        }
-    }
-
-    fn take(&mut self, fan: &Fan) -> io::Result<()> {
-        if fan.control == Control::Pwm {
-            put(&Self::enable(fan), 1)?;
-        }
-        Ok(())
-    }
-
-    fn write(&mut self, fan: &Fan, pwm: u8) -> io::Result<()> {
-        put(&Self::pwm(fan), pwm)
-    }
-
-    fn restore(&mut self, fan: &Fan, original: &Original) -> io::Result<()> {
-        match original.enable {
-            Some(mode) if fan.control == Control::Pwm => {
-                if let Some(p) = original.pwm {
-                    // Some chips refuse a value in automatic mode; the mode
-                    // below is what counts.
-                    let _ = put(&Self::pwm(fan), p);
-                }
-                put(&Self::enable(fan), mode)
+    impl Hwmon {
+        pub fn new(sys: &Path) -> Self {
+            Self {
+                sys: sys.to_path_buf(),
             }
-            _ => self.full(fan),
+        }
+
+        fn pwm(fan: &Fan) -> PathBuf {
+            fan.dir.join(format!("pwm{}", fan.channel))
+        }
+
+        fn enable(fan: &Fan) -> PathBuf {
+            fan.dir.join(format!("pwm{}_enable", fan.channel))
         }
     }
 
-    fn full(&mut self, fan: &Fan) -> io::Result<()> {
-        if fan.control == Control::Pwm && put(&Self::enable(fan), 1).is_err() {
-            // `0` is full speed on hwmon chips.
-            return put(&Self::enable(fan), 0);
+    impl FanBackend for Hwmon {
+        fn scan(&mut self) -> Inventory {
+            super::super::hwmon::scan(&self.sys)
         }
-        put(&Self::pwm(fan), 255)
+
+        fn controls(&self, fan: &Fan) -> bool {
+            matches!(fan.control, Control::Pwm | Control::PwmOnly)
+                && !fan.dir.as_os_str().is_empty()
+        }
+
+        fn snapshot(&self, fan: &Fan) -> Original {
+            Original {
+                enable: get(&Self::enable(fan)),
+                pwm: get(&Self::pwm(fan)),
+            }
+        }
+
+        fn take(&mut self, fan: &Fan) -> io::Result<()> {
+            if fan.control == Control::Pwm {
+                put(&Self::enable(fan), 1)?;
+            }
+            Ok(())
+        }
+
+        fn write(&mut self, fan: &Fan, pwm: u8) -> io::Result<()> {
+            put(&Self::pwm(fan), pwm)
+        }
+
+        fn restore(&mut self, fan: &Fan, original: &Original) -> io::Result<()> {
+            match original.enable {
+                Some(mode) if fan.control == Control::Pwm => {
+                    if let Some(p) = original.pwm {
+                        // Some chips refuse a value in automatic mode; the mode
+                        // below is what counts.
+                        let _ = put(&Self::pwm(fan), p);
+                    }
+                    put(&Self::enable(fan), mode)
+                }
+                _ => self.full(fan),
+            }
+        }
+
+        fn full(&mut self, fan: &Fan) -> io::Result<()> {
+            if fan.control == Control::Pwm && put(&Self::enable(fan), 1).is_err() {
+                // `0` is full speed on hwmon chips.
+                return put(&Self::enable(fan), 0);
+            }
+            put(&Self::pwm(fan), 255)
+        }
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::fake::{FakeSys, test_dir};
+    use super::super::model::Control;
     use super::*;
+    use std::path::Path;
 
     fn read(dir: &Path, name: &str) -> String {
         std::fs::read_to_string(dir.join(name))

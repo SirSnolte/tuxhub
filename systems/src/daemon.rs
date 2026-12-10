@@ -1170,6 +1170,20 @@ impl Service {
                 self.clients.notify("fans-changed", json!({}));
                 Ok(config)
             }
+            "systems.fans.profile"
+            | "systems.fans.hold"
+            | "systems.fans.release"
+            | "systems.fans.take" => {
+                let result =
+                    self.fans
+                        .command(method, &params)
+                        .map_err(|(_, message)| Failure {
+                            message,
+                            field: None,
+                        })?;
+                self.clients.notify("fans-changed", json!({}));
+                Ok(result)
+            }
             "systems.logs.list" => Ok(json!({ "logs": crate::logs::list() })),
             "systems.logs.read" => crate::logs::read(&params),
             "hello" => {
