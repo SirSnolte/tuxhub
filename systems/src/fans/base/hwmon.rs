@@ -167,6 +167,8 @@ pub fn scan(sys: &Path) -> Inventory {
                 enable,
                 read_only: has_pwm && control == Control::None,
                 control,
+                dir: dir.clone(),
+                channel: n,
             });
         }
         for n in 1..=CHANNELS {

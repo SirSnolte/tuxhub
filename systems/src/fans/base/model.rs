@@ -48,6 +48,12 @@ pub struct Fan {
     pub read_only: bool,
     /// The label says it is a pump.
     pub pump: bool,
+    /// hwmon folder and channel number; only the root service writes there,
+    /// and never sends them out.
+    #[serde(skip)]
+    pub dir: std::path::PathBuf,
+    #[serde(skip)]
+    pub channel: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
