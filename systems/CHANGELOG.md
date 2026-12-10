@@ -20,6 +20,12 @@ All notable changes are documented in this file. The format follows
 - Safety that cannot be switched off: emergency at set temperatures, full
   speed for failed sensors and stuck fans, a floor for pumps, and the BIOS
   takes over again whenever the service ends, also after a crash.
+- Fan profiles: Quiet, Balanced, Game and Full speed, own ones as a copy,
+  switched in the tab, by `tuxhub-systems fans profile <name>` or by an
+  automation ("Switch fan profile", or hold one while a game runs and go
+  back afterwards).
+- Fan settings are part of the backup. Older backups without them still
+  import; a chosen group that is missing is still an error.
 
 ## [0.3.0] - Unreleased
 

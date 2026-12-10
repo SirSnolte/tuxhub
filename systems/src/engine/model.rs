@@ -137,6 +137,10 @@ pub enum Keep {
     Ping {
         host: String,
     },
+    /// Holds a fan profile; the one before comes back afterwards.
+    FanProfile {
+        name: String,
+    },
 }
 
 /// What happens when an automation fires while it still runs.
@@ -295,6 +299,10 @@ pub enum Action {
     Log {
         text: String,
     },
+    /// Switches the fans to a profile.
+    FanProfile {
+        name: String,
+    },
 }
 
 /// Minutes after midnight of `HH:MM`.
@@ -449,6 +457,11 @@ impl When {
                     f,
                     "the text is empty or too long",
                 )?,
+                Action::FanProfile { name } => check(
+                    crate::fans::config::valid_id(name),
+                    f,
+                    "unknown fan profile",
+                )?,
             }
         }
         Ok(())
@@ -519,6 +532,9 @@ impl While {
                 }
                 Keep::Tool { tool } => (valid_id(tool), "unknown tool id"),
                 Keep::Ping { host } => (valid_host(host), "invalid host name"),
+                Keep::FanProfile { name } => {
+                    (crate::fans::config::valid_id(name), "unknown fan profile")
+                }
                 _ => (true, ""),
             };
             check(ok, "keep", why)?;

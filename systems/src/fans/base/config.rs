@@ -212,9 +212,30 @@ pub enum Control {
 pub struct Profile {
     pub id: String,
     pub name: String,
-    /// Fan ID or `group:<id>` → control. Missing means BIOS.
+    /// Fan ID or `group:<id>` → control.
     #[serde(default)]
     pub controls: BTreeMap<String, Control>,
+    /// For every fan without an entry; none means BIOS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Control>,
+}
+
+/// The profiles Systems comes with (spec §5). "Full speed" sets every fan
+/// it can to 100 %; the others start empty and get their curves from the
+/// user or from "Optimize automatically".
+pub fn default_profiles() -> Vec<Profile> {
+    let profile = |id: &str, name: &str, others: Option<Control>| Profile {
+        id: id.into(),
+        name: name.into(),
+        controls: BTreeMap::new(),
+        others,
+    };
+    vec![
+        profile("quiet", "Quiet", None),
+        profile("balanced", "Balanced", None),
+        profile("game", "Game", None),
+        profile("full", "Full speed", Some(Control::Fixed { percent: 100 })),
+    ]
 }
 
 /// Limits of the safety rules (spec §8.4). The rules themselves cannot be
@@ -277,11 +298,7 @@ impl Default for Config {
             fans: BTreeMap::new(),
             groups: Vec::new(),
             curves: Vec::new(),
-            profiles: vec![Profile {
-                id: "balanced".into(),
-                name: "Balanced".into(),
-                controls: BTreeMap::new(),
-            }],
+            profiles: default_profiles(),
             profile: "balanced".into(),
             safety: Safety::default(),
         }
@@ -624,6 +641,20 @@ impl Config {
                     Control::Bios => {}
                 }
             }
+            match &p.others {
+                Some(Control::Curve { curve }) => match self.curve(curve).map(|c| &c.kind) {
+                    None => return Err(invalid(format!("{field}.others"), "unknown curve")),
+                    Some(CurveKind::Follow { .. }) => {
+                        return Err(invalid(
+                            format!("{field}.others"),
+                            "every fan cannot follow one",
+                        ));
+                    }
+                    Some(_) => {}
+                },
+                Some(Control::Fixed { percent: v }) => percent(&format!("{field}.others"), *v)?,
+                Some(Control::Bios) | None => {}
+            }
             // "Follow" chains: at most 4 steps and never in a circle.
             for fan in self.fans.keys().chain(p.controls.keys()) {
                 let mut seen = vec![fan.as_str()];
@@ -728,6 +759,31 @@ mod tests {
         let c = Config::parse("{}").unwrap();
         assert_eq!(c, Config::default());
         assert_eq!(c.active().unwrap().id, "balanced");
+        let ids: Vec<_> = c.profiles.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["quiet", "balanced", "game", "full"]);
+        assert_eq!(c.profiles[3].others, Some(Control::Fixed { percent: 100 }));
+    }
+
+    #[test]
+    fn others_must_be_valid() {
+        let v = with(
+            base(),
+            &["profiles", "0", "others"],
+            json!({ "mode": "curve", "curve": "nope" }),
+        );
+        assert!(parse(v).is_err());
+        let v = with(
+            base(),
+            &["profiles", "0", "others"],
+            json!({ "mode": "fixed", "percent": 101 }),
+        );
+        assert!(parse(v).is_err());
+        let v = with(
+            base(),
+            &["profiles", "0", "others"],
+            json!({ "mode": "curve", "curve": "quiet" }),
+        );
+        assert!(parse(v).is_ok());
     }
 
     // Edge case 21: unknown field, too large, not a number.

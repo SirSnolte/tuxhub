@@ -311,3 +311,25 @@ td.better {
 .fan-head wa-select {
   width: 12rem;
 }
+
+/* Profiles */
+.profile-list {
+  display: flex;
+  flex-direction: column;
+  border: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  background: var(--wa-color-surface-raised);
+}
+.profile-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wa-space-xs);
+  padding: var(--wa-space-xs) var(--wa-space-m);
+}
+.profile-row + .profile-row {
+  border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
+}
+.profile-row .line {
+  flex: 1;
+}

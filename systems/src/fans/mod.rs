@@ -202,6 +202,14 @@ impl Fans {
         Ok(json!(self.config))
     }
 
+    /// Sends the own copy to the root service (after a restored backup).
+    pub fn push(&self) -> Result<(), String> {
+        match call(&json!({ "command": "fans.apply", "config": self.config })) {
+            Ok(_) | Err(Unreachable::Missing) => Ok(()),
+            Err(Unreachable::Refused(e)) => Err(e),
+        }
+    }
+
     /// `systems.fans.profile|hold|release|take` go to the root service as
     /// they are; only known fields pass.
     pub fn command(&mut self, method: &str, params: &Value) -> Result<Value, (String, String)> {
@@ -232,6 +240,33 @@ impl Fans {
     }
 }
 
+/// A fan profile that "While … keep …" automations hold, and the one that
+/// was active before, to go back to when the condition ends (spec §7).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ProfileHold {
+    held: Option<(String, String)>,
+}
+
+impl ProfileHold {
+    /// What to switch to now, if anything. `wanted`: the profile the
+    /// automations ask for; `current`: the active one.
+    pub fn step(&mut self, wanted: Option<&str>, current: &str) -> Option<String> {
+        match (wanted, self.held.take()) {
+            (Some(w), None) => {
+                self.held = Some((w.to_string(), current.to_string()));
+                (w != current).then(|| w.to_string())
+            }
+            (Some(w), Some((held, before))) => {
+                self.held = Some((w.to_string(), before));
+                (w != held).then(|| w.to_string())
+            }
+            // Someone chose another profile meanwhile: that one stays.
+            (None, Some((held, before))) => (current == held && before != held).then_some(before),
+            (None, None) => None,
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -256,5 +291,39 @@ mod tests {
         let fans = Fans::load(&dir);
         assert_eq!(fans.config, Config::default());
         assert!(dir.join("fans.json.invalid").exists());
+    }
+
+    #[test]
+    fn a_held_profile_goes_back_to_the_one_before() {
+        let mut h = ProfileHold::default();
+        assert_eq!(h.step(None, "balanced"), None);
+        assert_eq!(h.step(Some("game"), "balanced"), Some("game".into()));
+        assert_eq!(
+            h.step(Some("game"), "game"),
+            None,
+            "nothing new while it holds"
+        );
+        assert_eq!(h.step(None, "game"), Some("balanced".into()));
+        assert_eq!(h.step(None, "balanced"), None);
+    }
+
+    #[test]
+    fn a_change_of_hold_keeps_the_first_profile_to_go_back_to() {
+        let mut h = ProfileHold::default();
+        h.step(Some("game"), "quiet");
+        assert_eq!(h.step(Some("full"), "game"), Some("full".into()));
+        assert_eq!(h.step(None, "full"), Some("quiet".into()));
+    }
+
+    #[test]
+    fn a_choice_of_the_user_during_the_hold_stays() {
+        let mut h = ProfileHold::default();
+        h.step(Some("game"), "balanced");
+        // The user picks "quiet" by hand while the game runs.
+        assert_eq!(h.step(None, "quiet"), None);
+        // Already active: nothing to switch.
+        let mut h = ProfileHold::default();
+        assert_eq!(h.step(Some("game"), "game"), None);
+        assert_eq!(h.step(None, "game"), None);
     }
 }

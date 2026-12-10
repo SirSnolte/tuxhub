@@ -416,7 +416,7 @@ impl Engine {
             let tuning = group.map_or(entry.tuning, |g| g.tuning);
             let may_stop = !entry.cpu || entry.off_confirmed;
             let control = profile
-                .and_then(|p| p.controls.get(&key))
+                .and_then(|p| p.controls.get(&key).or(p.others.as_ref()))
                 .cloned()
                 .unwrap_or(Control::Bios);
 
@@ -608,6 +608,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.clone()))
                 .collect(),
+            others: None,
         }];
         c.profile = "p".into();
         // Plain tuning: no floor, fast ramps, so values are easy to read.
@@ -930,6 +931,7 @@ mod tests {
             id: "quiet".into(),
             name: "Q".into(),
             controls: [(FAN.to_string(), Control::Fixed { percent: 30 })].into(),
+            others: None,
         });
         let mut rig = Rig::new(&[FAN]);
         rig.tick(&c);
@@ -1224,5 +1226,17 @@ mod tests {
         rig.fans[0].controllable = false;
         rig.temp(99.0);
         assert_eq!(rig.tick(&c).percent(FAN), None);
+    }
+
+    #[test]
+    fn others_covers_fans_without_an_entry() {
+        let mut c = config(
+            graph(&[(30.0, 20), (80.0, 40)], 0.0),
+            &[(FAN, Control::Fixed { percent: 30 })],
+        );
+        c.profiles[0].others = Some(Control::Fixed { percent: 100 });
+        let mut rig = Rig::new(&[FAN, FAN2]);
+        let out = rig.run(&c, 1.0);
+        assert_eq!((out.percent(FAN), out.percent(FAN2)), (Some(30), Some(100)));
     }
 }

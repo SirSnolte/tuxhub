@@ -128,7 +128,11 @@ impl Rig {
 
     /// Waits until `file` has `value`.
     fn wait_for(&self, file: &str, value: &str) {
-        let until = Instant::now() + Duration::from_secs(5);
+        self.wait_for_within(file, value, 5);
+    }
+
+    fn wait_for_within(&self, file: &str, value: &str, seconds: u64) {
+        let until = Instant::now() + Duration::from_secs(seconds);
         while self.get(file) != value {
             assert!(
                 Instant::now() < until,
@@ -398,4 +402,32 @@ fn the_user_service_shows_saves_and_passes_on() {
     );
     c.call("systems.fans.take", json!({})).unwrap();
     rig.wait_for("pwm1_enable", "1");
+}
+
+#[test]
+fn the_command_line_lists_and_switches_profiles() {
+    let mut rig = Rig::new("cli", true);
+    rig.start();
+    let env = common::Env::new("fans-cli");
+    let _service = user_service(&rig, &env);
+    let mut c = env.connect();
+    // The defaults: quiet, balanced, game, full speed.
+    c.call("systems.fans.save", json!({ "config": {} }))
+        .unwrap();
+
+    let (ok, out, err) = env.run(&["fans", "profile"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("* balanced"), "{out}");
+    let (ok, out, err) = env.run(&["fans", "profile", "full speed"]);
+    assert!(ok, "{err}");
+    assert_eq!(out.trim(), "Fan profile: full");
+    // "Full speed" sets every fan Systems can set to 100 % (with the default
+    // ramp of 10 %/s).
+    rig.wait_for_within("pwm1", "255", 10);
+    rig.wait_for_within("pwm2", "255", 10);
+    let (ok, out, _) = env.run(&["fans"]);
+    assert!(ok && out.contains("profile: full"), "{out}");
+    assert!(out.contains("nct6687:platform/nct6687.2592:pwm1"), "{out}");
+    let (ok, _, err) = env.run(&["fans", "profile", "nope"]);
+    assert!(!ok && err.contains("unknown fan profile"), "{err}");
 }

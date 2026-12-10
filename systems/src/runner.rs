@@ -214,6 +214,16 @@ fn actions(
             Action::Log { text } => {
                 event("automation-log", json!({ "name": a.name, "text": text }))
             }
+            Action::FanProfile { name } => {
+                crate::fans::call(&json!({ "command": "fans.profile", "name": name })).map_err(
+                    |e| match e {
+                        crate::fans::Unreachable::Missing => {
+                            "fan control is not set up".to_string()
+                        }
+                        crate::fans::Unreachable::Refused(m) => m,
+                    },
+                )?;
+            }
         }
     }
     if cancel.load(Ordering::Relaxed) {

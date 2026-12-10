@@ -291,6 +291,7 @@ struct Service {
     cleanup: crate::cleanup::Cleanup,
     optimize: crate::optimize::Optimize,
     fans: crate::fans::Fans,
+    fan_hold: crate::fans::ProfileHold,
 }
 
 impl Service {
@@ -317,6 +318,7 @@ impl Service {
             clients,
             exe: Exe::new(),
             fans: crate::fans::Fans::load(&roots_config),
+            fan_hold: crate::fans::ProfileHold::default(),
         };
         service.reload();
         service
@@ -448,6 +450,11 @@ impl Service {
         self.clients.notify("config", json!(self.settings));
         self.clients.notify("programs-changed", json!({}));
         self.clients.notify("automations-changed", json!({}));
+        // The root service checks the restored fan settings again (spec §6).
+        if let Err(e) = self.fans.push() {
+            eprintln!("restored fan settings refused by the fan service: {e}");
+        }
+        self.clients.notify("fans-changed", json!({}));
         if old.start_at_login != self.settings.start_at_login
             && let Err(e) = integration::refresh(&self.settings)
         {
@@ -491,8 +498,19 @@ impl Service {
         if desired.active != self.enforcer.desired.active {
             self.clients.notify("automations-changed", json!({}));
         }
+        let fan_profile = desired.fan_profile.clone();
         self.enforcer
             .update(desired, &mut self.monitor, &self.clients);
+        let current = self.fans.config.profile.clone();
+        if let Some(name) = self.fan_hold.step(fan_profile.as_deref(), &current) {
+            match self
+                .fans
+                .command("systems.fans.profile", &json!({ "name": name }))
+            {
+                Ok(_) => self.clients.notify("fans-changed", json!({})),
+                Err((_, e)) => eprintln!("fan profile {name}: {e}"),
+            }
+        }
         if self.checked.elapsed() >= Duration::from_secs(5) {
             self.checked = Instant::now();
             let triggers = self

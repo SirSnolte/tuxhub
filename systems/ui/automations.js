@@ -45,6 +45,7 @@ const PARTS = {
     stop_program: { make: () => ({ program: firstProgram() }), fields: ["program"] },
     wait: { make: () => ({ seconds: 5 }), fields: ["seconds"] },
     log: { make: () => ({ text: "" }), fields: ["text"] },
+    fan_profile: { make: () => ({ name: "quiet" }), fields: ["fan_profile"], linux: true },
   },
   keep: {
     network: { make: () => ({ program: firstProgram(), mode: "block" }), fields: ["program", "net"] },
@@ -62,6 +63,7 @@ const PARTS = {
     capture_output: { make: () => ({ program: firstProgram() }), fields: ["program"] },
     pin: { make: () => ({ program: firstProgram() }), fields: ["program"] },
     ping: { make: () => ({ host: "" }), fields: ["host"] },
+    fan_profile: { make: () => ({ name: "game" }), fields: ["fan_profile"], linux: true },
   },
 };
 
@@ -105,6 +107,7 @@ const PROPERTIES = [
   { id: "single-instance", for: ["program"], make: (s) => hold([{ type: "single_instance", program: s.ref }]) },
   { id: "keep-awake", for: ["program"], make: (s) => hold([{ type: "keep_awake" }], running(s)) },
   { id: "power-profile", for: ["program", "cpu", "battery"], make: (s) => hold([{ type: "power_profile", profile: "performance" }], s.kind === "program" ? running(s) : []) },
+  { id: "fan-profile", for: ["program"], linux: true, make: (s) => hold([{ type: "fan_profile", name: "game" }], running(s)) },
   { id: "do-not-disturb", for: ["program"], linux: true, make: (s) => hold([{ type: "do_not_disturb" }], running(s)) },
   { id: "tool", for: ["program"], linux: true, make: (s) => hold([{ type: "tool", tool: "push-to-mute" }], running(s)) },
   { id: "capture-output", for: ["program"], make: (s) => hold([{ type: "capture_output", program: s.ref }]) },
@@ -430,6 +433,11 @@ function fields(x, names, changed) {
         return [select(t("field.level"), ["low", "below_normal", "above_normal", "high"].map((l) => [l, t(`level.${l}`)]), x.level, set("level"))];
       case "profile":
         return [select(t("field.profile"), ["power-saver", "performance"].map((p) => [p, t(`profile.${p}`)]), x.profile, set("profile"))];
+      case "fan_profile": {
+        const list = (fan.data?.config.profiles ?? FAN_PROFILES.map((id) => ({ id }))).map((p) => [p.id, fanProfileName(p)]);
+        if (x.name && !list.some(([id]) => id === x.name)) list.push([x.name, x.name]);
+        return [select(t("field.fan_profile"), list, x.name, set("name"))];
+      }
       case "required":
       case "per_run": {
         if (name === "required" && !auto.edit.draft.when?.triggers.some((y) => y.event === "before_start")) return [];
@@ -617,6 +625,8 @@ async function loadAutomations(sub) {
   if (auto.edit && (auto.edit.draft.id === sub || (sub === "new" && auto.edit.isNew && !auto.draft))) return renderAutomationLog();
   if (!prog.list) await loadPrograms(null);
   if (!hw.overview) await loadOverview();
+  // Names of the fan profiles for "fan profile".
+  if (!fan.data) fan.data = await tuxhub.call("systems.fans.get").catch(() => null);
   if (sub === "new") {
     const draft = auto.draft ?? { id: "", name: t("automation.new"), enabled: true, mode: "single", when: { triggers: [], conditions: [], actions: [] } };
     auto.draft = null;

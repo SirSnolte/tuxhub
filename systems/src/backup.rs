@@ -47,15 +47,17 @@ pub enum Group {
     Automations,
     Scripts,
     History,
+    Fans,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [
+    pub const ALL: [Group; 6] = [
         Group::Settings,
         Group::Programs,
         Group::Automations,
         Group::Scripts,
         Group::History,
+        Group::Fans,
     ];
 
     pub fn id(self) -> &'static str {
@@ -64,6 +66,7 @@ impl Group {
             Group::Programs => "programs",
             Group::Automations => "automations",
             Group::Scripts => "scripts",
+            Group::Fans => "fans",
             Group::History => "history",
         }
     }
@@ -85,6 +88,7 @@ impl Group {
             Group::Programs => config::programs_file(&roots.config),
             Group::Automations => config::automations_file(&roots.config),
             Group::Scripts => config::scripts_dir(&roots.config),
+            Group::Fans => crate::fans::config_file(&roots.config),
             Group::History => config::history_file(&roots.data),
         }
     }
@@ -95,6 +99,7 @@ impl Group {
             Group::Programs => "programs.json",
             Group::Automations => "automations.json",
             Group::Scripts => "scripts",
+            Group::Fans => "fans.json",
             Group::History => "history.sqlite",
         }
     }
@@ -134,6 +139,13 @@ pub fn describe(locale: &str) -> Value {
                     t(
                         "Files dropped into automations; scripts of the other system stay off",
                         "In Automationen gezogene Dateien; Skripte des anderen Systems bleiben aus",
+                    ),
+                ),
+                Group::Fans => (
+                    t("Fans", "Lüfter"),
+                    t(
+                        "Names, groups, curves, profiles and safety limits of the fans",
+                        "Namen, Gruppen, Kurven, Profile und Sicherheitsgrenzen der Lüfter",
                     ),
                 ),
                 Group::History => (
@@ -289,6 +301,11 @@ fn export_group(g: Group, roots: &Roots, dir: &Path) -> io::Result<Count> {
                 &Document::load(&target).to_bytes(),
             )?;
         }
+        Group::Fans => {
+            let config = crate::fans::Fans::load(&roots.config).config;
+            let text = serde_json::to_string_pretty(&config).expect("serializable") + "\n";
+            count.write(&dir.join(g.file_name()), text.as_bytes())?;
+        }
         Group::Scripts => {
             let out = dir.join(g.file_name());
             platform::create_private_dir(&out)?;
@@ -408,6 +425,14 @@ fn check_group(g: Group, dir: &Path) -> Result<(Staged, String), Failure> {
             Staged::Bytes(doc.to_bytes())
         }
         Group::Scripts => Staged::Scripts(check_scripts(&content).ok_or_else(|| invalid(g))?),
+        // Checked like everything from outside; the root service checks it
+        // again when it gets it after the import.
+        Group::Fans => {
+            let c = crate::fans::Config::parse(&read(&content)?).map_err(|_| invalid(g))?;
+            Staged::Bytes(
+                (serde_json::to_string_pretty(&c).expect("serializable") + "\n").into_bytes(),
+            )
+        }
         Group::History => {
             let present = list.iter().any(|(n, _, _)| n == g.file_name());
             if present {
@@ -552,7 +577,19 @@ fn apply(roots: &Roots, staged: &[(Group, Staged)]) -> io::Result<()> {
 /// groups or none; the caller reloads its state and notifies the clients.
 pub fn import(roots: &Roots, params: &Value) -> Result<Value, Failure> {
     let dir = request_dir(params, false)?;
-    let groups = request_groups(params)?;
+    let mut groups = request_groups(params)?;
+    // Without a chosen list, groups the backup does not have are skipped
+    // (older backups have no fans); a chosen group must be there.
+    let mut skipped = Vec::new();
+    if params.get("groups").is_none_or(Value::is_null) {
+        groups.retain(|g| {
+            let there = std::fs::symlink_metadata(dir.join(g.id())).is_ok();
+            if !there {
+                skipped.push(g.id());
+            }
+            there
+        });
+    }
     let source_os = match params.get("source_os") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
@@ -576,7 +613,7 @@ pub fn import(roots: &Roots, params: &Value) -> Result<Value, Failure> {
     }
     Ok(json!({
         "applied": groups.iter().map(|g| g.id()).collect::<Vec<_>>(),
-        "skipped": [],
+        "skipped": skipped,
         "warnings": warnings,
     }))
 }
@@ -596,7 +633,14 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["settings", "programs", "automations", "scripts", "history"]
+            [
+                "settings",
+                "programs",
+                "automations",
+                "scripts",
+                "history",
+                "fans"
+            ]
         );
         for (e, d) in en["groups"]
             .as_array()

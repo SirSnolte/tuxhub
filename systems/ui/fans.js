@@ -22,6 +22,16 @@ const TUNING = [
 ];
 const TUNING_DEFAULT = { min: 20, max: 100, start: 30, stop_below: 0, offset: 0, up: 10, down: 5, allow_off: false, offset_above_start: false };
 
+// Profiles Systems comes with; their names are translated as long as the
+// user did not rename them.
+const FAN_PROFILES = ["quiet", "balanced", "game", "full"];
+const FAN_PROFILE_NAMES = { quiet: "Quiet", balanced: "Balanced", game: "Game", full: "Full speed" };
+
+function fanProfileName(p) {
+  if (FAN_PROFILES.includes(p.id) && (!p.name || p.name === FAN_PROFILE_NAMES[p.id])) return t(`fans.profile.${p.id}`);
+  return p.name;
+}
+
 function fanConfig() {
   return fan.data?.config ?? { fans: {}, groups: [], curves: [], profiles: [], profile: "", safety: {} };
 }
@@ -84,8 +94,10 @@ function controlKey(f) {
   return g ? `group:${g.id}` : f.id;
 }
 
+// Own setting, else the one of the profile for every other fan.
 function fanControl(f) {
-  return activeProfile()?.controls?.[controlKey(f)] ?? { mode: "bios" };
+  const p = activeProfile();
+  return p?.controls?.[controlKey(f)] ?? p?.others ?? { mode: "bios" };
 }
 
 // ------------------------------------------------------------- Overview
@@ -217,7 +229,7 @@ function headActions() {
   const parts = [];
   if (!fanServiceRunning()) return parts;
   const c = fanConfig();
-  const profile = el("wa-select", { size: "small", value: c.profile, ariaLabel: t("fans.profile") }, ...c.profiles.map((p) => el("wa-option", { value: p.id, textContent: p.name })));
+  const profile = el("wa-select", { size: "small", value: c.profile, ariaLabel: t("fans.profile") }, ...c.profiles.map((p) => el("wa-option", { value: p.id, textContent: fanProfileName(p) })));
   profile.addEventListener("change", () => fanCommand("profile", { name: profile.value }));
   const release = el("wa-button", { size: "small", appearance: "outlined", textContent: t(fan.data.state === "released" ? "fans.take" : "fans.release") });
   release.addEventListener("click", () => fanCommand(fan.data.state === "released" ? "take" : "release"));
@@ -254,9 +266,84 @@ function renderFanOverview() {
   } else {
     parts.push(el("p", { className: "muted", textContent: t("fans.none") }));
   }
-  if (fans.some((f) => f.controllable)) parts.push(...curveSection());
+  if (fans.some((f) => f.controllable)) parts.push(...curveSection(), profileCard());
   parts.push(safetyCard());
   page.replaceChildren(...parts);
+}
+
+// Profiles: which one is active, new ones as a copy of the active one,
+// rename and delete.
+function profileCard() {
+  const c = fanConfig();
+  const rows = c.profiles.map((p) => {
+    const active = p.id === c.profile;
+    const count = Object.keys(p.controls ?? {}).length;
+    const detail = p.others?.mode === "fixed" ? t("fans.profile.all", { n: p.others.percent }) : t("fans.profile.count", { n: count });
+    const row = el(
+      "div",
+      { className: "profile-row", dataset: { key: p.id } },
+      el("wa-radio", { checked: active, disabled: !fanServiceRunning(), onclick: () => !active && fanCommand("profile", { name: p.id }) }, el("strong", { textContent: fanProfileName(p) })),
+      el("span", { className: "muted small", textContent: detail }),
+      el("span", { className: "line" }),
+      el("wa-button", { size: "small", appearance: "plain", textContent: t("fans.group.rename"), onclick: () => askProfile(p) }),
+      el("wa-button", { size: "small", appearance: "plain", textContent: t("fans.group.delete"), disabled: active || c.profiles.length < 2, onclick: () => deleteProfile(p) }),
+    );
+    return row;
+  });
+  const head = el(
+    "div",
+    { className: "wa-split" },
+    el("h2", { className: "section-title", textContent: t("fans.profiles") }),
+    el(
+      "wa-button",
+      { size: "small", appearance: "plain", disabled: c.profiles.length >= 16, onclick: () => askProfile(null) },
+      el("wa-icon", { slot: "start", src: "icons/plus.svg", ariaHidden: "true" }),
+      t("fans.profile.new"),
+    ),
+  );
+  return el("div", { className: "wa-stack wa-gap-xs" }, head, el("p", { className: "muted small", textContent: t("fans.profiles.help") }), el("div", { className: "profile-list" }, ...rows));
+}
+
+function profileId(name) {
+  const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "profile";
+  const used = new Set(fanConfig().profiles.map((p) => p.id));
+  let id = base.slice(0, 40);
+  for (let n = 2; used.has(id); n++) id = `${base.slice(0, 40)}-${n}`;
+  return id;
+}
+
+// New profile (`profile` null, a copy of the active one) or rename.
+function askProfile(profile) {
+  const dialog = el("wa-dialog", { label: t(profile ? "fans.profile.rename" : "fans.profile.title") });
+  const input = el("wa-input", { label: t("fans.name"), value: profile ? fanProfileName(profile) : "", maxlength: 64, required: true, hint: profile ? "" : t("fans.profile.copy", { name: fanProfileName(activeProfile() ?? { id: "", name: "" }) }) });
+  const ok = el("wa-button", { slot: "footer", variant: "brand", textContent: t(profile ? "fans.save" : "fans.group.create") });
+  const cancel = el("wa-button", { slot: "footer", appearance: "outlined", textContent: t("fans.cancel"), onclick: () => (dialog.open = false) });
+  const submit = () => {
+    const name = input.value.trim();
+    if (!name) return input.focus();
+    dialog.open = false;
+    const config = structuredClone(fanConfig());
+    if (profile) config.profiles.find((p) => p.id === profile.id).name = name;
+    else {
+      const from = config.profiles.find((p) => p.id === config.profile) ?? { controls: {} };
+      config.profiles.push({ id: profileId(name), name, controls: structuredClone(from.controls ?? {}), ...(from.others ? { others: from.others } : {}) });
+    }
+    saveFanConfig(config);
+  };
+  ok.addEventListener("click", submit);
+  input.addEventListener("keydown", (e) => e.key === "Enter" && submit());
+  dialog.addEventListener("wa-after-hide", () => dialog.remove());
+  dialog.append(input, cancel, ok);
+  document.body.append(dialog);
+  dialog.open = true;
+  dialog.updateComplete.then(() => input.focus());
+}
+
+async function deleteProfile(profile) {
+  if (!(await confirmFan(t("fans.profile.delete.title"), t("fans.profile.delete.text", { name: fanProfileName(profile) }), t("fans.group.delete")))) return;
+  const config = structuredClone(fanConfig());
+  config.profiles = config.profiles.filter((p) => p.id !== profile.id);
+  saveFanConfig(config);
 }
 
 function safetyCard() {

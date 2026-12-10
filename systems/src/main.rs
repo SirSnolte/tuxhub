@@ -52,6 +52,11 @@ enum Command {
         #[command(subcommand)]
         action: RunAction,
     },
+    /// Show the fans and pumps, or show and switch the fan profile
+    Fans {
+        #[command(subcommand)]
+        action: Option<FansAction>,
+    },
     /// Set up, check or remove the helper for network rules
     Helper {
         #[command(subcommand)]
@@ -86,6 +91,12 @@ enum ListAction {
 enum RunAction {
     List,
     Run { id: String },
+}
+
+#[derive(Subcommand)]
+enum FansAction {
+    /// List the profiles, or switch to one (by ID or name)
+    Profile { name: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -200,6 +211,7 @@ fn run(cmd: Command) -> io::Result<()> {
                 Ok(())
             }
         },
+        Command::Fans { action } => fans_command(action),
         Command::Helper { action } => {
             match action {
                 HelperAction::Setup => tuxhub_systems::helper::setup().map_err(io::Error::other)?,
@@ -243,6 +255,57 @@ fn print_list(method: &str, key: &str) -> io::Result<()> {
             text(&x["state"]),
             text(&x["name"])
         );
+    }
+    Ok(())
+}
+
+/// `tuxhub-systems fans [profile [<name>]]`.
+fn fans_command(action: Option<FansAction>) -> io::Result<()> {
+    let r = client::request("systems.fans.get", Value::Null)?;
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let profiles = r["config"]["profiles"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    match action {
+        None => {
+            for f in r["fans"].as_array().into_iter().flatten() {
+                let name = r["config"]["fans"][text(&f["id"])]["name"]
+                    .as_str()
+                    .map_or_else(|| text(&f["header"]), str::to_string);
+                let rpm = f["rpm"].as_u64().map_or("–".into(), |n| format!("{n} rpm"));
+                let out = f["output"]
+                    .as_u64()
+                    .or(f["percent"].as_u64())
+                    .map_or("–".into(), |n| format!("{n} %"));
+                let who = f["reason"].as_str().unwrap_or("bios");
+                println!(
+                    "{name:<24} {rpm:>10} {out:>6}  {who:<14} {}",
+                    text(&f["id"])
+                );
+            }
+            println!("profile: {}", text(&r["config"]["profile"]));
+        }
+        Some(FansAction::Profile { name: None }) => {
+            for p in &profiles {
+                let mark = if p["id"] == r["config"]["profile"] {
+                    "*"
+                } else {
+                    " "
+                };
+                println!("{mark} {:<20} {}", text(&p["id"]), text(&p["name"]));
+            }
+        }
+        Some(FansAction::Profile { name: Some(name) }) => {
+            let wanted = name.to_lowercase();
+            let id = profiles
+                .iter()
+                .find(|p| text(&p["id"]) == name || text(&p["name"]).to_lowercase() == wanted)
+                .map(|p| text(&p["id"]))
+                .ok_or_else(|| io::Error::other(format!("unknown fan profile {name:?}")))?;
+            client::request("systems.fans.profile", json!({ "name": id }))?;
+            println!("Fan profile: {id}");
+        }
     }
     Ok(())
 }

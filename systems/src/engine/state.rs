@@ -35,6 +35,8 @@ pub struct Desired {
     pub capture: BTreeSet<String>,
     pub pinned: BTreeSet<String>,
     pub hosts: BTreeSet<String>,
+    /// Fan profile to hold; the automation higher in the list wins.
+    pub fan_profile: Option<String>,
     /// Automations whose conditions hold.
     pub active: BTreeSet<String>,
     pub conflicts: BTreeSet<String>,
@@ -60,6 +62,7 @@ pub fn resolve(list: &[Automation], w: &dyn World) -> Desired {
                 Keep::TimeLimit { per_run: true, .. } => "time-run",
                 Keep::TimeLimit { .. } => "time-day",
                 Keep::PowerProfile { .. } => "profile",
+                Keep::FanProfile { .. } => "fan-profile",
                 _ => "",
             };
             let key = (k.program().unwrap_or_default().to_string(), kind);
@@ -115,6 +118,9 @@ pub fn resolve(list: &[Automation], w: &dyn World) -> Desired {
                 Keep::CaptureOutput { program } => _ = d.capture.insert(program.clone()),
                 Keep::Pin { program } => _ = d.pinned.insert(program.clone()),
                 Keep::Ping { host } => _ = d.hosts.insert(host.clone()),
+                Keep::FanProfile { name } => {
+                    d.fan_profile.get_or_insert_with(|| name.clone());
+                }
             }
         }
     }
@@ -241,5 +247,27 @@ mod tests {
             super::super::model::valid_host("router.home")
                 && super::super::model::valid_host("::1")
         );
+    }
+
+    #[test]
+    fn a_fan_profile_is_held_while_a_game_runs_first_one_wins() {
+        let l = [
+            keep(
+                "game",
+                json!([{ "type": "program_running", "program": "g" }]),
+                json!([{ "type": "fan_profile", "name": "game" }]),
+            ),
+            keep(
+                "loud",
+                json!([]),
+                json!([{ "type": "fan_profile", "name": "full" }]),
+            ),
+        ];
+        assert_eq!(resolve(&l[..1], &Fake(false)).fan_profile, None);
+        let d = resolve(&l, &Fake(true));
+        assert_eq!(d.fan_profile.as_deref(), Some("game"));
+        assert!(d.conflicts.contains("game") && d.conflicts.contains("loud"));
+        assert!(Automation::parse(&json!({ "id": "x", "name": "x", "enabled": true, "while": { "keep": [{ "type": "fan_profile", "name": "a b" }] } })).is_err());
+        assert!(Automation::parse(&json!({ "id": "y", "name": "y", "enabled": true, "when": { "triggers": [{ "type": "login" }], "actions": [{ "type": "fan_profile", "name": "quiet" }] } })).is_ok());
     }
 }

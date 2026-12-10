@@ -151,7 +151,10 @@ fn describe_and_default_groups() {
         .iter()
         .map(|g| g["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["settings", "programs", "automations", "scripts"]);
+    assert_eq!(
+        ids,
+        ["settings", "programs", "automations", "scripts", "fans"]
+    );
     assert_eq!(r["version"], json!(env!("CARGO_PKG_VERSION")));
     assert!(!dir.join("history").exists());
     // Writes only below <dir>/<group>/.
@@ -159,7 +162,7 @@ fn describe_and_default_groups() {
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(top.len(), 4, "{top:?}");
+    assert_eq!(top.len(), 5, "{top:?}");
     let e = c
         .call(
             "backup.export",
@@ -422,4 +425,64 @@ fn scripts_from_the_other_system_come_with_a_warning() {
         )
         .unwrap_err();
     assert_eq!(e["field"], json!("source_os"));
+}
+
+/// Fan settings travel with the backup; an older backup without them still
+/// imports, and the missing group is reported as skipped.
+#[test]
+fn fan_settings_round_trip_and_old_backups_still_import() {
+    let a = Env::new("bk-fans-a");
+    let b = Env::new("bk-fans-b");
+    std::fs::create_dir_all(a.config_dir()).unwrap();
+    let fans = json!({
+        "groups": [{ "id": "front", "name": "Front" }],
+        "fans": { "nct6687:platform/nct6687.2592:pwm1": { "name": "Front 1", "group": "front" } }
+    });
+    std::fs::write(a.config_dir().join("fans.json"), fans.to_string()).unwrap();
+    let dir = a.private_dir("out");
+    let (ok, _, err) = a.run(&["backup", "export", dir.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = b.run(&["backup", "import", dir.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let restored: Value =
+        serde_json::from_str(&std::fs::read_to_string(b.config_dir().join("fans.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        restored["fans"]["nct6687:platform/nct6687.2592:pwm1"]["name"],
+        json!("Front 1")
+    );
+    assert_eq!(restored["groups"][0]["name"], json!("Front"));
+
+    // A backup of 0.3.0 has no `fans` folder.
+    std::fs::remove_dir_all(dir.join("fans")).unwrap();
+    let c = Env::new("bk-fans-c");
+    let _service = c.daemon();
+    let mut conn = c.connect();
+    let r = conn.call("backup.import", json!({ "dir": dir })).unwrap();
+    assert_eq!(r["skipped"], json!(["fans"]));
+    // Chosen on purpose, it must be there.
+    let err = conn
+        .call("backup.import", json!({ "dir": dir, "groups": ["fans"] }))
+        .unwrap_err();
+    assert!(
+        err["message"].as_str().unwrap().starts_with("backup."),
+        "{err}"
+    );
+
+    // A broken fan file in a backup is refused like every other group.
+    std::fs::create_dir_all(dir.join("fans")).unwrap();
+    std::fs::copy(
+        dir.join("settings/format.json"),
+        dir.join("fans/format.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("fans/fans.json"),
+        r#"{"groups":[{"id":"x","name":""}]}"#,
+    )
+    .unwrap();
+    let err = conn
+        .call("backup.import", json!({ "dir": dir, "groups": ["fans"] }))
+        .unwrap_err();
+    assert_eq!(err["message"], json!("backup.invalid:fans"));
 }
