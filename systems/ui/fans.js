@@ -784,6 +784,9 @@ function setupCards() {
         el("div", {}, button(s.busy ? "fans.setup.busy" : "fans.setup", setupFans)),
       ),
     );
+  } else if (s.plan?.need === "pawnio") {
+    // Windows: LibreHardwareMonitor needs the PawnIO driver (spec §9).
+    out.push(card("lock", t("fans.setup.pawnio.title"), el("p", { className: "small", textContent: t("fans.setup.pawnio.text") }), callout("warning", "triangle-alert", t("fans.setup.pawnio.anticheat")), el("div", {}, button(s.busy ? "fans.setup.busy" : "fans.setup", setupFans))));
   } else if (s.plan?.need === "immutable" || s.plan?.need === "unknown") {
     out.push(card("circuit-board", t(`fans.setup.${s.plan.need}.title`), el("p", { className: "small", textContent: t(`fans.setup.${s.plan.need}.text`, { board: where }) }), biosHelp()));
   } else if (fan.data?.service === "missing" && (fan.data?.fans ?? []).some((f) => f.controllable)) {

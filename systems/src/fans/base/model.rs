@@ -28,6 +28,8 @@ pub enum Control {
     AmdgpuOd,
     /// NVIDIA cards with the proprietary driver, through NVML.
     Nvml,
+    /// Windows: through LibreHardwareMonitor.
+    Lhm,
     /// Only readable.
     None,
 }

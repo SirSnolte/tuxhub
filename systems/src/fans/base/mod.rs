@@ -12,11 +12,11 @@ pub mod engine;
 pub(crate) mod fake;
 #[cfg(unix)]
 pub mod hwmon;
+pub mod lhm;
 pub mod model;
 #[cfg(unix)]
 pub mod nvml;
 #[cfg(all(test, unix))]
 pub(crate) mod rig;
 pub mod roles;
-#[cfg(unix)]
 pub mod root;

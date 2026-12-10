@@ -30,6 +30,11 @@ fn open() -> std::io::Result<std::fs::File> {
 }
 
 fn request(r: &rules::Request) -> Result<Value, String> {
+    send(&serde_json::to_value(r).map_err(|e| e.to_string())?)
+}
+
+/// Any request to the helper; on Windows also the fan requests (`fans.*`).
+pub fn send(r: &Value) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Write};
     #[cfg(windows)]
     let stream = open().map_err(|_| MISSING)?;
@@ -41,7 +46,7 @@ fn request(r: &rules::Request) -> Result<Value, String> {
     let t = Some(std::time::Duration::from_secs(2));
     #[cfg(unix)]
     let _ = (stream.set_read_timeout(t), stream.set_write_timeout(t));
-    let mut line = serde_json::to_string(r).map_err(|e| e.to_string())?;
+    let mut line = r.to_string();
     line.push('\n');
     let text = |e: std::io::Error| format!("helper: {e}");
     (&stream).write_all(line.as_bytes()).map_err(text)?;

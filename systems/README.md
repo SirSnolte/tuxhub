@@ -88,6 +88,12 @@ same interface and the same state.
       caches with one click, then look through games, large files and
       duplicates. Nothing personal is ever preselected.
     </td>
+    <td width="33%" valign="top">
+      <h3>🌀 Fans</h3>
+      Every fan and pump with curves, groups and profiles, its measured
+      characteristic, and "Optimize automatically" for the quietest curves
+      that keep your limits. Safety rules always apply.
+    </td>
   </tr>
 </table>
 
@@ -129,14 +135,16 @@ open window.
 | `tuxhub-systems cleanup` | Show what uses the space of your home drive, without deleting anything |
 | `tuxhub-systems programs list` / `add <file>` | List programs, or add one by its program file or menu entry |
 | `tuxhub-systems automations list` / `run <id>` | List automations, or run one |
-| `tuxhub-systems helper setup` / `status` / `remove` | Manage the helper for network rules |
+| `tuxhub-systems helper setup` / `status` / `remove` | Manage the helper for network rules and fan control (with the fan driver, if the mainboard needs one) |
+| `tuxhub-systems fans` | List the fans and pumps with speed, output and who sets them |
+| `tuxhub-systems fans profile [<name>]` | List the fan profiles, or switch to one |
 | `tuxhub-systems backup export <dir> [--groups …]` | Write settings, programs, automations and scripts to a private folder |
 | `tuxhub-systems backup import <dir> [--groups …]` | Restore them from such a folder, all or nothing |
 | `tuxhub-systems daemon` | Run the service in the foreground |
 | `tuxhub-systems install` / `uninstall [--purge]` | Install or remove without tuxhub |
 
-Backup groups: `settings`, `programs`, `automations`, `scripts` and `history`
-(left out unless chosen, as it can be large).
+Backup groups: `settings`, `programs`, `automations`, `scripts`, `fans` and
+`history` (left out unless chosen, as it can be large).
 
 ## How it works
 
@@ -207,6 +215,45 @@ On Windows the helper is a service that keeps outbound firewall rules in the
 group "tuxhub Systems". Each rule applies only to the programs of the user who
 asked for it. Windows asks for administrator rights once (UAC).
 
+## Fans
+
+Fans are controlled by their own small system service,
+`tuxhub-systems-fans.service` (`tuxhub-systems-helper fans`), so they run
+right from boot, without a user logged in and whatever happens to the
+service of the user. It
+
+- sets the fans 4 times a second along curves (graph, linear, fixed,
+  threshold, mix, follow) with hysteresis, response time, smoothing, fine
+  tuning and ramps; groups turn one value into the same speed level through
+  each fan's measured characteristic;
+- always applies the safety rules: full speed at the emergency limits of
+  processor, graphics card and water, for failed sensors and stuck fans, a
+  floor for pumps, and the BIOS takes over after three failed writes;
+- stores the state of each fan before it first takes it over and gives it
+  back on every end: on stop by itself, after a crash or the systemd
+  watchdog through `fans-restore`;
+- has no capabilities and no network; only the users of
+  `/etc/tuxhub-systems-helper.conf` may change its configuration
+  (`/var/lib/tuxhub-systems-fans/`).
+
+Many mainboards need a driver to set their fans on Linux. Systems brings
+`nct6687d` (MSI) and the `it87` fork (Gigabyte, ASRock) along
+(`drivers/`, fixed commits, see `scripts/vendor-drivers.sh`), builds them with
+DKMS and signs them for Secure Boot; after a restart you confirm the key once
+in MokManager. AMD graphics cards get their curve through Overdrive, which is
+one kernel argument, switched on by its own question. NVIDIA cards are set
+through NVML when the proprietary driver has it.
+
+"Optimize automatically" loads processor (threads) and graphics card
+(`tuxhub-systems-gpuload`, Vulkan) for about 20 minutes, optionally measures
+loudness from the microphone (only the level, nothing is stored) and offers
+the result as a new profile.
+
+On Windows the helper service controls the fans through LibreHardwareMonitor
+(`windows/lhm/`, .NET Framework 4.7.2) and the PawnIO driver, which its setup
+installs. Some anti-cheat programs react to PawnIO; without it only graphics
+card fans can be set.
+
 ### Not on Windows yet
 
 Data usage and what each program sends and receives, do not disturb, tuxhub
@@ -227,8 +274,12 @@ The interface needs no build step. Its Web Awesome components and Lucide
 icons are bundled into `ui/vendor/` and `ui/icons/` with
 `scripts/vendor-webawesome.sh` and `scripts/vendor-icons.sh` (fixed
 versions). `scripts/test-windows.sh` runs the tests as Windows programs under
-Wine.
+Wine. The Windows fan companion builds with the .NET SDK
+(`dotnet build windows/lhm -c Release`); its fake mode on .NET 8 is used by the
+tests. `scripts/build-shader.sh` compiles the shader of the graphics load.
 
 ## License
 
-[MIT](LICENSE). Bundled: Web Awesome (MIT), Lucide icons (ISC).
+[MIT](LICENSE). Bundled: Web Awesome (MIT), Lucide icons (ISC). The fan
+drivers in `drivers/` keep their own license (GPL-2.0); on Windows
+LibreHardwareMonitorLib (MPL-2.0) and PawnIO come with the release.

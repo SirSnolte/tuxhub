@@ -96,9 +96,17 @@ pub fn call(request: &Value) -> Result<Value, Unreachable> {
     }
 }
 
+/// On Windows the helper service runs fan control; its pipe takes the same
+/// requests.
 #[cfg(windows)]
-pub fn call(_request: &Value) -> Result<Value, Unreachable> {
-    Err(Unreachable::Missing)
+pub fn call(request: &Value) -> Result<Value, Unreachable> {
+    match crate::helper::send(request) {
+        Ok(v) => Ok(v),
+        Err(e) if e == crate::helper::MISSING => Err(Unreachable::Missing),
+        Err(e) => Err(Unreachable::Refused(
+            e.trim_start_matches("helper: ").to_string(),
+        )),
+    }
 }
 
 fn failure(message: impl Into<String>) -> (String, String) {
@@ -252,9 +260,17 @@ impl Fans {
         v
     }
 
+    /// Windows: fan control comes with the helper, LibreHardwareMonitor and
+    /// PawnIO (spec §9).
     #[cfg(windows)]
     pub fn setup_status(&self, _config: &Path) -> Value {
-        json!({ "plan": { "need": "nothing" }, "helper": crate::helper::status() })
+        let helper = crate::helper::status();
+        let need = if helper["state"] == json!("ready") {
+            "nothing"
+        } else {
+            "pawnio"
+        };
+        json!({ "plan": { "need": need }, "helper": helper })
     }
 
     /// "Apply" after "Optimize automatically": the new profile with its

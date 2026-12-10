@@ -1129,6 +1129,9 @@ const STRINGS = {
     "fans.opt.apply": "Apply",
     "fans.opt.discard": "Discard",
     "fans.opt.close": "Close",
+    "fans.setup.pawnio.title": "Set up fan control",
+    "fans.setup.pawnio.text": "Systems controls the fans through LibreHardwareMonitor. Mainboard fans need its driver PawnIO; Windows asks once for permission (UAC) and PawnIO's own setup opens.",
+    "fans.setup.pawnio.anticheat": "Some anti-cheat programs react to PawnIO. Without PawnIO only graphics card fans can be set. It can be removed again in the settings.",
   },
   de: {
     "nav.label": "Bereiche",
@@ -2256,5 +2259,8 @@ const STRINGS = {
     "fans.opt.apply": "Übernehmen",
     "fans.opt.discard": "Verwerfen",
     "fans.opt.close": "Schließen",
+    "fans.setup.pawnio.title": "Lüftersteuerung einrichten",
+    "fans.setup.pawnio.text": "Systems steuert die Lüfter über LibreHardwareMonitor. Mainboard-Lüfter brauchen dessen Treiber PawnIO; Windows fragt einmal nach der Erlaubnis (UAC), und das Setup von PawnIO öffnet sich.",
+    "fans.setup.pawnio.anticheat": "Manche Anti-Cheat-Programme reagieren auf PawnIO. Ohne PawnIO lassen sich nur Grafikkarten-Lüfter steuern. Entfernen geht in den Einstellungen.",
   },
 };

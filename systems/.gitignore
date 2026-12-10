@@ -27,3 +27,7 @@
 *.pem
 *.p12
 *.pfx
+
+# Build output of the Windows companion
+/windows/lhm/bin/
+/windows/lhm/obj/

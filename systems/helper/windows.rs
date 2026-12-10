@@ -1,6 +1,12 @@
 //! The helper on Windows: a service that keeps outbound firewall rules in
 //! the group "tuxhub Systems". Every rule only applies to the processes of
 //! the user who asked for it, so nobody can cut off others or the system.
+//!
+//! It also controls the fans (spec systems-fans.md §9): the same control
+//! logic as on Linux, over the companion `lhm\tuxhub-systems-lhm.exe`
+//! (LibreHardwareMonitor with PawnIO). Requests `fans.*` on the same pipe.
+//! Stopping the service gives every fan back; after a crash the recovery
+//! action runs `tuxhub-systems-helper.exe fans-restore`.
 
 use crate::rules::{MAX_RULES, Net, PIPE, PROTOCOL, Request, Rule, valid_key, valid_program};
 use serde_json::{Value, json};
@@ -26,6 +32,9 @@ use windows_sys::Win32::System::Pipes::{
 };
 use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
+use crate::base::lhm::Lhm;
+use crate::base::root::Root;
 
 const SERVICE: &str = "tuxhub-systems-helper";
 const MAX_REQUEST: u64 = 1 << 20;
@@ -61,14 +70,58 @@ fn users() -> Vec<String> {
         .collect()
 }
 
+// -------------------------------------------------------------------- Fans
+
+static FANS: OnceLock<Mutex<Root<Lhm>>> = OnceLock::new();
+
+fn companion() -> Command {
+    let mut c = Command::new(folder().join(r"lhm\tuxhub-systems-lhm.exe"));
+    // No console window for the companion.
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
+}
+
+/// Starts fan control: 4 ticks a second in its own thread.
+fn start_fans() {
+    let root = Root::new(Lhm::new(companion()), &folder().join("fans"));
+    if FANS.set(Mutex::new(root)).is_err() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(f) = FANS.get() {
+                f.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tick(start.elapsed().as_secs_f64());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    });
+}
+
+/// Every fan back to the board (service stop, or after a crash).
+fn stop_fans() {
+    if let Some(f) = FANS.get() {
+        f.lock().unwrap_or_else(|e| e.into_inner()).shutdown();
+    }
+}
+
+fn fans_restore() -> io::Result<()> {
+    Lhm::new(companion()).quit();
+    Ok(())
+}
+
 pub fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["install", sid] if valid_sid(sid) => install(sid),
         ["uninstall"] => uninstall(),
+        ["fans-restore"] => fans_restore(),
         // Without the service manager, for tests.
         ["console", folder] => {
             let _ = TEST_FOLDER.set(folder.into());
+            start_fans();
             serve()
         }
         [] => {
@@ -118,6 +171,7 @@ fn report(state: u32) {
 
 unsafe extern "system" fn control(code: u32) {
     if code == SERVICE_CONTROL_STOP {
+        stop_fans();
         report(SERVICE_STOPPED);
         std::process::exit(0);
     }
@@ -130,6 +184,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut windows_sys::core::PWSTR)
     let _ = STATUS.set(h as usize);
     report(SERVICE_RUNNING);
     let _ = firewall("", &[]);
+    start_fans();
     let _ = serve();
     report(SERVICE_STOPPED);
 }
@@ -157,6 +212,31 @@ fn install(sid: &str) -> io::Result<()> {
         copied = std::fs::copy(std::env::current_exe()?, &exe);
     }
     copied?;
+    // The companion and LibreHardwareMonitor, next to the helper program.
+    let source = std::env::current_exe()?
+        .parent()
+        .map(|p| p.join("lhm"))
+        .filter(|p| p.is_dir());
+    if let Some(source) = source {
+        let target = dir.join("lhm");
+        std::fs::create_dir_all(&target)?;
+        for entry in std::fs::read_dir(source)?.flatten() {
+            if entry.file_type()?.is_file() {
+                std::fs::copy(entry.path(), target.join(entry.file_name()))?;
+            }
+        }
+    }
+    // PawnIO, the signed driver LibreHardwareMonitor needs for mainboard
+    // fans. Its own setup runs visibly; without it only graphics cards work.
+    let pawnio = std::env::current_exe()?
+        .parent()
+        .map(|p| p.join("PawnIO_setup.exe"))
+        .filter(|p| p.is_file());
+    if let Some(setup) = pawnio
+        && !sc(&["query", "PawnIO"])
+    {
+        let _ = Command::new(setup).status();
+    }
     let mut list = users();
     if !list.iter().any(|s| s == sid) {
         list.push(sid.into());
@@ -172,6 +252,17 @@ fn install(sid: &str) -> io::Result<()> {
         "DisplayName=",
         "Systems helper (network rules for programs)",
     ]);
+    // After a crash: give the fans back, then start again.
+    sc(&[
+        "failure",
+        SERVICE,
+        "reset=",
+        "86400",
+        "actions=",
+        "run/0/restart/5000",
+        "command=",
+        &format!("\"{}\" fans-restore", exe.display()),
+    ]);
     if sc(&["start", SERVICE]) {
         Ok(())
     } else {
@@ -181,6 +272,7 @@ fn install(sid: &str) -> io::Result<()> {
 
 fn uninstall() -> io::Result<()> {
     sc(&["stop", SERVICE]);
+    let _ = fans_restore();
     sc(&["delete", SERVICE]);
     let _ = firewall("", &[]);
     std::thread::sleep(std::time::Duration::from_secs(1));
@@ -309,6 +401,23 @@ fn handle(pipe: &std::fs::File) -> Result<Value, String> {
     let sid = client(pipe)
         .filter(|s| users().contains(s))
         .ok_or("not allowed")?;
+    // Fan requests go to the control loop.
+    let raw: Value = serde_json::from_str(&line).map_err(|e| format!("invalid request: {e}"))?;
+    if raw["command"]
+        .as_str()
+        .is_some_and(|c| c.starts_with("fans."))
+    {
+        if line.len() > crate::base::root::MAX_REQUEST {
+            return Err("request too large".into());
+        }
+        let request: crate::base::root::Request =
+            serde_json::from_value(raw).map_err(|e| format!("invalid request: {e}"))?;
+        let fans = FANS.get().ok_or("fan control is not running")?;
+        return fans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .request(request);
+    }
     match serde_json::from_str(&line).map_err(|e| format!("invalid request: {e}"))? {
         Request::Status {} => {
             Ok(json!({ "protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION") }))
