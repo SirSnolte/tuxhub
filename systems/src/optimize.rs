@@ -543,6 +543,18 @@ mod os {
                 points.push(p);
             }
         }
+        // Fans: shown here, fixed in the fans tab.
+        if let Ok(config) = crate::paths::config_dir() {
+            for (kind, id, name) in crate::fans::problems(&config) {
+                let mut p = point("problem", kind, true);
+                p.id = format!("fan:{id}");
+                p.name = name;
+                if kind == "fan-driver-reboot" {
+                    p.state = "waiting";
+                }
+                points.push(p);
+            }
+        }
         for (exe, count) in crashes() {
             let package = run("rpm", &["-qf", "--qf", "%{NAME}", &exe], 10);
             let package = package.ok().filter(|p| is_name(p));

@@ -333,3 +333,21 @@ td.better {
 .profile-row .line {
   flex: 1;
 }
+
+/* Setup */
+.setup-card wa-icon {
+  color: var(--wa-color-brand-on-quiet);
+}
+.steps-list {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+.mok-password {
+  display: flex;
+  flex-direction: column;
+}
+.mok-password strong {
+  font-size: var(--wa-font-size-2xl);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.15em;
+}

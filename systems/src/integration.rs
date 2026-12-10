@@ -138,7 +138,7 @@ pub fn uninstall(purge: bool) -> io::Result<Vec<PathBuf>> {
     let root = tool_root();
     let standalone = standalone_dir()?;
     client::stop_service();
-    if let Err(e) = crate::helper::remove() {
+    if let Err(e) = crate::fans::run_remove(&paths::config_dir()?) {
         eprintln!(
             "The helper stays installed ({e}); remove it with `tuxhub-systems helper remove`."
         );

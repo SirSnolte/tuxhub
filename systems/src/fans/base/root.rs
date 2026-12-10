@@ -572,6 +572,9 @@ impl<B: FanBackend> Root<B> {
             "sources": sources(&self.inventory.sensors),
             "warnings": self.output.warnings,
             "messages": self.messages,
+            "setup": std::fs::read_to_string(self.dir.join("setup.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok()),
             "calibration": self.calibrating.as_ref().map(|c| json!({
                 "fan": c.run.fan,
                 "phase": c.run.phase,

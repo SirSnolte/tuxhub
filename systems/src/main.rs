@@ -214,9 +214,15 @@ fn run(cmd: Command) -> io::Result<()> {
         Command::Fans { action } => fans_command(action),
         Command::Helper { action } => {
             match action {
-                HelperAction::Setup => tuxhub_systems::helper::setup().map_err(io::Error::other)?,
+                HelperAction::Setup => {
+                    let state =
+                        tuxhub_systems::fans::run_setup(&tuxhub_systems::paths::config_dir()?)
+                            .map_err(io::Error::other)?;
+                    println!("fan driver: {state}");
+                }
                 HelperAction::Remove => {
-                    tuxhub_systems::helper::remove().map_err(io::Error::other)?
+                    tuxhub_systems::fans::run_remove(&tuxhub_systems::paths::config_dir()?)
+                        .map_err(io::Error::other)?
                 }
                 HelperAction::Status => {}
             }

@@ -6,6 +6,8 @@
 //! service.
 
 pub mod base;
+#[cfg(unix)]
+pub mod setup;
 
 #[cfg(unix)]
 pub use base::hwmon;
@@ -210,6 +212,48 @@ impl Fans {
         }
     }
 
+    /// What the setup card shows: plan, driver state, MokManager password.
+    #[cfg(unix)]
+    pub fn setup_status(&self, config: &Path) -> Value {
+        let detected = setup::detect(Path::new("/"));
+        let inv = inventory();
+        let mut record = read_setup(config);
+        // The driver runs: the password has done its job.
+        let module = record
+            .as_ref()
+            .and_then(|r| r["module"].as_str().map(str::to_string));
+        let loaded = module
+            .as_deref()
+            .is_some_and(|m| Path::new("/sys/module").join(m).exists());
+        if let Some(r) = record.as_mut()
+            && loaded
+        {
+            r["state"] = json!("loaded");
+            r["mok_password"] = Value::Null;
+        }
+        // Built for another kernel and missing now: DKMS failed after an
+        // update (spec §8.5.6).
+        if let Some(r) = record.as_mut()
+            && !loaded
+            && module.is_some()
+            && r["state"] == json!("loaded")
+            && r["kernel"].as_str() != Some(detected.kernel.as_str())
+        {
+            r["state"] = json!("missing");
+        }
+        let password = record
+            .as_ref()
+            .and_then(|r| r["mok_password"].as_str().map(str::to_string));
+        let mut v = setup::status(&detected, &inv, record.as_ref(), password.as_deref());
+        v["helper"] = crate::helper::status();
+        v
+    }
+
+    #[cfg(windows)]
+    pub fn setup_status(&self, _config: &Path) -> Value {
+        json!({ "plan": { "need": "nothing" }, "helper": crate::helper::status() })
+    }
+
     /// `systems.fans.profile|hold|release|take|calibrate|abort|identify` go
     /// to the root service as
     /// they are; only known fields pass.
@@ -250,6 +294,164 @@ impl Fans {
         }
         Ok(result)
     }
+}
+
+/// The user's record of the last setup: driver state and the one-time
+/// password for MokManager, shown until the driver runs.
+pub fn setup_file(config: &Path) -> PathBuf {
+    config.join("fans-setup.json")
+}
+
+pub fn read_setup(config: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(setup_file(config)).ok()?).ok()
+}
+
+fn write_private(path: &Path, value: &Value) -> std::io::Result<()> {
+    write_atomic(path, format!("{value}\n").as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// With a fake `/sys` (development, tests) nothing may change the real PC.
+fn refuse_with_test_root() -> Result<(), String> {
+    if cfg!(debug_assertions) && std::env::var_os("TUXHUB_SYSTEMS_SYS_ROOT").is_some() {
+        return Err("not with a test root".into());
+    }
+    Ok(())
+}
+
+/// First start of Systems (spec §13): one password dialog for helper,
+/// fan service and driver, without opening the tab. Asked once; afterwards
+/// the tab offers it.
+pub fn first_start(config: &Path) -> bool {
+    if read_setup(config).is_some() || crate::helper::status()["state"] == json!("ready") {
+        return false;
+    }
+    let _ = write_private(&setup_file(config), &json!({ "state": "offered" }));
+    true
+}
+
+/// Sets up helper, fan service and, if the mainboard needs one, its fan
+/// driver: one password dialog (spec §8.5). Returns the driver state.
+pub fn run_setup(config: &Path) -> Result<String, String> {
+    refuse_with_test_root()?;
+    #[cfg(unix)]
+    {
+        let detected = setup::detect(Path::new("/"));
+        let plan = setup::plan(&detected, &inventory());
+        let board = match &plan {
+            setup::Plan::Driver { board } => Some(board.clone()),
+            _ => None,
+        };
+        let password = setup::mok_password();
+        let state = crate::helper::setup(board.as_ref(), &password)?;
+        let record = json!({
+            "state": state,
+            "driver": board.as_ref().map(|b| b.driver.clone()),
+            "module": board.as_ref().map(|b| b.module.clone()),
+            "mok_password": (state == "reboot").then_some(password),
+            "kernel": detected.kernel,
+            "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+        });
+        write_private(&setup_file(config), &record).map_err(|e| e.to_string())?;
+        Ok(state)
+    }
+    #[cfg(windows)]
+    {
+        let _ = config;
+        crate::helper::setup().map(|()| "none".to_string())
+    }
+}
+
+/// Switches the Overdrive bit of amdgpu on (or back); takes effect after a
+/// restart.
+pub fn overdrive(on: bool) -> Result<(), String> {
+    refuse_with_test_root()?;
+    #[cfg(unix)]
+    {
+        let mask = setup::detect(Path::new("/"))
+            .ppfeaturemask
+            .ok_or("no AMD graphics card with the amdgpu driver")?;
+        crate::helper::overdrive(on, &setup::overdrive_mask(mask))
+    }
+    #[cfg(windows)]
+    {
+        let _ = on;
+        Err("only on Linux".into())
+    }
+}
+
+/// Removes helper, fan service, driver, Overdrive setting; a signing key
+/// Systems enrolled is requested for deletion with a new password.
+pub fn run_remove(config: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let password = setup::mok_password();
+        crate::helper::remove(&password)?;
+        let record = json!({ "state": "removed", "mok_password": password });
+        let _ = write_private(&setup_file(config), &record);
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let _ = config;
+        crate::helper::remove()
+    }
+}
+
+/// Fan problems for "Optimize" (spec §3): kind, ID and name. A driver that
+/// waits for the restart, is missing after a kernel update or failed to
+/// build, and fans that stand although they should run.
+pub fn problems(config: &Path) -> Vec<(&'static str, String, Option<String>)> {
+    let mut out = Vec::new();
+    #[cfg(unix)]
+    if let Some(r) = read_setup(config) {
+        let module = r["module"].as_str().unwrap_or_default();
+        let loaded = !module.is_empty() && Path::new("/sys/module").join(module).exists();
+        let kernel = setup::detect(Path::new("/")).kernel;
+        let state = r["state"].as_str().unwrap_or_default();
+        let kind = match state {
+            "reboot" if !loaded => Some("fan-driver-reboot"),
+            "loaded" if !loaded && r["kernel"].as_str() != Some(kernel.as_str()) => {
+                Some("fan-driver-missing")
+            }
+            s if s.starts_with("failed") => Some("fan-driver-failed"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            out.push((
+                kind,
+                module.to_string(),
+                r["driver"].as_str().map(str::to_string),
+            ));
+        }
+    }
+    #[cfg(windows)]
+    let _ = config;
+    if let Ok(status) = call(&json!({ "command": "fans.status" })) {
+        for w in status["warnings"].as_array().into_iter().flatten() {
+            if w["kind"] == json!("stopped") {
+                let id = w["fan"].as_str().unwrap_or_default().to_string();
+                let name = status["config"]["fans"][&id]["name"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| {
+                        status["fans"]
+                            .as_array()?
+                            .iter()
+                            .find(|f| f["id"] == json!(id))?["header"]
+                            .as_str()
+                            .map(str::to_string)
+                    });
+                out.push(("fan-stopped", id, name));
+            }
+        }
+    }
+    out
 }
 
 /// A fan profile that "While … keep …" automations hold, and the one that

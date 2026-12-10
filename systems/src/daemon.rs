@@ -321,6 +321,15 @@ impl Service {
             fan_hold: crate::fans::ProfileHold::default(),
         };
         service.reload();
+        // Development builds and tests never open a password dialog.
+        if cfg!(not(debug_assertions)) && crate::fans::first_start(&service.roots.config) {
+            let (config, clients) = (service.roots.config.clone(), service.clients.clone());
+            std::thread::spawn(move || {
+                let result = crate::fans::run_setup(&config);
+                clients.notify("fans-changed", json!({ "failed": result.err() }));
+                clients.notify("helper-changed", crate::helper::status());
+            });
+        }
         service
     }
 
@@ -1177,6 +1186,26 @@ impl Service {
         }
         match method {
             "systems.fans.get" => Ok(self.fans.get()),
+            "systems.fans.setup.status" => Ok(self.fans.setup_status(&self.roots.config)),
+            "systems.fans.setup.run" | "systems.fans.overdrive" => {
+                // The password dialog can take a while.
+                let clients = self.clients.clone();
+                let config = self.roots.config.clone();
+                let (setup, on) = (
+                    method.ends_with("run"),
+                    params["on"].as_bool().unwrap_or(false),
+                );
+                std::thread::spawn(move || {
+                    let result = if setup {
+                        crate::fans::run_setup(&config).map(|_| ())
+                    } else {
+                        crate::fans::overdrive(on)
+                    };
+                    clients.notify("fans-changed", json!({ "failed": result.err() }));
+                    clients.notify("helper-changed", crate::helper::status());
+                });
+                Ok(json!(true))
+            }
             "systems.fans.save" => {
                 let config = self
                     .fans
@@ -1243,11 +1272,12 @@ impl Service {
             "systems.helper.setup" | "systems.helper.remove" => {
                 // The password dialog can take a while.
                 let (setup, clients) = (method.ends_with("setup"), self.clients.clone());
+                let config = self.roots.config.clone();
                 std::thread::spawn(move || {
                     let result = if setup {
-                        crate::helper::setup()
+                        crate::fans::run_setup(&config).map(|_| ())
                     } else {
-                        crate::helper::remove()
+                        crate::fans::run_remove(&config)
                     };
                     std::thread::sleep(Duration::from_millis(500));
                     let mut status = crate::helper::status();

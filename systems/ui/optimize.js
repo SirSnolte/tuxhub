@@ -94,6 +94,7 @@ function optActions(p) {
   if (status.os === "windows" && p.kind !== "caches") return [optButton(t("cleanup.open"), () => tuxhub.call("systems.optimize.open", { kind: p.kind }))];
   if (p.section === "problem") {
     const scope = p.id.split(":")[1];
+    if (p.kind.startsWith("fan-")) return [optButton(t("opt.fans"), () => (location.hash = p.kind === "fan-stopped" ? `#fans/fan/${encodeURIComponent(p.id.slice(4))}` : "#fans"), { variant: "brand", appearance: "accent" })];
     if (p.name && p.kind !== "crash") out.push(optButton(t("opt.log"), () => (location.hash = `#logs/${encodeURIComponent(`unit:${scope}:${p.name}`)}`), { appearance: "plain" }));
     if (p.run) out.push(optButton(t("opt.fix"), () => askOptimize([p]), { variant: "brand", appearance: "accent" }));
     return out;

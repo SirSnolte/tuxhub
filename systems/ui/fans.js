@@ -6,7 +6,7 @@
 
 "use strict";
 
-const fan = { data: null, timer: null, sub: null, shape: "" };
+const fan = { data: null, setup: null, timer: null, sub: null, shape: "" };
 
 const SOURCE_ICONS = { cpu: "cpu", gpu: "monitor", water: "droplet", board: "circuit-board" };
 const DEVICE_ORDER = ["board", "cooler", "gpu", "cpu", "drive", "memory", "other"];
@@ -204,13 +204,10 @@ function fanNotes() {
     }
   }
   for (const m of (d.messages ?? []).slice(-3)) notes.push(callout("warning", "triangle-alert", m));
-  if (d.service === "missing" && fans.some((f) => f.controllable)) {
-    notes.push(callout("brand", "lock", t("fans.note.setup"), el("wa-button", { size: "small", appearance: "outlined", textContent: t("fans.setup"), onclick: setupFans })));
-  }
+
   if (d.service === "refused") notes.push(callout("warning", "lock", t("fans.note.refused")));
   if (d.state === "released") notes.push(callout("neutral", "lock", t("fans.note.released"), el("wa-button", { size: "small", appearance: "outlined", textContent: t("fans.take"), onclick: () => fanCommand("take") })));
-  if (!fans.some((f) => f.device === "board" || f.device === "cooler")) notes.push(callout("warning", "triangle-alert", t("fans.note.board")));
-  if (fans.some((f) => f.chip === "amdgpu" && f.control === "none")) notes.push(callout("neutral", "monitor", t("fans.note.amdgpu")));
+
   if (fans.some((f) => f.read_only && f.chip !== "amdgpu")) notes.push(callout("neutral", "lock", t("fans.note.read_only")));
   return notes;
 }
@@ -252,7 +249,7 @@ function renderFanOverview() {
     el("div", { className: "wa-stack wa-gap-3xs" }, el("h1", { textContent: t("nav.fans") }), el("span", { className: "muted", textContent: stateLine(), id: "fans-state" })),
     el("div", { className: "wa-cluster wa-gap-xs" }, ...headActions()),
   );
-  const parts = [head, ...fanNotes()];
+  const parts = [head, ...fanNotes(), ...setupCards()];
   if (sources.length) parts.push(el("div", { className: "tiles" }, ...sources.map(sourceTile)));
   const listHead = el(
     "div",
@@ -710,13 +707,129 @@ async function fanCommand(name, params = {}) {
   await refreshFans(true);
 }
 
-// Fan control comes with the helper: one password dialog.
+// Helper, fan service and driver: one password dialog.
 async function setupFans() {
   try {
-    await tuxhub.call("systems.helper.setup");
+    await tuxhub.call("systems.fans.setup.run");
+    fan.setup = { ...(fan.setup ?? {}), busy: true };
+    renderFans(true);
   } catch (e) {
     showError(e);
   }
+}
+
+async function loadSetup() {
+  try {
+    fan.setup = await tuxhub.call("systems.fans.setup.status");
+  } catch {
+    fan.setup = null;
+  }
+}
+
+// ------------------------------------------------------------------ Setup
+
+function step(n, text) {
+  return el("li", {}, el("span", { textContent: text }));
+}
+
+// What the PC still needs for fan control, with one button each.
+function setupCards() {
+  const s = fan.setup;
+  if (!s) return [];
+  const out = [];
+  const state = s.setup?.state;
+  const board = s.plan?.board;
+  const button = (key, onclick, variant = "brand") => el("wa-button", { size: "small", variant, disabled: Boolean(s.busy), onclick }, t(key));
+  const card = (icon, title, ...body) =>
+    el("wa-card", { className: "setup-card" }, el("div", { className: "wa-stack wa-gap-s" }, el("div", { className: "wa-cluster wa-gap-xs" }, el("wa-icon", { src: `icons/${icon}.svg`, ariaHidden: "true" }), el("strong", { textContent: title })), ...body));
+  const where = [s.detected?.vendor, s.detected?.board].filter(Boolean).join(" · ");
+
+  if (state === "reboot") {
+    out.push(
+      card(
+        "lock",
+        t("fans.setup.reboot.title"),
+        el("p", { className: "small", textContent: t("fans.setup.reboot.text") }),
+        el(
+          "ol",
+          { className: "steps-list small" },
+          step(1, t("fans.setup.reboot.1")),
+          step(2, t("fans.setup.reboot.2")),
+          step(3, t("fans.setup.reboot.3")),
+          step(4, t("fans.setup.reboot.4")),
+        ),
+        s.mok_password ? el("div", { className: "mok-password" }, el("span", { className: "muted small", textContent: t("fans.setup.password") }), el("strong", { textContent: s.mok_password })) : "",
+      ),
+    );
+  } else if (state === "missing" || state?.startsWith("failed")) {
+    out.push(card("triangle-alert", t(state === "missing" ? "fans.setup.missing.title" : "fans.setup.failed.title"), el("p", { className: "small", textContent: t(state === "missing" ? "fans.setup.missing.text" : `fans.setup.failed.${state.split(":")[1] ?? "other"}`) }), el("div", {}, button("fans.setup.rebuild", setupFans))));
+  } else if (s.plan?.need === "driver") {
+    out.push(
+      card(
+        "circuit-board",
+        t("fans.setup.driver.title"),
+        el("p", { className: "small", textContent: t("fans.setup.driver.text", { board: where, chips: board.chips, driver: board.driver }) }),
+        el(
+          "ol",
+          { className: "steps-list small" },
+          step(1, t("fans.setup.driver.1")),
+          step(2, t("fans.setup.driver.2")),
+          step(3, t(s.detected?.secure_boot ? "fans.setup.driver.3.mok" : "fans.setup.driver.3")),
+        ),
+        el("div", {}, button(s.busy ? "fans.setup.busy" : "fans.setup", setupFans)),
+      ),
+    );
+  } else if (s.plan?.need === "immutable" || s.plan?.need === "unknown") {
+    out.push(card("circuit-board", t(`fans.setup.${s.plan.need}.title`), el("p", { className: "small", textContent: t(`fans.setup.${s.plan.need}.text`, { board: where }) }), biosHelp()));
+  } else if (fan.data?.service === "missing" && (fan.data?.fans ?? []).some((f) => f.controllable)) {
+    out.push(card("lock", t("fans.setup.service.title"), el("p", { className: "small", textContent: t("fans.note.setup") }), el("div", {}, button(s.busy ? "fans.setup.busy" : "fans.setup", setupFans))));
+  }
+
+  const od = s.overdrive;
+  if (od && (fan.data?.fans ?? []).some((f) => f.chip === "amdgpu" && f.control === "none")) {
+    const body = od.pending
+      ? [el("p", { className: "small", textContent: t("fans.od.pending") })]
+      : [el("p", { className: "small", textContent: t("fans.od.text") }), el("div", { className: "wa-cluster wa-gap-xs" }, button("fans.od.on", askOverdrive, "neutral"))];
+    out.push(card("monitor", t("fans.od.title"), ...body));
+  } else if (od?.enabled) {
+    // Shown at the end of the safety card instead (rarely needed).
+  }
+  return out;
+}
+
+async function askOverdrive() {
+  if (!(await confirmFan(t("fans.od.title"), t("fans.od.confirm"), t("fans.od.on")))) return;
+  try {
+    await tuxhub.call("systems.fans.overdrive", { on: true });
+  } catch (e) {
+    showError(e);
+  }
+}
+
+// Values to type into the BIOS when Systems cannot set the fans itself.
+function biosHelp() {
+  const curves = fanConfig().curves.filter((c) => ["graph", "linear", "trigger", "flat"].includes(c.type));
+  const box = el("div", { className: "wa-stack wa-gap-xs" }, el("strong", { className: "small", textContent: t("fans.bios.title") }));
+  if (!curves.length) {
+    box.append(el("p", { className: "muted small", textContent: t("fans.bios.nocurve") }));
+    return box;
+  }
+  const pick = el("wa-select", { size: "small", label: t("fans.curve"), value: curves[0].id }, ...curves.map((c) => el("wa-option", { value: c.id, textContent: c.name })));
+  const table = el("table", { className: "result" });
+  const fill = () => {
+    const c = curves.find((x) => x.id === pick.value) ?? curves[0];
+    // Most BIOS fan curves have four points.
+    const temps = [30, 50, 70, 85];
+    table.replaceChildren(
+      el("tr", {}, el("th", { textContent: t("fans.bios.point") }), ...temps.map((_, i) => el("th", { textContent: String(i + 1) }))),
+      el("tr", {}, el("td", { textContent: t("fans.bios.temp") }), ...temps.map((x) => el("td", { textContent: `${x} °C` }))),
+      el("tr", {}, el("td", { textContent: t("fans.bios.speed") }), ...temps.map((x) => el("td", { textContent: `${Math.round(curveAt(c, x))} %` }))),
+    );
+  };
+  pick.addEventListener("change", fill);
+  fill();
+  box.append(el("p", { className: "muted small", textContent: t("fans.bios.text") }), pick, table);
+  return box;
 }
 
 function groupId(name) {
@@ -772,6 +885,7 @@ function fanShape() {
     d?.config,
     d?.service,
     d?.state,
+    fan.setup,
     d?.warnings,
     d?.messages,
     d?.calibration ? [d.calibration.fan, d.calibration.queue] : null,
@@ -807,6 +921,7 @@ async function loadFans(sub) {
   const m = /^(fan|curve)\/(.+)$/.exec(sub ?? "");
   fan.sub = m ? { kind: m[1], id: decodeURIComponent(m[2]) } : null;
   fan.data = await tuxhub.call("systems.fans.get");
+  await loadSetup();
   renderFans(true);
   clearInterval(fan.timer);
   fan.timer = setInterval(() => {
@@ -819,9 +934,14 @@ function stopFans() {
   fan.timer = null;
 }
 
-tuxhub.on("fans-changed", () => {
-  if (currentPage() === "fans") refreshFans();
+tuxhub.on("fans-changed", async (p) => {
+  if (p?.failed) showError(p.failed);
+  if (currentPage() !== "fans") return;
+  await loadSetup();
+  refreshFans(true);
 });
-tuxhub.on("helper-changed", () => {
-  if (currentPage() === "fans") refreshFans(true);
+tuxhub.on("helper-changed", async () => {
+  if (currentPage() !== "fans") return;
+  await loadSetup();
+  refreshFans(true);
 });
