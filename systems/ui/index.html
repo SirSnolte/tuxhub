@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="vendor/uplot.css" />
     <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="fans.css" />
     <script type="module" src="vendor/webawesome.js"></script>
     <script src="/__tuxhub/bridge.js"></script>
   </head>
@@ -19,6 +20,7 @@
           <wa-tab slot="nav" panel="programs" data-i18n="nav.programs"></wa-tab>
           <wa-tab slot="nav" panel="cleanup" data-i18n="nav.cleanup"></wa-tab>
           <wa-tab slot="nav" panel="hardware" data-i18n="nav.hardware"></wa-tab>
+          <wa-tab slot="nav" panel="fans" data-i18n="nav.fans"></wa-tab>
           <wa-tab slot="nav" panel="automations" data-i18n="nav.automations"></wa-tab>
           <wa-tab slot="nav" panel="settings" data-i18n="nav.settings"></wa-tab>
           </wa-tab-group>
@@ -144,6 +146,11 @@
               <p class="muted" id="usb-none" data-i18n="hardware.usb.none" hidden></p>
             </div>
             <div class="wa-stack" id="hw-detail" hidden></div>
+          </section>
+
+          <section data-section="fans" hidden>
+            <div class="wa-stack" id="fans-page"></div>
+            <div class="wa-stack" id="fan-detail" hidden></div>
           </section>
 
           <section data-section="cleanup" id="cleanup" hidden></section>
@@ -281,6 +288,7 @@
     <script src="optimize.js"></script>
     <script src="programs.js"></script>
     <script src="automations.js"></script>
+    <script src="fans.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

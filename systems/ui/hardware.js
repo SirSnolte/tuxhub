@@ -118,7 +118,9 @@ function specTable(specs) {
       "div",
       { className: "spec-row" },
       el("dt", { textContent: specLabel(s.key) }),
-      el("dd", { textContent: fmtSpec(s), className: s.na ? "muted" : "" }),
+      s.value?.fan
+        ? el("dd", {}, el("a", { href: `#fans/fan/${encodeURIComponent(s.value.fan)}`, textContent: fmtSpec(s) }))
+        : el("dd", { textContent: fmtSpec(s), className: s.na ? "muted" : "" }),
     ),
   );
   return el("dl", { className: "specs" }, ...rows);

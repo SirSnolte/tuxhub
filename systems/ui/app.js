@@ -2,11 +2,12 @@
 // both provide window.tuxhub. All state lives in the background service,
 // which notifies every open interface about changes. Texts are in
 // strings.js, shared helpers in core.js, the pages in hardware.js,
-// cleanup.js, programs.js and automations.js; this file routes and starts.
+// cleanup.js, programs.js, fans.js and automations.js; this file routes
+// and starts.
 
 "use strict";
 
-const PAGES = ["overview", "programs", "cleanup", "hardware", "automations", "settings", "logs"];
+const PAGES = ["overview", "programs", "cleanup", "hardware", "fans", "automations", "settings", "logs"];
 const SETTINGS = ["sample_interval_ms", "history_days", "start_at_login"];
 
 function translate() {
@@ -63,6 +64,8 @@ async function loadPage() {
     if (page === "hardware") await loadHardware(sub);
     if (page === "programs") await loadPrograms(sub);
     if (page === "cleanup") await loadCleanup(sub);
+    if (page === "fans") await loadFans(sub);
+    else stopFans();
     if (page === "automations") await loadAutomations(sub);
     if (page === "settings") await renderHelper();
     if (page === "logs") await (sub ? loadLog(decodeURIComponent(sub)) : loadLogs());
@@ -205,6 +208,7 @@ function render() {
   renderAutomationList();
   if (auto.edit && currentPage() === "automations") renderEditor();
   if (prog.detail && currentPage() === "programs") renderProgram();
+  if (currentPage() === "fans") renderFans(true);
   showPage();
 }
 

@@ -619,10 +619,12 @@ impl Collector {
                 }
             }
         }
-        for (label, rpm) in os::fans() {
+        // Each fan links to its page in the fans tab.
+        for f in crate::fans::inventory().fans {
+            let Some(rpm) = f.rpm else { continue };
             sensors.specs.push(Spec {
                 key: "fan",
-                value: json!({ "label": label, "value": rpm }),
+                value: json!({ "label": f.header, "value": rpm, "fan": f.id }),
                 unit: Some("rpm"),
                 na: None,
             });

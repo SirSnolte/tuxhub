@@ -368,11 +368,7 @@ pub fn is_wireless(name: &str) -> bool {
     n.contains("wi-fi") || n.contains("wlan") || n.contains("wireless")
 }
 
-// ------------------------------------------------------ Fans, battery
-
-pub fn fans() -> Vec<(String, f64)> {
-    Vec::new()
-}
+// ------------------------------------------------------------- Battery
 
 pub fn battery() -> Option<Battery> {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};

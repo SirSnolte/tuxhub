@@ -4,6 +4,14 @@ All notable changes are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - Unreleased
+
+### Added
+
+- **Fans** tab: every fan and pump with speed and output, the temperatures
+  of processor, graphics card, water and mainboard, own names, fan or pump,
+  and groups. Fans in Hardware link to their page.
+
 ## [0.3.0] - Unreleased
 
 ### Added

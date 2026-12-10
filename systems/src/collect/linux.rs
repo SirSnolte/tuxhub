@@ -614,28 +614,7 @@ pub fn is_wireless(name: &str) -> bool {
     dir.join("wireless").exists() || dir.join("phy80211").exists()
 }
 
-// ------------------------------------------------------ Fans, battery
-
-pub fn fans() -> Vec<(String, f64)> {
-    let mut out = Vec::new();
-    for h in std::fs::read_dir("/sys/class/hwmon")
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let dir = h.path();
-        let chip = read(dir.join("name")).unwrap_or_default();
-        for n in 1..=16 {
-            let Some(rpm) = read_u64(dir.join(format!("fan{n}_input"))) else {
-                continue;
-            };
-            let label = read(dir.join(format!("fan{n}_label")))
-                .unwrap_or_else(|| format!("{chip} fan {n}"));
-            out.push((label, rpm as f64));
-        }
-    }
-    out
-}
+// ------------------------------------------------------------- Battery
 
 pub fn battery() -> Option<Battery> {
     for e in std::fs::read_dir("/sys/class/power_supply").ok()?.flatten() {

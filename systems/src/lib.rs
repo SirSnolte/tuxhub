@@ -11,6 +11,7 @@ pub mod daemon;
 pub(crate) mod desktop;
 pub(crate) mod enforce;
 pub mod engine;
+pub mod fans;
 pub mod folders;
 pub mod helper;
 pub mod history;

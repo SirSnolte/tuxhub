@@ -290,10 +290,12 @@ struct Service {
     monitor: Monitor,
     cleanup: crate::cleanup::Cleanup,
     optimize: crate::optimize::Optimize,
+    fans: crate::fans::Fans,
 }
 
 impl Service {
     fn new(roots: Roots, clients: Clients, send: runner::Send) -> Self {
+        let roots_config = roots.config.clone();
         let mut service = Self {
             monitor: Monitor::new(&roots.data),
             settings: Settings::default(),
@@ -314,6 +316,7 @@ impl Service {
             optimize: crate::optimize::Optimize::new(clients.clone()),
             clients,
             exe: Exe::new(),
+            fans: crate::fans::Fans::load(&roots_config),
         };
         service.reload();
         service
@@ -322,6 +325,7 @@ impl Service {
     /// Reads all files again, after the start or an import.
     fn reload(&mut self) {
         self.settings = Settings::load(&self.roots.config);
+        self.fans = crate::fans::Fans::load(&self.roots.config);
         self.programs =
             programs::from_document(&Document::load(&config::programs_file(&self.roots.config)));
         self.monitor.set_programs(&self.programs);
@@ -1154,6 +1158,18 @@ impl Service {
                 .request(method, &params, &self.monitor.partitions());
         }
         match method {
+            "systems.fans.get" => Ok(self.fans.get()),
+            "systems.fans.save" => {
+                let config = self
+                    .fans
+                    .save(&params)
+                    .map_err(|(field, message)| Failure {
+                        message,
+                        field: Some(field),
+                    })?;
+                self.clients.notify("fans-changed", json!({}));
+                Ok(config)
+            }
             "systems.logs.list" => Ok(json!({ "logs": crate::logs::list() })),
             "systems.logs.read" => crate::logs::read(&params),
             "hello" => {
