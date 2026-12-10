@@ -210,7 +210,8 @@ impl Fans {
         }
     }
 
-    /// `systems.fans.profile|hold|release|take` go to the root service as
+    /// `systems.fans.profile|hold|release|take|calibrate|abort|identify` go
+    /// to the root service as
     /// they are; only known fields pass.
     pub fn command(&mut self, method: &str, params: &Value) -> Result<Value, (String, String)> {
         let request = match method {
@@ -222,6 +223,17 @@ impl Fans {
                 "seconds": params["seconds"],
             }),
             "systems.fans.release" => json!({ "command": "fans.release" }),
+            "systems.fans.calibrate" => {
+                json!({ "command": "fans.calibrate", "fans": params["fans"] })
+            }
+            "systems.fans.abort" => json!({ "command": "fans.abort" }),
+            // "Find": only this fan turns up for 5 s (spec §5).
+            "systems.fans.identify" => json!({
+                "command": "fans.hold",
+                "fan": params["fan"],
+                "percent": 100,
+                "seconds": 5,
+            }),
             "systems.fans.take" => json!({ "command": "fans.take" }),
             other => return Err(failure(format!("unknown method {other:?}"))),
         };

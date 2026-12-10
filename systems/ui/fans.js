@@ -192,6 +192,10 @@ function fanNotes() {
   const fans = d?.fans ?? [];
   const notes = [];
   if (d.state === "emergency") notes.push(callout("danger", "triangle-alert", t("fans.note.emergency")));
+  if (d.calibration) {
+    const f = fans.find((x) => x.id === d.calibration.fan);
+    notes.push(callout("brand", "activity", t("fans.note.measuring", { name: f ? fanName(f) : d.calibration.fan, n: d.calibration.queue.length }), el("wa-button", { size: "small", appearance: "outlined", textContent: t("fans.char.abort"), onclick: () => fanCommand("abort") })));
+  }
   for (const w of d.warnings ?? []) {
     if (w.kind === "sensor_failed") notes.push(callout("danger", "thermometer", t("fans.note.sensor_failed", { name: sensorName(w.sensor) })));
     if (w.kind === "stopped") {
@@ -219,6 +223,7 @@ function stateLine() {
   if (!fanServiceRunning()) return t("fans.head.read", { n: fans.length, able });
   if (d.state === "released") return t("fans.head.released");
   if (d.state === "emergency") return t("fans.head.emergency");
+  if (d.state === "calibrating") return t("fans.head.measuring");
   const taken = fans.filter((f) => f.taken).length;
   const trouble = (d.warnings ?? []).length;
   if (!taken && !trouble) return t("fans.head.idle");
@@ -561,27 +566,102 @@ function renderFanDetail() {
     el("div", { className: "wa-stack wa-gap-3xs" }, el("h1", { textContent: fanName(f) }), el("span", { className: "muted", textContent: sub })),
     el("div", { className: "live-big" }, el("span", { textContent: fmtRpm(f.rpm), id: "fan-rpm" }), el("span", { className: "muted small", textContent: out == null ? "" : `${out} %`, id: "fan-pct" })),
   );
-  const characteristic = el(
-    "wa-card",
-    {},
-    el("strong", { slot: "header", textContent: t("fans.characteristic") }),
-    el(
-      "div",
-      { className: "wa-stack wa-gap-s" },
-      el("p", { className: "muted small", textContent: t("fans.characteristic.none") }),
-      el("div", { className: "facts" }, fact(t("fans.rpm.now"), fmtRpm(f.rpm), "rpm"), fact(t("fans.output"), out == null ? "–" : `${out} %`, "pct"), fact(t("fans.pwm.raw"), f.pwm == null ? "–" : String(f.pwm), "pwm")),
-    ),
-  );
+  const characteristic = characteristicCard(f);
   const parts = [back, head, el("div", { className: "two-col" }, characteristic, controlCard(f))];
   if (f.controllable && fanServiceRunning()) parts.push(tuningCard(f));
   parts.push(settingsCard(f));
   box.replaceChildren(...parts);
 }
 
+// The measured characteristic: speed over output going down (solid) and
+// up (dashed), start and stop point, and where the fan is now.
+function drawCharacteristic(svg, f) {
+  const c = f.characteristic;
+  svg.replaceChildren();
+  const W = { l: 34, r: 310, t: 10, b: 160 };
+  const max = Math.max(c.max_rpm, 1);
+  const x = (p) => W.l + (p / 100) * (W.r - W.l);
+  const y = (rpm) => W.b - (rpm / max) * (W.b - W.t) * 0.95;
+  const grid = svgEl("g", { class: "grid" });
+  for (const p of [0, 25, 50, 75, 100]) {
+    grid.append(svgEl("line", { x1: x(p), x2: x(p), y1: W.t, y2: W.b }));
+    const label = svgEl("text", { class: "axis", x: x(p), y: W.b + 14, "text-anchor": "middle" });
+    label.textContent = `${p}%`;
+    grid.append(label);
+  }
+  const top = svgEl("text", { class: "axis", x: W.l - 4, y: y(max) + 3, "text-anchor": "end" });
+  top.textContent = numberFormat(0).format(max);
+  grid.append(top);
+  svg.append(grid);
+  const path = (pts) => [...pts].sort((a, b) => a[0] - b[0]).map(([p, r], i) => `${i ? "L" : "M"}${x(p).toFixed(1)},${y(r).toFixed(1)}`).join("");
+  if (c.falling.length) svg.append(svgEl("path", { class: "line", d: path(c.falling) }));
+  if (c.rising.length) svg.append(svgEl("path", { class: "hyst", d: path(c.rising) }));
+  for (const [p, key] of [[c.start, "start"], [c.stop, "stop"]]) {
+    if (p == null) continue;
+    svg.append(svgEl("line", { class: "mark", x1: x(p), x2: x(p), y1: W.t, y2: W.b }));
+    const label = svgEl("text", { class: "mark-label", x: x(p) + (key === "start" ? 3 : -3), y: W.t + (key === "start" ? 10 : 22), "text-anchor": key === "start" ? "start" : "end" });
+    label.textContent = t(`fans.char.${key}.short`);
+    svg.append(label);
+  }
+  // The output the chip really has (in a group it differs from the level).
+  if (f.percent != null && f.rpm != null) svg.append(svgEl("circle", { class: "now-dot", cx: x(f.percent), cy: y(f.rpm), r: 4 }));
+}
+
+function characteristicCard(f) {
+  const c = f.characteristic;
+  const cal = fan.data?.calibration;
+  const measuring = cal?.fan === f.id;
+  const queued = cal?.queue?.includes(f.id);
+  const canMeasure = fanServiceRunning() && f.controllable && f.rpm != null && fan.data.state === "control";
+  const measure = el("wa-button", { size: "small", appearance: "outlined", disabled: !canMeasure, onclick: () => fanCommand("calibrate", { fans: [f.id] }) }, el("wa-icon", { slot: "start", src: "icons/refresh-cw.svg", ariaHidden: "true" }), t(c ? "fans.char.again" : "fans.char.measure"));
+  const find = el("wa-button", { size: "small", appearance: "plain", disabled: !(fanServiceRunning() && f.controllable) || Boolean(cal), onclick: () => fanCommand("identify", { fan: f.id }) }, t("fans.find"));
+  find.title = t("fans.find.help");
+  const header = el("div", { slot: "header", className: "wa-split" }, el("strong", { textContent: t("fans.characteristic") }), el("div", { className: "wa-cluster wa-gap-2xs" }, find, measuring ? "" : measure));
+  const body = el("div", { className: "wa-stack wa-gap-s" });
+  if (measuring || queued) {
+    const bar = el("wa-progress-bar", { value: measuring ? cal.progress : 0, id: "cal-progress", ariaLabel: t("fans.char.measuring") });
+    body.append(
+      el("p", { className: "small", id: "cal-phase", textContent: measuring ? t(`fans.char.phase.${cal.phase}`, { p: cal.percent }) : t("fans.char.queued") }),
+      bar,
+      el("p", { className: "muted small", textContent: t("fans.char.measuring.help") }),
+      el("div", {}, el("wa-button", { size: "small", appearance: "outlined", variant: "danger", textContent: t("fans.char.abort"), onclick: () => fanCommand("abort") })),
+    );
+  } else if (c) {
+    const svg = svgEl("svg", { class: "chart", viewBox: "0 0 320 180", role: "img", "aria-label": t("fans.char.chart"), id: "char-svg" });
+    drawCharacteristic(svg, f);
+    const date = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short" }).format(new Date(c.measured * 1000));
+    body.append(
+      svg,
+      el(
+        "div",
+        { className: "facts" },
+        fact(t("fans.char.start"), c.start == null ? "–" : `${c.start} %`),
+        fact(t("fans.char.stop"), c.stop == null ? t("fans.char.never") : `${c.stop} %`),
+        fact(t("fans.char.max"), fmtRpm(c.max_rpm)),
+        fact(t("fans.char.when"), date),
+      ),
+    );
+  } else {
+    body.append(el("p", { className: "muted small", textContent: t(f.rpm == null ? "fans.char.no_tach" : "fans.characteristic.none") }));
+  }
+  if (f.calibration_failed && !measuring) body.append(callout("warning", "triangle-alert", t(`fans.char.failed.${f.calibration_failed}`)));
+  if (!c) {
+    const out = fanOutput(f);
+    body.append(el("div", { className: "facts" }, fact(t("fans.rpm.now"), fmtRpm(f.rpm), "rpm"), fact(t("fans.output"), out == null ? "–" : `${out} %`, "pct"), fact(t("fans.pwm.raw"), f.pwm == null ? "–" : String(f.pwm), "pwm")));
+  }
+  return el("wa-card", {}, header, body);
+}
+
 function updateFanDetailValues() {
   const f = currentFan();
   if (!f || !$("fan-rpm")) return;
   const out = fanOutput(f);
+  const cal = fan.data?.calibration;
+  if (cal?.fan === f.id && $("cal-progress")) {
+    $("cal-progress").value = cal.progress;
+    setValue($("cal-phase"), t(`fans.char.phase.${cal.phase}`, { p: cal.percent }));
+  }
+  if (f.characteristic && $("char-svg")) drawCharacteristic($("char-svg"), f);
   setValue($("fan-rpm"), fmtRpm(f.rpm));
   setValue($("fan-pct"), out == null ? "" : `${out} %`);
   for (const [key, text] of [
@@ -694,6 +774,8 @@ function fanShape() {
     d?.state,
     d?.warnings,
     d?.messages,
+    d?.calibration ? [d.calibration.fan, d.calibration.queue] : null,
+    d?.fans.map((f) => [f.characteristic?.measured, f.calibration_failed]),
     locale,
   ]);
 }

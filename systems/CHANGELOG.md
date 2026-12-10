@@ -24,6 +24,10 @@ All notable changes are documented in this file. The format follows
   switched in the tab, by `tuxhub-systems fans profile <name>` or by an
   automation ("Switch fan profile", or hold one while a game runs and go
   back afterwards).
+- Measure the characteristic of a fan: speed for every output, where it
+  stops and where it starts again, in at most 90 seconds, stopped early when
+  it gets hot or the PC is busy. Fans in a group turn the same value into
+  the same speed level. "Find" turns one fan up for 5 seconds.
 - Fan settings are part of the backup. Older backups without them still
   import; a chosen group that is missing is still an error.
 

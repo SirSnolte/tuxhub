@@ -9,6 +9,7 @@
 //! ```
 
 use super::backend::{FanBackend, Original, to_pwm};
+use super::calibrate::{Characteristic, Failure, Run, Step};
 use super::config::Config;
 use super::engine::{Engine, FanInput, Input, Output, Roles};
 use super::model::{Fan, Inventory};
@@ -47,6 +48,48 @@ pub enum Request {
     Release {},
     #[serde(rename = "fans.take")]
     Take {},
+    #[serde(rename = "fans.calibrate")]
+    Calibrate { fans: Vec<String> },
+    #[serde(rename = "fans.abort")]
+    Abort {},
+}
+
+/// At most this many fans in one measuring run.
+pub const MAX_CALIBRATE: usize = 32;
+/// Measuring stops this many °C below an emergency limit.
+pub const CALIBRATE_MARGIN: f64 = 5.0;
+/// Load of other programs (0–1) that spoils a measurement.
+pub const BUSY: f64 = 0.5;
+
+/// Processor load (0–1) since the last call, from `/proc/stat`.
+pub type LoadProbe = Box<dyn FnMut() -> Option<f64> + Send>;
+
+pub fn proc_load() -> LoadProbe {
+    let mut last: Option<(u64, u64)> = None;
+    Box::new(move || {
+        let text = std::fs::read_to_string("/proc/stat").ok()?;
+        let cpu: Vec<u64> = text
+            .lines()
+            .next()?
+            .split_whitespace()
+            .skip(1)
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let idle = cpu.get(3)? + cpu.get(4).unwrap_or(&0);
+        let total: u64 = cpu.iter().sum();
+        let before = last.replace((idle, total));
+        let (i0, t0) = before?;
+        let dt = total.saturating_sub(t0);
+        (dt > 0).then(|| 1.0 - idle.saturating_sub(i0) as f64 / dt as f64)
+    })
+}
+
+struct Calibrating {
+    queue: std::collections::VecDeque<String>,
+    run: Run,
+    retries: u8,
+    /// Outputs of the other fans when it started: they stay or go up.
+    others: BTreeMap<String, u8>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -139,6 +182,17 @@ pub struct Root<B: FanBackend> {
     output: Output,
     messages: Vec<String>,
     now: f64,
+    calibrating: Option<Calibrating>,
+    characteristics: BTreeMap<String, Characteristic>,
+    /// Why the last measurement of a fan gave no result.
+    calibration_failures: BTreeMap<String, Failure>,
+    load: LoadProbe,
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 impl<B: FanBackend> Root<B> {
@@ -182,7 +236,119 @@ impl<B: FanBackend> Root<B> {
             output: Output::default(),
             messages,
             now: 0.0,
+            calibrating: None,
+            characteristics: std::fs::read_to_string(dir.join("calibration.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default(),
+            calibration_failures: BTreeMap::new(),
+            load: proc_load(),
         }
+    }
+
+    /// Replaces the load probe (tests, the optimizer's own load).
+    pub fn set_load_probe(&mut self, probe: LoadProbe) {
+        self.load = probe;
+    }
+
+    #[cfg(test)]
+    pub fn dir_has(&self, name: &str) -> bool {
+        self.dir.join(name).exists()
+    }
+
+    pub fn characteristic(&self, fan: &str) -> Option<&Characteristic> {
+        self.characteristics.get(fan)
+    }
+
+    fn end_run(&mut self, fan: String, result: Result<Characteristic, Failure>) {
+        // Back to its control at once, not along the ramp.
+        self.engine.jump(&fan);
+        match result {
+            Ok(c) => {
+                self.calibration_failures.remove(&fan);
+                self.characteristics.insert(fan, c);
+                if let Err(e) = save_json(&self.dir.join("calibration.json"), &self.characteristics)
+                {
+                    self.message(format!("could not save the measurement: {e}"));
+                }
+            }
+            Err(f) => {
+                self.calibration_failures.insert(fan, f);
+            }
+        }
+    }
+
+    /// Moves the measurement on; returns the output for the fan under test.
+    fn calibrate_step(
+        &mut self,
+        roles: &Roles,
+        sensors: &BTreeMap<String, Option<f64>>,
+    ) -> Option<(String, u8)> {
+        let mut cal = self.calibrating.take()?;
+        let limits = self.config.safety.clamped();
+        let hot = [
+            (&roles.cpu, limits.cpu),
+            (&roles.gpu, limits.gpu),
+            (&roles.water, limits.water),
+        ]
+        .iter()
+        .any(|(id, limit)| {
+            id.as_ref()
+                .and_then(|id| sensors.get(id).copied().flatten())
+                .is_some_and(|t| t >= limit - CALIBRATE_MARGIN)
+        });
+        // Edge case 16: an emergency (or getting close) ends it at once.
+        if hot || self.engine.emergency() {
+            let fans = std::iter::once(cal.run.fan.clone()).chain(cal.queue.drain(..));
+            for fan in fans.collect::<Vec<_>>() {
+                self.end_run(fan, Err(Failure::TooHot));
+            }
+            return None;
+        }
+        if (self.load)().is_some_and(|l| l > BUSY) {
+            if cal.retries >= 2 {
+                let fan = cal.run.fan.clone();
+                self.end_run(fan, Err(Failure::Busy));
+                return self.next_run(cal);
+            }
+            cal.retries += 1;
+            cal.run = Run::new(&cal.run.fan, self.pump_floor(&cal.run.fan), self.now);
+        }
+        let rpm = self.inventory.fan(&cal.run.fan).and_then(|f| f.rpm);
+        match cal.run.step(self.now, rpm, unix_now()) {
+            Step::Continue => {
+                let out = (cal.run.fan.clone(), cal.run.percent);
+                self.calibrating = Some(cal);
+                Some(out)
+            }
+            Step::Done(c) => {
+                let fan = cal.run.fan.clone();
+                self.end_run(fan, Ok(c));
+                self.next_run(cal)
+            }
+            Step::Failed(f) => {
+                let fan = cal.run.fan.clone();
+                self.end_run(fan, Err(f));
+                self.next_run(cal)
+            }
+        }
+    }
+
+    fn next_run(&mut self, mut cal: Calibrating) -> Option<(String, u8)> {
+        let fan = cal.queue.pop_front()?;
+        cal.run = Run::new(&fan, self.pump_floor(&fan), self.now);
+        cal.retries = 0;
+        let out = (fan, cal.run.percent);
+        self.calibrating = Some(cal);
+        Some(out)
+    }
+
+    fn pump_floor(&self, fan: &str) -> Option<u8> {
+        let pump = match self.config.fans.get(fan) {
+            Some(e) => e.kind == super::config::Kind::Pump,
+            None => self.inventory.fan(fan).is_some_and(|f| f.pump),
+        };
+        pump.then(|| self.config.safety.clamped().pump_floor)
     }
 
     fn message(&mut self, text: String) {
@@ -276,11 +442,16 @@ impl<B: FanBackend> Root<B> {
                 current: f.percent,
             })
             .collect();
-        let holds: BTreeMap<String, u8> = self
+        let mut holds: BTreeMap<String, u8> = self
             .holds
             .iter()
             .map(|(k, (p, _))| (k.clone(), *p))
             .collect();
+        // The fan under test gets what the measurement asks for.
+        let testing = self.calibrate_step(&roles, &sensors);
+        if let Some((fan, percent)) = &testing {
+            holds.insert(fan.clone(), *percent);
+        }
         let input = Input {
             now,
             sensors: &sensors,
@@ -289,6 +460,16 @@ impl<B: FanBackend> Root<B> {
             holds: &holds,
         };
         self.output = self.engine.tick(&self.config, &input);
+        // While measuring, the other fans keep their output or more.
+        if let Some(cal) = &self.calibrating {
+            for o in &mut self.output.fans {
+                if Some(&o.id) != testing.as_ref().map(|(f, _)| f)
+                    && let (Some(p), Some(min)) = (o.percent, cal.others.get(&o.id))
+                {
+                    o.percent = Some(p.max(*min));
+                }
+            }
+        }
 
         let decisions: Vec<(Fan, Option<u8>)> = self
             .output
@@ -302,6 +483,20 @@ impl<B: FanBackend> Root<B> {
                     self.give_back(&fan);
                 }
                 continue;
+            };
+            // In a group every fan turns the same value into the same
+            // speed level, through its own characteristic (spec §5).
+            let in_group = self
+                .config
+                .fans
+                .get(&fan.id)
+                .is_some_and(|e| e.group.is_some());
+            let measuring = testing.as_ref().is_some_and(|(f, _)| f == &fan.id);
+            let percent = match self.characteristics.get(&fan.id) {
+                Some(c) if in_group && !measuring && percent < 100 => {
+                    c.output_for(f64::from(percent)).round().clamp(0.0, 100.0) as u8
+                }
+                _ => percent,
             };
             let pwm = to_pwm(percent);
             // Only changed values are written (spec §8.1.6).
@@ -341,6 +536,8 @@ impl<B: FanBackend> Root<B> {
             "released"
         } else if self.output.emergency {
             "emergency"
+        } else if self.calibrating.is_some() {
+            "calibrating"
         } else {
             "control"
         }
@@ -359,6 +556,8 @@ impl<B: FanBackend> Root<B> {
                 v["output"] = json!(out.and_then(|o| o.percent));
                 v["reason"] = json!(out.map(|o| o.reason));
                 v["given_up"] = json!(self.given_up.contains(&f.id));
+                v["characteristic"] = json!(self.characteristics.get(&f.id));
+                v["calibration_failed"] = json!(self.calibration_failures.get(&f.id));
                 v
             })
             .collect();
@@ -373,6 +572,13 @@ impl<B: FanBackend> Root<B> {
             "sources": sources(&self.inventory.sensors),
             "warnings": self.output.warnings,
             "messages": self.messages,
+            "calibration": self.calibrating.as_ref().map(|c| json!({
+                "fan": c.run.fan,
+                "phase": c.run.phase,
+                "percent": c.run.percent,
+                "progress": c.run.progress(self.now),
+                "queue": c.queue,
+            })),
             "config": self.config,
         })
     }
@@ -462,11 +668,59 @@ impl<B: FanBackend> Root<B> {
                 Ok(json!(true))
             }
             Request::Release {} => {
+                if let Some(mut cal) = self.calibrating.take() {
+                    let fans = std::iter::once(cal.run.fan.clone()).chain(cal.queue.drain(..));
+                    for fan in fans.collect::<Vec<_>>() {
+                        self.end_run(fan, Err(Failure::Aborted));
+                    }
+                }
                 self.released = true;
                 self.holds.clear();
                 self.give_back_all();
                 save_json(&self.dir.join("state.json"), &Saved { released: true })
                     .map_err(|e| e.to_string())?;
+                Ok(json!(true))
+            }
+            Request::Calibrate { fans } => {
+                if self.calibrating.is_some() {
+                    return Err("busy".into());
+                }
+                if self.state() != "control" {
+                    return Err("busy".into());
+                }
+                let ok = |id: &String| {
+                    self.inventory
+                        .fan(id)
+                        .is_some_and(|f| self.controllable(f) && f.rpm.is_some())
+                };
+                if fans.is_empty() || fans.len() > MAX_CALIBRATE || !fans.iter().all(ok) {
+                    return Err("unknown fan".into());
+                }
+                let others = self
+                    .output
+                    .fans
+                    .iter()
+                    .filter_map(|o| Some((o.id.clone(), o.percent?)))
+                    .collect();
+                let mut queue: std::collections::VecDeque<String> = fans.into_iter().collect();
+                let first = queue.pop_front().expect("not empty");
+                self.calibrating = Some(Calibrating {
+                    run: Run::new(&first, self.pump_floor(&first), self.now),
+                    queue,
+                    retries: 0,
+                    others,
+                });
+                // A fresh load reading: the first one only sets the start.
+                let _ = (self.load)();
+                Ok(json!(true))
+            }
+            Request::Abort {} => {
+                if let Some(mut cal) = self.calibrating.take() {
+                    let fans = std::iter::once(cal.run.fan.clone()).chain(cal.queue.drain(..));
+                    for fan in fans.collect::<Vec<_>>() {
+                        self.end_run(fan, Err(Failure::Aborted));
+                    }
+                }
                 Ok(json!(true))
             }
             Request::Take {} => {

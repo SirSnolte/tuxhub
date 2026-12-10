@@ -48,7 +48,10 @@ mod unix {
     use std::path::{Path, PathBuf};
 
     fn put(path: &Path, value: u8) -> io::Result<()> {
-        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)?;
         f.write_all(format!("{value}\n").as_bytes())
     }
 
@@ -225,5 +228,21 @@ mod tests {
         sys.unload(&chip);
         assert!(b.write(&fan, 10).is_err());
         assert!(!chip.dir.exists());
+    }
+
+    // A shorter value replaces a longer one completely.
+    #[test]
+    fn values_replace_the_whole_file() {
+        let dir = test_dir("backend-truncate");
+        let mut sys = FakeSys::new(&dir);
+        let chip = sys.chip("nct6687", Some(("platform/nct6687.2592", "platform")));
+        chip.fan(1, 900, 120, 5);
+        let mut b = Hwmon::new(&dir);
+        let fan = b.scan().fans.remove(0);
+        b.write(&fan, 5).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(chip.dir.join("pwm1")).unwrap(),
+            "5\n"
+        );
     }
 }

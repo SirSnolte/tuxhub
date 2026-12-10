@@ -4,6 +4,7 @@
 //! path, so nothing here may use other modules of the crate.
 
 pub mod backend;
+pub mod calibrate;
 pub mod config;
 pub mod engine;
 #[cfg(all(test, unix))]
@@ -11,6 +12,8 @@ pub(crate) mod fake;
 #[cfg(unix)]
 pub mod hwmon;
 pub mod model;
+#[cfg(all(test, unix))]
+pub(crate) mod rig;
 pub mod roles;
 #[cfg(unix)]
 pub mod root;

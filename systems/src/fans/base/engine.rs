@@ -133,6 +133,8 @@ pub struct Engine {
     fans: BTreeMap<String, FanState>,
     emergency: bool,
     calm_since: Option<f64>,
+    /// Fans that go to their target at once in the next tick.
+    jump: BTreeSet<String>,
 }
 
 /// A curve could not be computed: one of its sensors failed.
@@ -485,7 +487,8 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|g| stuck_groups.contains(g));
             let (target, reason, immediate) =
-                if (st.stopped || stuck_group) && reason != Reason::Emergency {
+                // A held fan (measurement, "Find") is set on purpose.
+                if (st.stopped || stuck_group) && reason != Reason::Emergency && reason != Reason::Hold {
                     (100.0, Reason::Stopped, true)
                 } else {
                     (target, reason, immediate)
@@ -496,7 +499,9 @@ impl Engine {
                 .unwrap_or_else(|| fan.current.map_or(target, f64::from));
             let standing = current <= 0.0
                 || (fan.tach && fan.rpm == Some(0) && current < f64::from(tuning.start));
-            let mut next = if immediate {
+            let jump = self.jump.remove(&fan.id);
+            let st = self.fans.entry(fan.id.clone()).or_default();
+            let mut next = if immediate || jump {
                 target
             } else {
                 let step_up = f64::from(tuning.up) * dt;
@@ -534,16 +539,21 @@ impl Engine {
             st.output = Some(next);
 
             // Stuck fan: should run above its start value, shows 0 rpm.
-            if fan.tach {
+            // Not while it is held on purpose.
+            if fan.tach && reason != Reason::Hold {
                 if next > start && fan.rpm == Some(0) {
                     let since = *st.zero_since.get_or_insert(now);
                     if now - since >= STOPPED_AFTER {
                         st.stopped = true;
                     }
-                } else if fan.rpm.is_some_and(|r| r > 0) {
+                } else {
                     st.zero_since = None;
-                    st.stopped = false;
+                    if fan.rpm.is_some_and(|r| r > 0) {
+                        st.stopped = false;
+                    }
                 }
+            } else {
+                st.zero_since = None;
             }
             if st.stopped {
                 out.warnings.push(Warning::Stopped {
@@ -564,6 +574,12 @@ impl Engine {
         out.warnings.sort();
         out.warnings.dedup();
         out
+    }
+
+    /// The fan goes to its target at once in the next tick, without ramp
+    /// (after a measurement: "old values at once").
+    pub fn jump(&mut self, fan: &str) {
+        self.jump.insert(fan.to_string());
     }
 
     pub fn emergency(&self) -> bool {
@@ -1238,5 +1254,81 @@ mod tests {
         let mut rig = Rig::new(&[FAN, FAN2]);
         let out = rig.run(&c, 1.0);
         assert_eq!((out.percent(FAN), out.percent(FAN2)), (Some(30), Some(100)));
+    }
+
+    // A fan held low on purpose (measurement, "Find") is not "stuck".
+    #[test]
+    fn a_held_fan_is_never_stuck() {
+        let mut c = config(
+            Curve {
+                id: "cpu".into(),
+                name: "F".into(),
+                kind: CurveKind::Flat { percent: 50 },
+            },
+            &[(FAN, curve_control())],
+        );
+        c.fans.get_mut(FAN).unwrap().tuning = Tuning {
+            start: 30,
+            ..open()
+        };
+        let mut rig = Rig::new(&[FAN]);
+        rig.fans[0].rpm = Some(0);
+        rig.holds.insert(FAN.into(), 35);
+        let out = rig.run(&c, 10.0);
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        assert_eq!(out.percent(FAN), Some(35));
+    }
+
+    // The count of "0 rpm" starts again whenever the output is low.
+    #[test]
+    fn the_stuck_timer_restarts_below_the_start_value() {
+        let mut c = config(
+            Curve {
+                id: "cpu".into(),
+                name: "F".into(),
+                kind: CurveKind::Flat { percent: 50 },
+            },
+            &[(FAN, curve_control())],
+        );
+        c.fans.get_mut(FAN).unwrap().tuning = Tuning {
+            start: 30,
+            ..open()
+        };
+        let mut rig = Rig::new(&[FAN]);
+        rig.fans[0].rpm = Some(0);
+        rig.run(&c, 4.0);
+        c.curves[0].kind = CurveKind::Flat { percent: 10 };
+        rig.run(&c, 2.0);
+        c.curves[0].kind = CurveKind::Flat { percent: 50 };
+        assert!(
+            rig.run(&c, 4.0).warnings.is_empty(),
+            "4 s, not 10 s in a row"
+        );
+        assert_eq!(
+            rig.run(&c, 1.5).warnings,
+            [Warning::Stopped { fan: FAN.into() }]
+        );
+    }
+
+    #[test]
+    fn jump_skips_the_ramp_once() {
+        let mut c = config(
+            Curve {
+                id: "cpu".into(),
+                name: "F".into(),
+                kind: CurveKind::Flat { percent: 100 },
+            },
+            &[(FAN, curve_control())],
+        );
+        c.fans.get_mut(FAN).unwrap().tuning = Tuning {
+            up: 10,
+            down: 10,
+            ..open()
+        };
+        let mut rig = Rig::new(&[FAN]);
+        rig.run(&c, 10.0);
+        c.curves[0].kind = CurveKind::Flat { percent: 30 };
+        rig.engine.jump(FAN);
+        assert_eq!(rig.tick(&c).percent(FAN), Some(30));
     }
 }

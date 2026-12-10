@@ -1191,7 +1191,10 @@ impl Service {
             "systems.fans.profile"
             | "systems.fans.hold"
             | "systems.fans.release"
-            | "systems.fans.take" => {
+            | "systems.fans.take"
+            | "systems.fans.calibrate"
+            | "systems.fans.abort"
+            | "systems.fans.identify" => {
                 let result =
                     self.fans
                         .command(method, &params)
