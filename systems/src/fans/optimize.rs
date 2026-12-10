@@ -170,6 +170,8 @@ pub const SCENARIOS: [(&str, bool, bool, f64); 4] = [
 pub const CHECK: f64 = 180.0;
 /// Measuring starts again this many °C below the emergency limits.
 pub const STOP_MARGIN: f64 = 5.0;
+/// Seconds full speed gets to cool down before "too hot" stops the test.
+pub const HOT_GRACE: f64 = 60.0;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Sample {
@@ -387,8 +389,31 @@ impl Optimizer {
         }
         let now = lab.now();
         let temps = lab.temps();
-        if self.too_hot(&temps) {
-            self.abort(lab, "too_hot");
+        // At full speed the fans get a minute to bring the heat of the
+        // lower levels down; the emergency of the fan service still applies.
+        let settling = matches!(self.phase, Phase::Scenario { level: 100, .. })
+            && now - self.phase_start < HOT_GRACE;
+        if self.too_hot(&temps) && !settling {
+            match self.phase.clone() {
+                // Too hot at this level: it is not enough. Keep the hot
+                // reading, so the curve gets more, and go on one level up.
+                Phase::Scenario { name, level } if level < 100 => {
+                    let sample = Sample {
+                        temps: temps.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+                        noise: None,
+                    };
+                    self.measured.entry(name).or_default().insert(level, sample);
+                    self.advance(lab, name, level);
+                }
+                // The new curves are too weak: steeper, as when they pass
+                // the chosen limit (at most twice).
+                Phase::Check { round } if round < 2 => {
+                    self.lift += 15;
+                    self.candidate = Some(self.compute());
+                    self.enter(lab, Phase::Check { round: round + 1 });
+                }
+                _ => self.abort(lab, "too_hot"),
+            }
             return;
         }
         let noise = if self.request.mic { lab.noise() } else { None };
@@ -445,28 +470,7 @@ impl Optimizer {
                 }
                 let sample = steady(&self.window, now, (length / 3.0).max(10.0));
                 self.measured.entry(name).or_default().insert(level, sample);
-                let li = LEVELS.iter().position(|l| *l == level).unwrap_or(0);
-                let si = SCENARIOS.iter().position(|s| s.0 == name).unwrap_or(0);
-                if li + 1 < LEVELS.len() {
-                    self.enter(
-                        lab,
-                        Phase::Scenario {
-                            name,
-                            level: LEVELS[li + 1],
-                        },
-                    );
-                } else if si + 1 < SCENARIOS.len() {
-                    self.enter(
-                        lab,
-                        Phase::Scenario {
-                            name: SCENARIOS[si + 1].0,
-                            level: LEVELS[0],
-                        },
-                    );
-                } else {
-                    self.candidate = Some(self.compute());
-                    self.enter(lab, Phase::Check { round: 0 });
-                }
+                self.advance(lab, name, level);
             }
             Phase::Check { round } if elapsed >= CHECK => {
                 let over = [
@@ -503,6 +507,32 @@ impl Optimizer {
                 self.enter(lab, Phase::Done);
             }
             _ => {}
+        }
+    }
+
+    /// The next level of a scenario, the next scenario, or the curves.
+    fn advance(&mut self, lab: &mut dyn Lab, name: &'static str, level: u8) {
+        let li = LEVELS.iter().position(|l| *l == level).unwrap_or(0);
+        let si = SCENARIOS.iter().position(|s| s.0 == name).unwrap_or(0);
+        if li + 1 < LEVELS.len() {
+            self.enter(
+                lab,
+                Phase::Scenario {
+                    name,
+                    level: LEVELS[li + 1],
+                },
+            );
+        } else if si + 1 < SCENARIOS.len() {
+            self.enter(
+                lab,
+                Phase::Scenario {
+                    name: SCENARIOS[si + 1].0,
+                    level: LEVELS[0],
+                },
+            );
+        } else {
+            self.candidate = Some(self.compute());
+            self.enter(lab, Phase::Check { round: 0 });
         }
     }
 
@@ -972,6 +1002,57 @@ mod tests {
             (out.quiet, out.before.noise, out.after.noise),
             (None, None, None)
         );
+    }
+
+    /// A level that gets too hot under load counts as "not enough": the
+    /// test goes on with the next level instead of stopping.
+    #[test]
+    fn a_level_that_gets_too_hot_counts_as_not_enough() {
+        let (mut lab, mut config) = lab("opt-skip");
+        // A warm room and the lowest emergency limit (80 °C, so the test
+        // stops at 75 °C): 30 % and 60 % are too little, 100 % is enough.
+        lab.rig.with(|s| s.ambient = 40.0);
+        config.safety.cpu = 80.0;
+        let fans = controllable(&mut lab);
+        let mut opt = Optimizer::new(
+            Request {
+                cpu_max: 78.0,
+                gpu_max: 95.0,
+                ..request()
+            },
+            &config,
+            &fans,
+            Vec::new(),
+            lab.t,
+        )
+        .unwrap();
+        run(&mut lab, &mut opt);
+        assert_eq!(opt.phase, Phase::Done, "{:?}", opt.phase);
+        let both = &opt.measured["both"];
+        assert!(both[&30].temps["cpu"] >= 74.5, "{:?}", both[&30].temps);
+        assert!(
+            both.contains_key(&60) && both.contains_key(&100),
+            "{:?}",
+            both.keys().collect::<Vec<_>>()
+        );
+        let out = opt.outcome.unwrap();
+        assert!(out.after.temps["cpu_peak"] <= 78.0, "{:?}", out.after.temps);
+    }
+
+    #[test]
+    fn too_hot_even_at_full_speed_still_stops() {
+        let (mut lab, config) = lab("opt-hopeless");
+        lab.rig.with(|s| s.ambient = 75.0);
+        let fans = controllable(&mut lab);
+        let mut opt = Optimizer::new(request(), &config, &fans, Vec::new(), lab.t).unwrap();
+        run(&mut lab, &mut opt);
+        assert_eq!(
+            opt.phase,
+            Phase::Aborted {
+                why: "too_hot".into()
+            }
+        );
+        assert!(opt.outcome.is_none());
     }
 
     #[test]
