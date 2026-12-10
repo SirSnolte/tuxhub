@@ -8,11 +8,12 @@
 //! state.json      {"released": bool}: stays released after a reboot
 //! ```
 
+use super::amdgpu;
 use super::backend::{FanBackend, Original, to_pwm};
 use super::calibrate::{Characteristic, Failure, Run, Step};
-use super::config::Config;
+use super::config::{Config, Control as Ctl, CurveKind};
 use super::engine::{Engine, FanInput, Input, Output, Roles};
-use super::model::{Fan, Inventory};
+use super::model::{Control, Fan, Inventory};
 use super::roles::sources;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -136,6 +137,12 @@ pub fn restore_all<B: FanBackend>(backend: &mut B, dir: &Path) -> Vec<String> {
                 let Some(fan) = inventory.fan(id) else {
                     continue;
                 };
+                if fan.control == Control::AmdgpuOd {
+                    if backend.od_write(fan, &["r".into()]).is_err() {
+                        report.push(format!("could not give {id} its own curve back"));
+                    }
+                    continue;
+                }
                 if !backend.controls(fan) {
                     continue;
                 }
@@ -187,6 +194,10 @@ pub struct Root<B: FanBackend> {
     /// Why the last measurement of a fan gave no result.
     calibration_failures: BTreeMap<String, Failure>,
     load: LoadProbe,
+    /// Curves written to AMD cards with Overdrive.
+    od: BTreeMap<String, Vec<(u32, u32)>>,
+    /// Cards whose curve could not be written; reported once.
+    od_failed: BTreeSet<String>,
 }
 
 fn unix_now() -> u64 {
@@ -243,6 +254,112 @@ impl<B: FanBackend> Root<B> {
                 .unwrap_or_default(),
             calibration_failures: BTreeMap::new(),
             load: proc_load(),
+            od: BTreeMap::new(),
+            od_failed: BTreeSet::new(),
+        }
+    }
+
+    /// The control of a fan in the active profile (its group's, if any).
+    fn control_of(&self, fan: &str) -> Ctl {
+        let key = match self.config.fans.get(fan).and_then(|e| e.group.as_ref()) {
+            Some(g) => super::config::group_key(g),
+            None => fan.to_string(),
+        };
+        self.config
+            .active()
+            .and_then(|p| p.controls.get(&key).or(p.others.as_ref()))
+            .cloned()
+            .unwrap_or(Ctl::Bios)
+    }
+
+    /// The 5 points an AMD card should get for a control; `None`: its own
+    /// curve.
+    fn od_points(
+        config: &Config,
+        control: &Ctl,
+        range: &amdgpu::OdCurve,
+    ) -> Result<Option<Vec<(u32, u32)>>, String> {
+        let round = |(t, p): &(f64, u8)| (t.round().max(0.0) as u32, u32::from(*p));
+        match control {
+            Ctl::Bios => Ok(None),
+            Ctl::Fixed { percent } => Ok(Some(amdgpu::flat(u32::from(*percent), range))),
+            Ctl::Curve { curve } => match config.curve(curve).map(|c| &c.kind) {
+                Some(CurveKind::Graph { points, .. }) => {
+                    let p: Vec<(u32, u32)> = points.iter().map(round).collect();
+                    amdgpu::check(&p, range)?;
+                    Ok(Some(p))
+                }
+                Some(CurveKind::Flat { percent }) => {
+                    Ok(Some(amdgpu::flat(u32::from(*percent), range)))
+                }
+                _ => Err(
+                    "the card takes a graph curve with exactly 5 points or a fixed value".into(),
+                ),
+            },
+        }
+    }
+
+    fn od_reset(&mut self, fan: &Fan) {
+        if self.od.remove(&fan.id).is_some() && self.backend.od_write(fan, &["r".into()]).is_err() {
+            self.message(format!(
+                "{}: could not give the card its own curve back",
+                fan.id
+            ));
+        }
+    }
+
+    /// AMD cards with Overdrive get whole curves, not single values.
+    fn od_tick(&mut self) {
+        let cards: Vec<Fan> = self
+            .inventory
+            .fans
+            .iter()
+            .filter(|f| f.control == Control::AmdgpuOd)
+            .cloned()
+            .collect();
+        for fan in cards {
+            let Some(range) = self.backend.od_read(&fan) else {
+                continue;
+            };
+            let wanted = if self.released || self.originals_broken {
+                Ok(None)
+            } else if self.output.emergency {
+                Ok(Some(amdgpu::flat(100, &range)))
+            } else {
+                Self::od_points(&self.config, &self.control_of(&fan.id), &range)
+            };
+            match wanted {
+                Ok(None) => self.od_reset(&fan),
+                Ok(Some(points)) if self.od.get(&fan.id) != Some(&points) => {
+                    if !self.originals.contains_key(&fan.id) {
+                        self.originals.insert(
+                            fan.id.clone(),
+                            Original {
+                                enable: None,
+                                pwm: None,
+                            },
+                        );
+                        let _ = save_json(&self.dir.join("original.json"), &self.originals);
+                    }
+                    match self.backend.od_write(&fan, &amdgpu::commands(&points)) {
+                        Ok(()) => {
+                            self.od_failed.remove(&fan.id);
+                            self.od.insert(fan.id.clone(), points);
+                        }
+                        Err(e) if self.od_failed.insert(fan.id.clone()) => {
+                            self.message(format!("{}: writing the curve failed ({e})", fan.id));
+                        }
+                        Err(_) => {}
+                    }
+                }
+                Ok(Some(_)) => {}
+                Err(e) => {
+                    if self.od_failed.insert(fan.id.clone()) {
+                        self.message(format!("{}: {e}", fan.id));
+                    }
+                    self.od_reset(&fan);
+                }
+            }
         }
     }
 
@@ -380,6 +497,16 @@ impl<B: FanBackend> Root<B> {
     }
 
     fn give_back_all(&mut self) {
+        let cards: Vec<Fan> = self
+            .inventory
+            .fans
+            .iter()
+            .filter(|f| self.od.contains_key(&f.id))
+            .cloned()
+            .collect();
+        for fan in &cards {
+            self.od_reset(fan);
+        }
         let fans: Vec<Fan> = self
             .inventory
             .fans
@@ -529,6 +656,7 @@ impl<B: FanBackend> Root<B> {
                 }
             }
         }
+        self.od_tick();
     }
 
     pub fn state(&self) -> &'static str {
@@ -551,8 +679,10 @@ impl<B: FanBackend> Root<B> {
             .map(|f| {
                 let out = self.output.fans.iter().find(|o| o.id == f.id);
                 let mut v = json!(f);
-                v["controllable"] = json!(self.backend.controls(f));
-                v["taken"] = json!(self.taken.contains(&f.id));
+                let od = f.control == Control::AmdgpuOd && self.backend.od_read(f).is_some();
+                v["controllable"] = json!(self.backend.controls(f) || od);
+                v["taken"] = json!(self.taken.contains(&f.id) || self.od.contains_key(&f.id));
+                v["od"] = json!(od);
                 v["output"] = json!(out.and_then(|o| o.percent));
                 v["reason"] = json!(out.map(|o| o.reason));
                 v["given_up"] = json!(self.given_up.contains(&f.id));
@@ -618,6 +748,32 @@ impl<B: FanBackend> Root<B> {
                 && !fans.contains(fan.as_str())
             {
                 return Err(format!("invalid config: curves.{}: unknown fan", c.id));
+            }
+        }
+        // Edge case 22: what an AMD card cannot take is refused here,
+        // before anything is written.
+        for f in self
+            .inventory
+            .fans
+            .iter()
+            .filter(|f| f.control == Control::AmdgpuOd)
+        {
+            let Some(range) = self.backend.od_read(f) else {
+                continue;
+            };
+            let key = match config.fans.get(&f.id).and_then(|e| e.group.as_ref()) {
+                Some(g) => super::config::group_key(g),
+                None => f.id.clone(),
+            };
+            for p in &config.profiles {
+                if let Some(c) = p.controls.get(&key)
+                    && let Err(e) = Self::od_points(config, c, &range)
+                {
+                    return Err(format!(
+                        "invalid config: profiles.{}.controls.{key}: {e}",
+                        p.id
+                    ));
+                }
             }
         }
         for p in &config.profiles {
@@ -1089,5 +1245,181 @@ mod tests {
         // Spec §8.4: an emergency sets every fan Systems can set, also those
         // otherwise left to the BIOS.
         assert_eq!(p.get("pwm2"), "255");
+    }
+
+    /// hwmon for everything, Overdrive commands into a log (a sysfs file
+    /// cannot be faked with a plain file: it keeps no state).
+    struct OdRig {
+        inner: Hwmon,
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    const OD_FILE: &str = "OD_FAN_CURVE:\n0: 0C 0%\n1: 0C 0%\n2: 0C 0%\n3: 0C 0%\n4: 0C 0%\nOD_RANGE:\nFAN_CURVE(hotspot temp): 25C 100C\nFAN_CURVE(fan speed): 15% 100%\n";
+    const GPU: &str = "amdgpu:pci/0000:03:00.0:pwm1";
+
+    impl FanBackend for OdRig {
+        fn scan(&mut self) -> Inventory {
+            self.inner.scan()
+        }
+        fn controls(&self, fan: &Fan) -> bool {
+            self.inner.controls(fan)
+        }
+        fn snapshot(&self, fan: &Fan) -> Original {
+            self.inner.snapshot(fan)
+        }
+        fn take(&mut self, fan: &Fan) -> io::Result<()> {
+            self.inner.take(fan)
+        }
+        fn write(&mut self, fan: &Fan, pwm: u8) -> io::Result<()> {
+            self.inner.write(fan, pwm)
+        }
+        fn restore(&mut self, fan: &Fan, original: &Original) -> io::Result<()> {
+            self.inner.restore(fan, original)
+        }
+        fn full(&mut self, fan: &Fan) -> io::Result<()> {
+            self.inner.full(fan)
+        }
+        fn od_read(&self, fan: &Fan) -> Option<amdgpu::OdCurve> {
+            (fan.control == Control::AmdgpuOd)
+                .then(|| amdgpu::parse(OD_FILE))
+                .flatten()
+        }
+        fn od_write(&mut self, _fan: &Fan, commands: &[String]) -> io::Result<()> {
+            self.log.lock().unwrap().extend(commands.iter().cloned());
+            Ok(())
+        }
+    }
+
+    fn od_pc(
+        name: &str,
+    ) -> (
+        Root<OdRig>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        Pc,
+    ) {
+        let mut p = pc(name);
+        let gpu = p
+            .sys
+            .chip_numbered(9, "amdgpu", Some(("pci0000:00/0000:03:00.0", "pci")));
+        gpu.read_only("pwm1", "0")
+            .file("pwm1_enable", "2")
+            .file("fan1_input", "0")
+            .temp(2, 60000, Some("junction"));
+        gpu.device_file("gpu_od/fan_ctrl/fan_curve", OD_FILE);
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let root = Root::new(
+            OdRig {
+                inner: Hwmon::new(&p.sys.root),
+                log: log.clone(),
+            },
+            &p.state,
+        );
+        (root, log, p)
+    }
+
+    fn graph5(points: Value) -> Value {
+        json!({
+            "curves": [{ "id": "gpu", "name": "GPU", "type": "graph", "source": CPU, "points": points }],
+            "profiles": [{ "id": "p", "name": "P", "controls": { GPU: { "mode": "curve", "curve": "gpu" } } }],
+            "profile": "p"
+        })
+    }
+
+    #[test]
+    fn an_amd_card_gets_its_five_points_and_back_its_own_curve() {
+        let (mut root, log, _p) = od_pc("od-curve");
+        root.tick(0.0);
+        assert_eq!(
+            root.status()["fans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["id"] == json!(GPU))
+                .unwrap()["controllable"],
+            json!(true)
+        );
+        root.request(Request::Apply {
+            config: graph5(json!([[30, 20], [50, 35], [65, 50], [80, 75], [95, 100]])),
+        })
+        .unwrap();
+        root.tick(0.25);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["0 30 20", "1 50 35", "2 65 50", "3 80 75", "4 95 100", "c"]
+        );
+        // Nothing new: nothing written.
+        root.tick(0.5);
+        assert_eq!(log.lock().unwrap().len(), 6);
+        // A fixed value becomes a flat curve; BIOS gives the card's back.
+        root.request(Request::Apply { config: json!({ "profiles": [{ "id": "p", "name": "P", "controls": { GPU: { "mode": "fixed", "percent": 60 } } }], "profile": "p" }) }).unwrap();
+        root.tick(0.75);
+        assert_eq!(
+            log.lock().unwrap()[6..],
+            ["0 25 60", "1 43 60", "2 62 60", "3 81 60", "4 100 60", "c"]
+        );
+        root.request(Request::Apply { config: json!({}) }).unwrap();
+        root.tick(1.0);
+        assert_eq!(log.lock().unwrap().last().map(String::as_str), Some("r"));
+    }
+
+    // Edge case 22.
+    #[test]
+    fn what_the_card_cannot_take_is_refused_before_writing() {
+        let (mut root, log, _p) = od_pc("od-refuse");
+        root.tick(0.0);
+        let six = graph5(json!([
+            [30, 20],
+            [40, 30],
+            [50, 35],
+            [65, 50],
+            [80, 75],
+            [95, 100]
+        ]));
+        let err = root.request(Request::Apply { config: six }).unwrap_err();
+        assert!(err.contains("exactly 5"), "{err}");
+        let hot = graph5(json!([[30, 20], [50, 35], [65, 50], [80, 75], [110, 100]]));
+        let err = root.request(Request::Apply { config: hot }).unwrap_err();
+        assert!(err.contains("110"), "{err}");
+        let slow = graph5(json!([[30, 5], [50, 35], [65, 50], [80, 75], [95, 100]]));
+        assert!(root.request(Request::Apply { config: slow }).is_err());
+        root.tick(0.25);
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn emergency_release_and_restore_reach_the_card() {
+        let (mut root, log, p) = od_pc("od-safety");
+        root.tick(0.0);
+        root.request(Request::Apply {
+            config: graph5(json!([[30, 20], [50, 35], [65, 50], [80, 75], [95, 100]])),
+        })
+        .unwrap();
+        root.tick(0.25);
+        p.cpu.temp(1, 97000, Some("Package id 0"));
+        root.tick(0.5);
+        assert_eq!(
+            log.lock().unwrap()[6..],
+            [
+                "0 25 100",
+                "1 43 100",
+                "2 62 100",
+                "3 81 100",
+                "4 100 100",
+                "c"
+            ]
+        );
+        root.request(Request::Release {}).unwrap();
+        assert_eq!(log.lock().unwrap().last().map(String::as_str), Some("r"));
+        // fans-restore after a crash: the card gets its own curve back.
+        log.lock().unwrap().clear();
+        let report = restore_all(
+            &mut OdRig {
+                inner: Hwmon::new(&p.sys.root),
+                log: log.clone(),
+            },
+            &p.state,
+        );
+        assert!(report.is_empty(), "{report:?}");
+        assert!(log.lock().unwrap().contains(&"r".to_string()));
     }
 }

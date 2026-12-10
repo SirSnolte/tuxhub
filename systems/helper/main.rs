@@ -11,7 +11,7 @@ mod rules;
 
 #[cfg(unix)]
 #[path = "../src/fans/base/mod.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 mod base;
 #[cfg(unix)]
 mod fans;

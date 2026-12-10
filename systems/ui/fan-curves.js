@@ -270,9 +270,15 @@ function pointHandle(a, [temp, pct], i, edit) {
   return n;
 }
 
+// A graph used by an AMD card keeps exactly 5 points.
+function usedByCard(id) {
+  return (fan.data?.fans ?? []).some((f) => f.od && fanControl(f).mode === "curve" && fanControl(f).curve === id);
+}
+
 // Graph and linear curves are edited by their points.
 function pointEditor(c, onChange) {
   const graph = c.type === "graph";
+  const card = usedByCard(c.id);
   return {
     points: () => (graph ? c.points : [c.from, c.to]),
     set(points) {
@@ -280,8 +286,8 @@ function pointEditor(c, onChange) {
       else [c.from, c.to] = points;
       onChange();
     },
-    canAdd: graph && c.points.length < 16,
-    canRemove: graph && c.points.length > 2,
+    canAdd: graph && !card && c.points.length < 16,
+    canRemove: graph && !card && c.points.length > 2,
   };
 }
 
@@ -412,6 +418,11 @@ function curveForm(c, save) {
   const parts = [];
   switch (c.type) {
     case "graph": {
+      if (usedByCard(c.id)) {
+        // The card regulates itself: hysteresis and response do not apply.
+        parts.push(el("p", { className: "muted small", textContent: t("fans.od.curve") }), sourceSelect(c, changed));
+        break;
+      }
       const down = el("wa-switch", { checked: c.hysteresis_down_only ?? true }, t("fans.curve.down_only"));
       down.addEventListener("change", () => set("hysteresis_down_only")(down.checked));
       parts.push(sourceSelect(c, changed), el("div", { className: "form-grid" }, ...timing()), down);

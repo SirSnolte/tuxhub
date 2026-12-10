@@ -26,6 +26,8 @@ pub enum Control {
     PwmOnly,
     /// AMD cards with Overdrive: a 5-point curve in `gpu_od/fan_ctrl`.
     AmdgpuOd,
+    /// NVIDIA cards with the proprietary driver, through NVML.
+    Nvml,
     /// Only readable.
     None,
 }

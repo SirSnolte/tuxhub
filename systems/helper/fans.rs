@@ -4,7 +4,7 @@
 //! one JSON request per line. `fans-restore` gives every fan back; systemd
 //! runs it after every end of the service, also after a crash.
 
-use crate::base::backend::Hwmon;
+use crate::base::backend::System;
 use crate::base::root::{MAX_REQUEST, Request, Root, restore_all};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -114,7 +114,7 @@ fn allowed(users: &std::path::Path, uid: u32) -> bool {
 fn handle(
     stream: &UnixStream,
     users: &std::path::Path,
-    root: &Mutex<Root<Hwmon>>,
+    root: &Mutex<Root<System>>,
 ) -> Result<Value, String> {
     peer(stream)
         .filter(|u| allowed(users, *u))
@@ -143,7 +143,7 @@ pub fn run() -> io::Result<()> {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
     }
     std::fs::create_dir_all(&p.state)?;
-    let root = Arc::new(Mutex::new(Root::new(Hwmon::new(&p.sys), &p.state)));
+    let root = Arc::new(Mutex::new(Root::new(System::new(&p.sys), &p.state)));
     let start = Instant::now();
     root.lock().unwrap_or_else(|e| e.into_inner()).tick(0.0);
 
@@ -193,7 +193,7 @@ pub fn run() -> io::Result<()> {
 /// Gives every fan back (`ExecStopPost`).
 pub fn restore() -> io::Result<()> {
     let p = paths();
-    let report = restore_all(&mut Hwmon::new(&p.sys), &p.state);
+    let report = restore_all(&mut System::new(&p.sys), &p.state);
     for line in &report {
         eprintln!("{line}");
     }

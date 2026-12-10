@@ -3,6 +3,7 @@
 //! reading hwmon and the control logic. The helper includes this folder by
 //! path, so nothing here may use other modules of the crate.
 
+pub mod amdgpu;
 pub mod backend;
 pub mod calibrate;
 pub mod config;
@@ -12,6 +13,8 @@ pub(crate) mod fake;
 #[cfg(unix)]
 pub mod hwmon;
 pub mod model;
+#[cfg(unix)]
+pub mod nvml;
 #[cfg(all(test, unix))]
 pub(crate) mod rig;
 pub mod roles;

@@ -432,7 +432,9 @@ function controlCard(f) {
     el("wa-radio", { value: "fixed", appearance: "button", textContent: t("fans.mode.fixed") }),
     el("wa-radio", { value: "bios", appearance: "button", textContent: t(f.device === "gpu" ? "fans.mode.card" : "fans.mode.bios") }),
   );
-  const curves = fanConfig().curves.filter((c) => !(c.type === "follow" && c.fan === f.id));
+  // AMD cards regulate themselves along 5 points (spec §5).
+  const curves = fanConfig().curves.filter((c) => (f.od ? (c.type === "graph" && c.points.length === 5) || c.type === "flat" : !(c.type === "follow" && c.fan === f.id)));
+  if (f.od) body.append(el("p", { className: "muted small", textContent: t("fans.od.hint") }));
   const curve = el("wa-select", { label: t("fans.curve"), value: ctl.curve ?? curves[0]?.id ?? "" }, ...curves.map((c) => el("wa-option", { value: c.id, textContent: `${c.name} (${t(`fans.type.${c.type}`)})` })));
   const fixed = el("wa-slider", { label: t("fans.mode.fixed"), min: 0, max: 100, value: ctl.percent ?? fanOutput(f) ?? 50, withTooltip: true });
   fixed.valueFormatter = (v) => `${v} %`;
@@ -565,7 +567,7 @@ function renderFanDetail() {
   );
   const characteristic = characteristicCard(f);
   const parts = [back, head, el("div", { className: "two-col" }, characteristic, controlCard(f))];
-  if (f.controllable && fanServiceRunning()) parts.push(tuningCard(f));
+  if (f.controllable && fanServiceRunning() && !f.od) parts.push(tuningCard(f));
   parts.push(settingsCard(f));
   box.replaceChildren(...parts);
 }
@@ -609,9 +611,10 @@ function characteristicCard(f) {
   const cal = fan.data?.calibration;
   const measuring = cal?.fan === f.id;
   const queued = cal?.queue?.includes(f.id);
-  const canMeasure = fanServiceRunning() && f.controllable && f.rpm != null && fan.data.state === "control";
+  // AMD cards with Overdrive regulate themselves: nothing to measure.
+  const canMeasure = fanServiceRunning() && f.controllable && !f.od && f.rpm != null && fan.data.state === "control";
   const measure = el("wa-button", { size: "small", appearance: "outlined", disabled: !canMeasure, onclick: () => fanCommand("calibrate", { fans: [f.id] }) }, el("wa-icon", { slot: "start", src: "icons/refresh-cw.svg", ariaHidden: "true" }), t(c ? "fans.char.again" : "fans.char.measure"));
-  const find = el("wa-button", { size: "small", appearance: "plain", disabled: !(fanServiceRunning() && f.controllable) || Boolean(cal), onclick: () => fanCommand("identify", { fan: f.id }) }, t("fans.find"));
+  const find = el("wa-button", { size: "small", appearance: "plain", disabled: !(fanServiceRunning() && f.controllable) || f.od || Boolean(cal), onclick: () => fanCommand("identify", { fan: f.id }) }, t("fans.find"));
   find.title = t("fans.find.help");
   const header = el("div", { slot: "header", className: "wa-split" }, el("strong", { textContent: t("fans.characteristic") }), el("div", { className: "wa-cluster wa-gap-2xs" }, find, measuring ? "" : measure));
   const body = el("div", { className: "wa-stack wa-gap-s" });

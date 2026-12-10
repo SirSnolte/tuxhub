@@ -1084,6 +1084,8 @@ const STRINGS = {
     "fans.bios.point": "Point",
     "fans.bios.temp": "Temperature",
     "fans.bios.speed": "Fan",
+    "fans.od.hint": "The card regulates itself along a curve of 5 points (hotspot temperature). Systems hands it a graph curve with exactly 5 points or a fixed value.",
+    "fans.od.curve": "A graphics card uses this curve: it keeps exactly 5 points and regulates itself on its hotspot, so hysteresis and response time do not apply.",
   },
   de: {
     "nav.label": "Bereiche",
@@ -2166,5 +2168,7 @@ const STRINGS = {
     "fans.bios.point": "Punkt",
     "fans.bios.temp": "Temperatur",
     "fans.bios.speed": "Lüfter",
+    "fans.od.hint": "Die Karte regelt selbst entlang einer Kurve mit 5 Punkten (Hotspot-Temperatur). Systems gibt ihr eine Graph-Kurve mit genau 5 Punkten oder einen festen Wert.",
+    "fans.od.curve": "Eine Grafikkarte nutzt diese Kurve: Sie behält genau 5 Punkte und regelt selbst nach ihrem Hotspot, Hysterese und Ansprechzeit gelten deshalb nicht.",
   },
 };

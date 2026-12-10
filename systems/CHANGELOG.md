@@ -28,6 +28,16 @@ All notable changes are documented in this file. The format follows
   stops and where it starts again, in at most 90 seconds, stopped early when
   it gets hot or the PC is busy. Fans in a group turn the same value into
   the same speed level. "Find" turns one fan up for 5 seconds.
+- Fan setup on Linux with one password dialog: Systems finds out what the
+  mainboard needs, brings the driver along (nct6687d for MSI, the it87 fork
+  for Gigabyte and ASRock), builds it with DKMS, signs it for Secure Boot
+  and shows each step for MokManager. Optimize reports a missing driver
+  after a kernel update and fans that stand.
+- AMD graphics cards with Overdrive get a curve of 5 points; Overdrive is
+  switched on by its own question and can be switched back. NVIDIA cards
+  are controlled through NVML when the driver has it (not tested on real
+  hardware yet).
+- Values for the BIOS when Systems cannot set the fans itself.
 - Fan settings are part of the backup. Older backups without them still
   import; a chosen group that is missing is still an error.
 
