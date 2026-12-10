@@ -192,8 +192,8 @@ pub fn scan(sys: &Path) -> Inventory {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fake::{FakeSys, test_dir};
     use super::*;
-    use crate::fans::fake::{FakeSys, test_dir};
 
     fn ids(inv: &Inventory) -> Vec<&str> {
         inv.fans.iter().map(|f| f.id.as_str()).collect()

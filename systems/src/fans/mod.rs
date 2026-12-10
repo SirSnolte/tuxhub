@@ -5,12 +5,11 @@
 //! Reading hwmon needs no rights, so this part works without the root
 //! service.
 
-pub mod config;
-#[cfg(all(test, unix))]
-pub(crate) mod fake;
+pub mod base;
+
 #[cfg(unix)]
-pub mod hwmon;
-pub mod model;
+pub use base::hwmon;
+pub use base::{config, model};
 
 use crate::config::write_atomic;
 use serde::Serialize;
@@ -159,7 +158,7 @@ impl Fans {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use fake::{FakeSys, test_dir};
+    use base::fake::{FakeSys, test_dir};
 
     #[test]
     fn sources_pick_package_hotspot_water_and_board() {
