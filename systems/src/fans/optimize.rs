@@ -13,7 +13,7 @@
 //! the processor, the other fans the highest of processor and graphics
 //! card). That keeps the test at about 20 minutes.
 
-use super::config::{Config, Control, Curve, CurveKind, Kind, Profile, Source, Tuning};
+use super::config::{Config, Control, Curve, CurveKind, Profile, Source, Tuning};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -119,13 +119,27 @@ pub enum Role {
 }
 
 /// The fans the optimizer works with: groups, then fans on their own.
-pub fn units(config: &Config, controllable: &[String]) -> Vec<Unit> {
+/// `labels`: header names from the driver; a "Pump" or "CPU" header counts
+/// as such until the user sets it otherwise.
+pub fn units(
+    config: &Config,
+    controllable: &[String],
+    labels: &BTreeMap<String, String>,
+) -> Vec<Unit> {
     let mut out: Vec<Unit> = Vec::new();
     let role = |ids: &[String]| {
-        let entries: Vec<_> = ids.iter().filter_map(|i| config.fans.get(i)).collect();
-        if entries.iter().any(|e| e.kind == Kind::Pump) {
+        let hints: Vec<(bool, bool)> = ids
+            .iter()
+            .map(|i| {
+                super::base::engine::hints(
+                    config.fans.get(i),
+                    labels.get(i).map_or("", String::as_str),
+                )
+            })
+            .collect();
+        if hints.iter().any(|h| h.0) {
             Role::Pump
-        } else if entries.iter().any(|e| e.cpu) {
+        } else if hints.iter().any(|h| h.1) {
             Role::Cpu
         } else {
             Role::Case
@@ -219,6 +233,9 @@ pub struct Optimizer {
     pub outcome: Option<Outcome>,
     limits: super::config::Safety,
     to_calibrate: Vec<String>,
+    /// The current level came after one that was too hot: it gets time to
+    /// cool down before it can count as too hot itself.
+    cooling: bool,
 }
 
 /// Mean of the readings of the last `seconds`.
@@ -264,11 +281,12 @@ impl Optimizer {
         request: Request,
         config: &Config,
         controllable: &[String],
+        labels: &BTreeMap<String, String>,
         uncalibrated: Vec<String>,
         now: f64,
     ) -> Result<Self, String> {
         request.validate()?;
-        let units = units(config, controllable);
+        let units = units(config, controllable, labels);
         if units.is_empty() {
             return Err("no fan can be set".into());
         }
@@ -286,6 +304,7 @@ impl Optimizer {
             lift: 0,
             outcome: None,
             limits: config.safety.clamped(),
+            cooling: false,
             to_calibrate: if request.calibrate {
                 uncalibrated
             } else {
@@ -391,7 +410,7 @@ impl Optimizer {
         let temps = lab.temps();
         // At full speed the fans get a minute to bring the heat of the
         // lower levels down; the emergency of the fan service still applies.
-        let settling = matches!(self.phase, Phase::Scenario { level: 100, .. })
+        let settling = matches!(self.phase, Phase::Scenario { level, .. } if level == 100 || self.cooling)
             && now - self.phase_start < HOT_GRACE;
         if self.too_hot(&temps) && !settling {
             match self.phase.clone() {
@@ -404,6 +423,7 @@ impl Optimizer {
                     };
                     self.measured.entry(name).or_default().insert(level, sample);
                     self.advance(lab, name, level);
+                    self.cooling = true;
                 }
                 // The new curves are too weak: steeper, as when they pass
                 // the chosen limit (at most twice).
@@ -471,6 +491,7 @@ impl Optimizer {
                 let sample = steady(&self.window, now, (length / 3.0).max(10.0));
                 self.measured.entry(name).or_default().insert(level, sample);
                 self.advance(lab, name, level);
+                self.cooling = false;
             }
             Phase::Check { round } if elapsed >= CHECK => {
                 let over = [
@@ -761,6 +782,7 @@ mod tests {
     use super::super::base::fake::test_dir;
     use super::super::base::rig::{CPU, FakeRig, GPU, SimFan};
     use super::super::base::root::{Request as RootRequest, Root};
+    use super::super::config::Kind;
     use super::*;
 
     /// The simulated PC behind the fan service, at 4 ticks per second.
@@ -915,7 +937,15 @@ mod tests {
     fn the_result_keeps_the_limits_and_is_quieter_than_before() {
         let (mut lab, config) = lab("opt-run");
         let fans = controllable(&mut lab);
-        let mut opt = Optimizer::new(request(), &config, &fans, Vec::new(), lab.t).unwrap();
+        let mut opt = Optimizer::new(
+            request(),
+            &config,
+            &fans,
+            &BTreeMap::new(),
+            Vec::new(),
+            lab.t,
+        )
+        .unwrap();
         let before = lab.levels.len();
         run(&mut lab, &mut opt);
         assert_eq!(opt.phase, Phase::Done);
@@ -959,7 +989,15 @@ mod tests {
     fn abort_brings_back_the_old_curves_and_makes_no_profile() {
         let (mut lab, config) = lab("opt-abort");
         let fans = controllable(&mut lab);
-        let mut opt = Optimizer::new(request(), &config, &fans, Vec::new(), lab.t).unwrap();
+        let mut opt = Optimizer::new(
+            request(),
+            &config,
+            &fans,
+            &BTreeMap::new(),
+            Vec::new(),
+            lab.t,
+        )
+        .unwrap();
         for _ in 0..(400 * 4) {
             opt.step(&mut lab);
             lab.tick();
@@ -992,6 +1030,7 @@ mod tests {
             },
             &config,
             &fans,
+            &BTreeMap::new(),
             Vec::new(),
             lab.t,
         )
@@ -1022,6 +1061,7 @@ mod tests {
             },
             &config,
             &fans,
+            &BTreeMap::new(),
             Vec::new(),
             lab.t,
         )
@@ -1039,12 +1079,128 @@ mod tests {
         assert!(out.after.temps["cpu_peak"] <= 78.0, "{:?}", out.after.temps);
     }
 
+    /// A lab with fixed temperatures, to test the steps exactly.
+    struct ScriptLab {
+        t: f64,
+        level: u8,
+        since: f64,
+        both: bool,
+    }
+
+    impl Lab for ScriptLab {
+        fn now(&self) -> f64 {
+            self.t
+        }
+        fn temps(&mut self) -> BTreeMap<&'static str, f64> {
+            // Under combined load: 30 % too hot; 60 % hot for 20 s from the
+            // level before, then fine; 100 % cool.
+            let cpu = match (self.both, self.level) {
+                (true, 30) => 80.0,
+                (true, 60) if self.t - self.since < 20.0 => 80.0,
+                (true, 60) => 70.0,
+                (true, _) => 60.0,
+                _ => 50.0,
+            };
+            [("cpu", cpu), ("gpu", 50.0)].into()
+        }
+        fn hold(&mut self, levels: &BTreeMap<String, u8>) -> Result<(), String> {
+            let l = levels.values().copied().min().unwrap_or(100);
+            if l != self.level {
+                self.level = l;
+                self.since = self.t;
+            }
+            Ok(())
+        }
+        fn release(&mut self) {
+            self.level = 100;
+        }
+        fn load(&mut self, cpu: bool, gpu: bool) {
+            self.both = cpu && gpu;
+        }
+        fn noise(&mut self) -> Option<f64> {
+            None
+        }
+        fn try_config(&mut self, _config: &Config) -> Result<(), String> {
+            Ok(())
+        }
+        fn calibrate(&mut self, _fans: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+        fn calibrating(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// After a level that was too hot, the next one first gets time to
+    /// cool down, so it is really measured and not skipped for the heat of
+    /// the one before.
+    #[test]
+    fn the_next_level_gets_time_to_cool_down() {
+        let mut config = Config::default();
+        config.safety.cpu = 80.0; // the test stops at 75 °C
+        let mut lab = ScriptLab {
+            t: 0.0,
+            level: 100,
+            since: 0.0,
+            both: false,
+        };
+        let mut opt = Optimizer::new(
+            Request {
+                cpu_max: 78.0,
+                gpu_max: 95.0,
+                ..request()
+            },
+            &config,
+            &[fan(1, 0.0)],
+            &BTreeMap::new(),
+            Vec::new(),
+            0.0,
+        )
+        .unwrap();
+        while opt.running() && lab.t < 5000.0 {
+            opt.step(&mut lab);
+            lab.t += 1.0;
+        }
+        let both = &opt.measured["both"];
+        assert_eq!(both[&30].temps["cpu"], 80.0, "30 % counts as too hot");
+        assert_eq!(
+            both[&60].temps["cpu"], 70.0,
+            "60 % is measured after the heat is gone"
+        );
+        assert_eq!(opt.phase, Phase::Done, "{:?}", opt.phase);
+    }
+
+    #[test]
+    fn header_names_give_the_roles() {
+        let labels: BTreeMap<String, String> = [
+            (fan(1, 0.0), "CPU Fan".to_string()),
+            (fan(2, 0.0), "Pump Fan".to_string()),
+            (fan(3, 0.0), "System Fan #1".to_string()),
+        ]
+        .into();
+        let u = units(
+            &Config::default(),
+            &[fan(1, 0.0), fan(2, 0.0), fan(3, 0.0)],
+            &labels,
+        );
+        let roles: Vec<_> = u.iter().map(|u| u.role).collect();
+        assert_eq!(roles, [Role::Cpu, Role::Pump, Role::Case]);
+    }
+
     #[test]
     fn too_hot_even_at_full_speed_still_stops() {
         let (mut lab, config) = lab("opt-hopeless");
         lab.rig.with(|s| s.ambient = 75.0);
         let fans = controllable(&mut lab);
-        let mut opt = Optimizer::new(request(), &config, &fans, Vec::new(), lab.t).unwrap();
+        let mut opt = Optimizer::new(
+            request(),
+            &config,
+            &fans,
+            &BTreeMap::new(),
+            Vec::new(),
+            lab.t,
+        )
+        .unwrap();
         run(&mut lab, &mut opt);
         assert_eq!(
             opt.phase,
@@ -1059,7 +1215,15 @@ mod tests {
     fn it_stops_before_an_emergency() {
         let (mut lab, config) = lab("opt-hot");
         let fans = controllable(&mut lab);
-        let mut opt = Optimizer::new(request(), &config, &fans, Vec::new(), lab.t).unwrap();
+        let mut opt = Optimizer::new(
+            request(),
+            &config,
+            &fans,
+            &BTreeMap::new(),
+            Vec::new(),
+            lab.t,
+        )
+        .unwrap();
         opt.step(&mut lab);
         lab.rig.with(|s| s.cpu = 91.0);
         opt.step(&mut lab);
@@ -1082,7 +1246,9 @@ mod tests {
             .is_err()
         );
         let config = Config::default();
-        assert!(Optimizer::new(request(), &config, &[], Vec::new(), 0.0).is_err());
+        assert!(
+            Optimizer::new(request(), &config, &[], &BTreeMap::new(), Vec::new(), 0.0).is_err()
+        );
         let mut c = Config::default();
         c.groups.push(super::super::config::Group {
             id: "front".into(),
@@ -1103,7 +1269,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        let u = units(&c, &[fan(1, 0.0), fan(2, 0.0), fan(3, 0.0)]);
+        let u = units(
+            &c,
+            &[fan(1, 0.0), fan(2, 0.0), fan(3, 0.0)],
+            &BTreeMap::new(),
+        );
         let summary: Vec<_> = u.iter().map(|u| (u.key.as_str(), u.role)).collect();
         assert_eq!(
             summary,

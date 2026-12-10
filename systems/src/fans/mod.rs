@@ -543,6 +543,15 @@ pub fn optimize_start(
         .filter(|f| f["controllable"] == json!(true) && f["od"] != json!(true))
         .filter_map(|f| f["id"].as_str().map(str::to_string))
         .collect();
+    let labels: std::collections::BTreeMap<String, String> = fans
+        .iter()
+        .filter_map(|f| {
+            Some((
+                f["id"].as_str()?.to_string(),
+                f["header"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
     let uncalibrated: Vec<String> = fans
         .iter()
         .filter(|f| controllable.iter().any(|c| f["id"] == json!(c)))
@@ -560,6 +569,7 @@ pub fn optimize_start(
         request,
         config,
         &controllable,
+        &labels,
         uncalibrated,
         optimize::Lab::now(&lab),
     )?;

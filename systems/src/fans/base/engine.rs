@@ -35,6 +35,21 @@ pub struct FanInput {
     pub rpm: Option<u32>,
     /// Output the chip has right now, in percent.
     pub current: Option<u8>,
+    /// Name of the header from the driver (`CPU Fan`, `Pump Fan`): without
+    /// an own setting a pump header is a pump and a CPU header cools the
+    /// processor.
+    pub label: String,
+}
+
+/// Pump and processor fan: the user's setting, else what the header says.
+pub fn hints(entry: Option<&super::config::FanEntry>, label: &str) -> (bool, bool) {
+    match entry {
+        Some(e) => (e.kind == Kind::Pump, e.cpu),
+        None => {
+            let l = label.to_ascii_lowercase();
+            (l.contains("pump"), l.contains("cpu"))
+        }
+    }
 }
 
 /// Sensors that stand for processor, graphics card and water.
@@ -409,14 +424,14 @@ impl Engine {
 
         for fan in input.fans {
             let entry = config.fans.get(&fan.id).cloned().unwrap_or_default();
-            let pump = entry.kind == Kind::Pump;
+            let (pump, cpu) = hints(config.fans.get(&fan.id), &fan.label);
             let group = entry
                 .group
                 .as_ref()
                 .and_then(|g| config.groups.iter().find(|x| &x.id == g));
             let key = group.map_or_else(|| fan.id.clone(), |g| group_key(&g.id));
             let tuning = group.map_or(entry.tuning, |g| g.tuning);
-            let may_stop = !entry.cpu || entry.off_confirmed;
+            let may_stop = !cpu || entry.off_confirmed;
             let control = profile
                 .and_then(|p| p.controls.get(&key).or(p.others.as_ref()))
                 .cloned()
@@ -683,6 +698,7 @@ mod tests {
                         tach: true,
                         rpm: Some(800),
                         current: Some(40),
+                        label: String::new(),
                     })
                     .collect(),
                 roles: Roles {
@@ -1330,5 +1346,46 @@ mod tests {
         c.curves[0].kind = CurveKind::Flat { percent: 30 };
         rig.engine.jump(FAN);
         assert_eq!(rig.tick(&c).percent(FAN), Some(30));
+    }
+
+    // A header the driver calls "Pump" is a pump until the user says
+    // otherwise: its floor applies without an own setting.
+    #[test]
+    fn a_pump_header_keeps_its_floor_without_an_own_setting() {
+        const PUMP: &str = "nct6687:platform/nct6687.2592:pwm2x";
+        let mut c = config(
+            Curve {
+                id: "cpu".into(),
+                name: "F".into(),
+                kind: CurveKind::Flat { percent: 10 },
+            },
+            &[(PUMP, curve_control())],
+        );
+        c.fans.remove(PUMP);
+        let mut rig = Rig::new(&[PUMP]);
+        rig.fans[0].label = "Pump Fan".into();
+        assert_eq!(rig.run(&c, 4.0).percent(PUMP), Some(60));
+        // Marked as a fan by the user: no floor (the default minimum, 20 %).
+        c.fans.insert(
+            PUMP.into(),
+            FanEntry {
+                kind: Kind::Fan,
+                ..FanEntry::default()
+            },
+        );
+        assert_eq!(rig.run(&c, 10.0).percent(PUMP), Some(20));
+    }
+
+    #[test]
+    fn header_names_give_pump_and_processor_until_the_user_decides() {
+        assert_eq!(hints(None, "Pump Fan"), (true, false));
+        assert_eq!(hints(None, "CPU_OPT"), (false, true));
+        assert_eq!(hints(None, "System Fan #1"), (false, false));
+        let user = FanEntry {
+            kind: Kind::Fan,
+            cpu: false,
+            ..FanEntry::default()
+        };
+        assert_eq!(hints(Some(&user), "Pump Fan"), (false, false));
     }
 }

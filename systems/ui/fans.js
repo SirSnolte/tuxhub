@@ -36,8 +36,13 @@ function fanConfig() {
   return fan.data?.config ?? { fans: {}, groups: [], curves: [], profiles: [], profile: "", safety: {} };
 }
 
+// The own setting; without one, what the header name says (like the fan
+// service: "Pump" is a pump, "CPU" cools the processor).
 function fanEntry(id) {
-  return fanConfig().fans[id] ?? { kind: "fan", cpu: false, off_confirmed: false, tuning: { ...TUNING_DEFAULT } };
+  const own = fanConfig().fans[id];
+  if (own) return own;
+  const header = (fan.data?.fans ?? []).find((f) => f.id === id)?.header?.toLowerCase() ?? "";
+  return { kind: header.includes("pump") ? "pump" : "fan", cpu: header.includes("cpu"), off_confirmed: false, tuning: { ...TUNING_DEFAULT } };
 }
 
 function activeProfile() {

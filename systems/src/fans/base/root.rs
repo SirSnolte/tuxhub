@@ -464,10 +464,12 @@ impl<B: FanBackend> Root<B> {
     }
 
     fn pump_floor(&self, fan: &str) -> Option<u8> {
-        let pump = match self.config.fans.get(fan) {
-            Some(e) => e.kind == super::config::Kind::Pump,
-            None => self.inventory.fan(fan).is_some_and(|f| f.pump),
-        };
+        let label = self
+            .inventory
+            .fan(fan)
+            .map(|f| f.header.clone())
+            .unwrap_or_default();
+        let (pump, _) = super::engine::hints(self.config.fans.get(fan), &label);
         pump.then(|| self.config.safety.clamped().pump_floor)
     }
 
@@ -570,6 +572,7 @@ impl<B: FanBackend> Root<B> {
                 tach: f.rpm.is_some(),
                 rpm: f.rpm,
                 current: f.percent,
+                label: f.header.clone(),
             })
             .collect();
         let mut holds: BTreeMap<String, u8> = self
