@@ -97,6 +97,8 @@ pub struct Detected {
     pub ppfeaturemask: Option<u64>,
     /// The mask is set on the kernel command line.
     pub ppfeaturemask_cmdline: Option<u64>,
+    /// The unit that loads Systems' own driver at start is there.
+    pub driver_unit: bool,
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -136,6 +138,9 @@ pub fn detect(root: &Path) -> Detected {
             .split_whitespace()
             .find_map(|a| a.strip_prefix("amdgpu.ppfeaturemask="))
             .and_then(hex),
+        driver_unit: root
+            .join("etc/systemd/system/tuxhub-systems-fans-driver.service")
+            .exists(),
     }
 }
 
@@ -157,24 +162,35 @@ pub enum Plan {
 
 /// What the mainboard needs, from the table and what is visible.
 pub fn plan(d: &Detected, inv: &Inventory) -> Plan {
-    let board_fans = inv
-        .fans
-        .iter()
-        .filter(|f| matches!(f.device, Device::Board | Device::Cooler));
-    if board_fans.clone().any(|f| {
-        matches!(
-            f.control,
-            super::model::Control::Pwm | super::model::Control::PwmOnly
-        )
-    }) {
-        return Plan::Nothing;
-    }
     let vendor = d.vendor.to_lowercase();
-    let Some(board) = table()
+    let board = table()
         .boards
         .into_iter()
-        .find(|b| vendor.contains(&b.vendor.to_lowercase()))
-    else {
+        .find(|b| vendor.contains(&b.vendor.to_lowercase()));
+    let settable: Vec<_> = inv
+        .fans
+        .iter()
+        .filter(|f| matches!(f.device, Device::Board | Device::Cooler))
+        .filter(|f| {
+            matches!(
+                f.control,
+                super::model::Control::Pwm | super::model::Control::PwmOnly
+            )
+        })
+        .collect();
+    if !settable.is_empty() {
+        // Systems' own driver runs without the unit that loads it at start:
+        // the driver step puts the unit back.
+        let own = board.as_ref().is_some_and(|b| {
+            settable
+                .iter()
+                .any(|f| f.id.split(':').next() == Some(b.module.as_str()))
+        });
+        if !(own && !d.driver_unit && !d.immutable) {
+            return Plan::Nothing;
+        }
+    }
+    let Some(board) = board else {
         return Plan::Unknown;
     };
     if d.immutable {
@@ -504,6 +520,39 @@ mod tests {
         assert!(
             matches!(plan(&silverblue, &empty), Plan::Immutable { board } if board.driver == "it87")
         );
+    }
+
+    // Systems' own driver runs, but the unit that loads it at start is
+    // missing (removed by hand, or set up by an older version): the driver
+    // step runs again and puts it back. With the unit there is nothing to do.
+    #[test]
+    fn the_own_driver_without_its_unit_is_set_up_again() {
+        let root = test_dir("setup-plan-unit");
+        let mut sys = FakeSys::new(&root.join("sys"));
+        sys.chip("nct6687", Some(("platform/nct6687.2592", "platform")))
+            .fan(1, 900, 100, 5);
+        let mut msi = Detected {
+            vendor: "Micro-Star International Co., Ltd.".into(),
+            ..Detected::default()
+        };
+        assert!(
+            matches!(plan(&msi, &hwmon::scan(&sys.root)), Plan::Driver { board } if board.driver == "nct6687d")
+        );
+        msi.driver_unit = true;
+        assert_eq!(plan(&msi, &hwmon::scan(&sys.root)), Plan::Nothing);
+    }
+
+    #[test]
+    fn detect_sees_the_driver_unit() {
+        let root = test_dir("setup-detect-unit");
+        assert!(!detect(&root).driver_unit);
+        std::fs::create_dir_all(root.join("etc/systemd/system")).unwrap();
+        std::fs::write(
+            root.join("etc/systemd/system/tuxhub-systems-fans-driver.service"),
+            "",
+        )
+        .unwrap();
+        assert!(detect(&root).driver_unit);
     }
 
     #[test]
