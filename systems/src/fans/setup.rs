@@ -322,6 +322,10 @@ if [ -f "$R/var/lib/tuxhub-systems-fans/setup.json" ]; then
     mokutil --generate-hash="$(cat)" > "$hash" && mokutil --delete "$R/var/lib/dkms/mok.pub" --hash-file "$hash" || true
     rm -f "$hash"
   fi
+  # The key Systems made goes too; a key of DKMS or of the user stays.
+  if [ -f "$R/var/lib/dkms/mok.pub" ] && openssl x509 -inform DER -in "$R/var/lib/dkms/mok.pub" -noout -subject 2>/dev/null | grep -q "tuxhub Systems kernel modules"; then
+    rm -f "$R/var/lib/dkms/mok.key" "$R/var/lib/dkms/mok.pub"
+  fi
 fi
 "#;
 
@@ -651,10 +655,11 @@ mod tests {
             for c in ["dnf", "dkms", "modprobe", "grubby", "systemctl"] {
                 stub(c, "");
             }
-            // Like the real one: writes the key and the certificate.
+            // Like the real one: writes the key and the certificate, and
+            // `x509 -subject` names the subject (here: the file's text).
             stub(
                 "openssl",
-                "while [ $# -gt 0 ]; do case \"$1\" in -keyout|-out) shift; : > \"$1\";; esac; shift; done",
+                "while [ $# -gt 0 ]; do case \"$1\" in -keyout|-out) shift; : > \"$1\";; -in) shift; echo \"subject=CN=$(cat \"$1\")\";; esac; shift; done",
             );
             stub("uname", "echo 7.3.8-300.fc45.x86_64");
             stub(
@@ -967,5 +972,29 @@ mod tests {
         );
         assert!(s.calls().contains("mokutil --delete"), "{}", s.calls());
         assert!(s.calls().contains("mokutil --generate-hash=87654321"));
+    }
+
+    #[test]
+    fn removal_deletes_the_own_signing_key_but_not_a_foreign_one() {
+        for (subject, gone) in [
+            ("tuxhub Systems kernel modules", true),
+            ("DKMS module signing key", false),
+        ] {
+            let s = Stubs::new("script-remove-key", true, true);
+            std::fs::create_dir_all(s.root.join("var/lib/tuxhub-systems-fans")).unwrap();
+            std::fs::write(s.root.join("var/lib/tuxhub-systems-fans/setup.json"), "{}").unwrap();
+            std::fs::create_dir_all(s.root.join("var/lib/dkms")).unwrap();
+            std::fs::write(s.root.join("var/lib/dkms/mok.pub"), subject).unwrap();
+            std::fs::write(s.root.join("var/lib/dkms/mok.key"), "secret").unwrap();
+            let (ok, _) = s.run(DRIVER_REMOVE, &[], b"87654321");
+            assert!(ok);
+            for f in ["mok.pub", "mok.key"] {
+                assert_eq!(
+                    !s.root.join("var/lib/dkms").join(f).exists(),
+                    gone,
+                    "{subject}: {f}"
+                );
+            }
+        }
     }
 }
