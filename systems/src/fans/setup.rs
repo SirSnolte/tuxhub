@@ -95,7 +95,8 @@ pub struct Detected {
     pub kernel: String,
     /// `amdgpu.ppfeaturemask` now, if an AMD card is driven by amdgpu.
     pub ppfeaturemask: Option<u64>,
-    /// The mask is set on the kernel command line.
+    /// The mask on the kernel command line of the next start (what
+    /// grubby wrote), else of this one.
     pub ppfeaturemask_cmdline: Option<u64>,
     /// The unit that loads Systems' own driver at start is there.
     pub driver_unit: bool,
@@ -125,7 +126,20 @@ pub fn detect(root: &Path) -> Detected {
         })
         .and_then(|e| std::fs::read(e.path()).ok())
         .and_then(|b| b.get(4).map(|v| *v == 1));
-    let cmdline = read(&root.join("proc/cmdline")).unwrap_or_default();
+    // The command line of the next start: Fedora keeps it in
+    // /etc/kernel/cmdline, GRUB elsewhere in /etc/default/grub.
+    let cmdline = read(&root.join("etc/kernel/cmdline"))
+        .or_else(|| {
+            read(&root.join("etc/default/grub"))?.lines().find_map(|l| {
+                Some(
+                    l.strip_prefix("GRUB_CMDLINE_LINUX=")?
+                        .trim_matches('"')
+                        .to_string(),
+                )
+            })
+        })
+        .or_else(|| read(&root.join("proc/cmdline")))
+        .unwrap_or_default();
     Detected {
         vendor: dmi("board_vendor"),
         board: dmi("board_name"),
@@ -479,6 +493,44 @@ mod tests {
         assert_eq!(d.ppfeaturemask, Some(0xfff7bfff));
         assert_eq!(d.ppfeaturemask_cmdline, None);
         assert_eq!(overdrive_mask(0xfff7bfff), "0xfff7ffff");
+    }
+
+    // After "Overdrive on" the mask waits for the next start: grubby wrote
+    // it to /etc/kernel/cmdline (or /etc/default/grub), not /proc/cmdline.
+    // Until the restart the tab asks for one.
+    #[test]
+    fn overdrive_waits_for_a_restart_after_it_was_set() {
+        let root = test_dir("setup-od-next");
+        // The fake sysfs first: it starts from an empty folder.
+        let mut sys = FakeSys::new(&root.join("sys"));
+        sys.chip("amdgpu", Some(("pci/0000:03:00.0", "pci")))
+            .fan(1, 900, 100, 5);
+        let inv = hwmon::scan(&sys.root);
+        let module = root.join("sys/module/amdgpu/parameters");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("ppfeaturemask"), "0xfff7bfff\n").unwrap();
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        std::fs::write(root.join("proc/cmdline"), "BOOT_IMAGE=x rhgb quiet\n").unwrap();
+        assert_eq!(detect(&root).ppfeaturemask, Some(0xfff7bfff));
+        let od = |d: &Detected| status(d, &inv, None, None)["overdrive"]["pending"].clone();
+        assert_eq!(od(&detect(&root)), json!(false));
+        // Fedora: /etc/kernel/cmdline.
+        std::fs::create_dir_all(root.join("etc/kernel")).unwrap();
+        std::fs::write(
+            root.join("etc/kernel/cmdline"),
+            "root=UUID=x ro quiet amdgpu.ppfeaturemask=0xfff7ffff\n",
+        )
+        .unwrap();
+        assert_eq!(od(&detect(&root)), json!(true));
+        // Others: GRUB_CMDLINE_LINUX in /etc/default/grub.
+        std::fs::remove_file(root.join("etc/kernel/cmdline")).unwrap();
+        std::fs::create_dir_all(root.join("etc/default")).unwrap();
+        std::fs::write(
+            root.join("etc/default/grub"),
+            "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX=\"rhgb quiet amdgpu.ppfeaturemask=0xfff7ffff\"\n",
+        )
+        .unwrap();
+        assert_eq!(od(&detect(&root)), json!(true));
     }
 
     #[test]
