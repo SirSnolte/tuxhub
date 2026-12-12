@@ -16,10 +16,14 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Stdio;
+use tauri::AppHandle;
+#[cfg(unix)]
+use tauri::Manager;
 use tauri::ipc::Channel;
+#[cfg(unix)]
 use tauri::utils::config::BundleType;
+#[cfg(unix)]
 use tauri::utils::platform::bundle_type;
-use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::UpdaterExt;
 #[cfg(unix)]
 use tokio::process::Command;
