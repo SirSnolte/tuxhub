@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy, type Component } from "svelte";
+  import { onDestroy, type Component, type Snippet } from "svelte";
+  import PageShell from "./PageShell.svelte";
   import {
     api,
     errText,
@@ -31,7 +32,21 @@
     onclosed,
     actions = $bindable([]),
     acting = $bindable(false),
-  }: { tool: Tool; onclosed: () => void; actions?: Action[]; acting?: boolean } = $props();
+    bar,
+    notes,
+    extra,
+  }: {
+    tool: Tool;
+    onclosed: () => void;
+    actions?: Action[];
+    acting?: boolean;
+    /** Buttons of the tool page for the tab bar. */
+    bar?: Snippet;
+    /** Notices of the tool page, shown first below the tab bar. */
+    notes?: Snippet;
+    /** Shown after the settings. */
+    extra?: Snippet;
+  } = $props();
 
   const id = $derived(tool.entry.id);
   const name = $derived(tool.entry.name);
@@ -70,9 +85,16 @@
     }
   }
 
-  function ontabshow(e: Event) {
-    if (e.target !== e.currentTarget) return;
-    const name = (e as CustomEvent<{ name: string }>).detail.name;
+  /** One tab per section; a single section or no settings: one tab named like the tool. */
+  const shellTabs = $derived(
+    tabs.length > 1
+      ? tabs.map((section) => ({ id: section.id, label: section.label, icon: iconFor(section.icon, SECTION_ICONS) }))
+      : [{ id: "main", label: name }],
+  );
+  const shown = $derived(tabs.length > 1 ? (tabs.find((x) => x.id === activeTab) ?? tabs[0]) : null);
+
+  function selectTab(name: string) {
+    if (tabs.length < 2) return;
     activeTab = name;
     try {
       localStorage.setItem(tabKey, name);
@@ -476,78 +498,76 @@
   </div>
 {/snippet}
 
-{#if unreachable}
-  <wa-callout variant="neutral">
-    <div class="callout">
-      <span>{t("live.unreachable", { name })}</span>
-      <wa-button size="s" appearance="outlined" onclick={load}>{t("common.retry")}</wa-button>
-    </div>
-  </wa-callout>
-{:else if loading && !schema}
-  <wa-card aria-busy="true">
-    <span class="wa-visually-hidden">{t("live.loading", { name })}</span>
-    <div class="loading">
-      {#each { length: 4 }, i (i)}
-        <wa-skeleton effect="sheen"></wa-skeleton>
-      {/each}
-    </div>
-  </wa-card>
-{:else if failure}
-  <wa-callout variant="danger">
-    <div class="callout">
-      <span>{errorText(failure)}</span>
-      <wa-button size="s" appearance="outlined" onclick={load}>{t("common.retry")}</wa-button>
-    </div>
-  </wa-callout>
-{:else if status && !status.protocol_ok}
-  <wa-callout variant="warning">
-    <strong>{t("live.protocol", { name })}</strong>
-    <p>{t("live.protocolHint", { name })}</p>
-  </wa-callout>
-{:else if menuView && status}
+{#if !unreachable && !(loading && !schema) && !failure && !(status && !status.protocol_ok) && menuView && status}
   {@const Menu = menuView.component}
-  <Menu {id} call={(method, params) => api.liveCall(id, method, params)} initial={menuView.initial} {status} {onclosed} />
-{:else if schema}
-  {#if menuMissing}
-    <wa-callout variant="neutral">{t("live.menuUpdate", { name })}</wa-callout>
-  {/if}
-  {#if schema.invalid.length}
-    <wa-callout variant="warning">
-      <p>{t("live.invalid", { count: schema.invalid.length, name })}</p>
-      <wa-details summary={t("live.invalidDetails")} appearance="plain">
-        <ul class="invalid-list">
-          {#each schema.invalid as entry, i (i)}
-            <li><code>{entry.key}</code>: {entry.reason}</li>
+  <Menu
+    {id}
+    call={(method, params) => api.liveCall(id, method, params)}
+    initial={menuView.initial}
+    {status}
+    {onclosed}
+    {bar}
+    {notes}
+    {extra}
+  />
+{:else}
+  <PageShell tabs={shellTabs} active={shown?.id ?? "main"} label={name} onselect={selectTab} {bar}>
+    {@render notes?.()}
+    {#if unreachable}
+      <wa-callout variant="neutral">
+        <div class="callout">
+          <span>{t("live.unreachable", { name })}</span>
+          <wa-button size="s" appearance="outlined" onclick={load}>{t("common.retry")}</wa-button>
+        </div>
+      </wa-callout>
+    {:else if loading && !schema}
+      <wa-card aria-busy="true">
+        <span class="wa-visually-hidden">{t("live.loading", { name })}</span>
+        <div class="loading">
+          {#each { length: 4 }, i (i)}
+            <wa-skeleton effect="sheen"></wa-skeleton>
           {/each}
-        </ul>
-      </wa-details>
-    </wa-callout>
-  {/if}
+        </div>
+      </wa-card>
+    {:else if failure}
+      <wa-callout variant="danger">
+        <div class="callout">
+          <span>{errorText(failure)}</span>
+          <wa-button size="s" appearance="outlined" onclick={load}>{t("common.retry")}</wa-button>
+        </div>
+      </wa-callout>
+    {:else if status && !status.protocol_ok}
+      <wa-callout variant="warning">
+        <strong>{t("live.protocol", { name })}</strong>
+        <p>{t("live.protocolHint", { name })}</p>
+      </wa-callout>
+    {:else if schema}
+      {#if menuMissing}
+        <wa-callout variant="neutral">{t("live.menuUpdate", { name })}</wa-callout>
+      {/if}
+      {#if schema.invalid.length}
+        <wa-callout variant="warning">
+          <p>{t("live.invalid", { count: schema.invalid.length, name })}</p>
+          <wa-details summary={t("live.invalidDetails")} appearance="plain">
+            <ul class="invalid-list">
+              {#each schema.invalid as entry, i (i)}
+                <li><code>{entry.key}</code>: {entry.reason}</li>
+              {/each}
+            </ul>
+          </wa-details>
+        </wa-callout>
+      {/if}
 
-  {#if !tabs.length}
-    <wa-card><p class="muted">{t("live.empty", { name })}</p></wa-card>
-  {:else if tabs.length === 1}
-    {@render sectionBody(tabs[0], true)}
-  {:else}
-    <!-- One tab per section; on a narrow window the tabs scroll instead of
-         wrapping. -->
-    <wa-tab-group active={activeTab ?? tabs[0].id} onwa-tab-show={ontabshow}>
-      {#each tabs as section (section.id)}
-        {@const Icon = iconFor(section.icon, SECTION_ICONS)}
-        <wa-tab slot="nav" panel={section.id}>
-          <span class="tab">
-            {#if Icon}<Icon size={16} aria-hidden="true" />{/if}
-            {section.label}
-          </span>
-        </wa-tab>
-      {/each}
-      {#each tabs as section (section.id)}
-        <wa-tab-panel name={section.id}>
-          {@render sectionBody(section, false)}
-        </wa-tab-panel>
-      {/each}
-    </wa-tab-group>
-  {/if}
+      {#if !tabs.length}
+        <wa-card><p class="muted">{t("live.empty", { name })}</p></wa-card>
+      {:else if tabs.length === 1}
+        {@render sectionBody(tabs[0], true)}
+      {:else if shown}
+        {@render sectionBody(shown, false)}
+      {/if}
+    {/if}
+    {@render extra?.()}
+  </PageShell>
 {/if}
 
 <wa-dialog
@@ -625,15 +645,6 @@
   }
   .description {
     margin: 0;
-  }
-  .tab {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--wa-space-2xs);
-    white-space: nowrap;
-  }
-  wa-tab-panel::part(base) {
-    padding-block: var(--wa-space-m) 0;
   }
   .advanced:not(.alone) {
     margin-top: var(--wa-space-2xs);

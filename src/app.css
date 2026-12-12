@@ -64,15 +64,3 @@ wa-button svg,
 wa-tag svg {
   flex: none;
 }
-
-/* Page header shared by the main views. */
-.page-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--wa-space-l);
-  flex-wrap: wrap;
-}
-.page-head p {
-  margin-top: var(--wa-space-2xs);
-}

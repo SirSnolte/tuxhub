@@ -4,6 +4,23 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.16.0] - 2026-12-12
+
+### Changed
+
+- Every page of the hub has the layout of the tools (reference: Systems): a
+  centred column of at most 960 px with the same margins, and the tabs in a
+  bar that stays at the top while the page scrolls. This covers the
+  Workshop, Settings, Restore, the Fliq menu, the generic settings page of
+  live apps and the page of every other app (GIF Color Changer,
+  StreamController and the apps tuxhub took over). Tools with their own page
+  keep the full width and centre themselves.
+- Settings are split into the tabs General, Backup, Hotkeys and Developer;
+  the version line moved to the end of the page.
+- The page of an app without its own interface has the tabs `<app>` and
+  About (the README). The buttons to start or update an app sit in the tab
+  bar, notices right below it, and the installed version at the end.
+
 ## [0.15.1] - 2026-12-12
 
 ### Fixed

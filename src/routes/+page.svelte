@@ -249,7 +249,7 @@
     </button>
   </nav>
 
-  <main class:tool={view.kind === "tool"} class:home={view.kind === "workshop"}>
+  <main>
     <SelfUpdate />
     {#if view.kind === "workshop"}
       <Workshop onopen={open} onchanged={refresh} />
@@ -593,16 +593,13 @@
   .spacer {
     flex: 1;
   }
+  /* Each view sets its own margins: the hub's pages in PageShell, a tool's
+     frame in ToolPage. */
   main {
     display: flex;
     flex-direction: column;
-    padding: var(--tuxhub-page-margin);
     overflow-y: auto;
     background: var(--wa-color-surface-lowered);
-  }
-  /* The main page's toolbar sticks to the top edge. */
-  main.home {
-    padding-top: 0;
   }
   .toasts {
     position: fixed;
@@ -768,13 +765,6 @@
     }
     .row .nav {
       padding-inline-end: var(--wa-space-2xs);
-    }
-    main,
-    main.tool {
-      padding: var(--wa-space-m);
-    }
-    main.home {
-      padding-top: 0;
     }
   }
   @media (prefers-reduced-motion: reduce) {

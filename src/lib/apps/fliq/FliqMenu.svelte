@@ -11,10 +11,11 @@
   import CalendarPage from "./CalendarPage.svelte";
   import GeneralPage from "./GeneralPage.svelte";
   import AboutPage from "./AboutPage.svelte";
+  import PageShell from "../../PageShell.svelte";
 
   // tuxhub's own menu for Fliq: the content of Fliq's styling window in the hub's tabs. Fliq
   // only provides the socket (`settings.*`); every change goes out at once with `settings.set`.
-  let { id, call, initial, status, onclosed }: MenuProps = $props();
+  let { id, call, initial, status, onclosed, bar, notes, extra }: MenuProps = $props();
 
   // svelte-ignore state_referenced_locally
   const store = new FliqStore(call, onclosed);
@@ -42,9 +43,10 @@
 
   let active = $state(storedTab());
 
-  function ontabshow(e: Event) {
-    if (e.target !== e.currentTarget) return;
-    active = (e as CustomEvent<{ name: string }>).detail.name;
+  const tabs = $derived(TABS.map((tab) => ({ id: tab.id, label: t(`fliq.tab.${tab.id}` as Key), icon: tab.icon })));
+
+  function select(tab: string) {
+    active = tab;
     try {
       localStorage.setItem(TAB_KEY, active);
     } catch {
@@ -74,7 +76,8 @@
   );
 </script>
 
-<div class="fliq">
+<PageShell {tabs} {active} label="Fliq" onselect={select} {bar}>
+  {@render notes?.()}
   {#if notice}
     <wa-callout variant={store.notice?.kind === "refused" ? "danger" : "warning"} role="status">
       <div class="notice">
@@ -84,31 +87,17 @@
     </wa-callout>
   {/if}
 
-  <wa-tab-group {active} onwa-tab-show={ontabshow}>
-    {#each TABS as tab (tab.id)}
-      <wa-tab slot="nav" panel={tab.id}>
-        <span class="tab"><tab.icon size={16} aria-hidden="true" />{t(`fliq.tab.${tab.id}` as Key)}</span>
-      </wa-tab>
-    {/each}
-    <wa-tab-panel name="layout">
-      {#if active === "layout"}<LayoutEditor {store} />{/if}
-    </wa-tab-panel>
-    <wa-tab-panel name="time"><TimePage {store} /></wa-tab-panel>
-    <wa-tab-panel name="weather"><WeatherPage {store} /></wa-tab-panel>
-    <wa-tab-panel name="calendar"><CalendarPage {store} /></wa-tab-panel>
-    <wa-tab-panel name="general"><GeneralPage {store} /></wa-tab-panel>
-    <wa-tab-panel name="about"><AboutPage version={store.version || status.version || ""} /></wa-tab-panel>
-  </wa-tab-group>
-</div>
+  {#if active === "layout"}<section><LayoutEditor {store} /></section>{/if}
+  <section hidden={active !== "time"}><TimePage {store} /></section>
+  <section hidden={active !== "weather"}><WeatherPage {store} /></section>
+  <section hidden={active !== "calendar"}><CalendarPage {store} /></section>
+  <section hidden={active !== "general"}><GeneralPage {store} /></section>
+  <section hidden={active !== "about"}><AboutPage version={store.version || status.version || ""} /></section>
+  {@render extra?.()}
+</PageShell>
 
 <style>
-  .fliq {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--wa-space-m);
-    min-width: 0;
-  }
-  wa-tab-group {
+  section {
     min-width: 0;
   }
   .notice {
@@ -117,14 +106,5 @@
     justify-content: space-between;
     gap: var(--wa-space-s);
     flex-wrap: wrap;
-  }
-  .tab {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--wa-space-2xs);
-    white-space: nowrap;
-  }
-  wa-tab-panel::part(base) {
-    padding-inline: 0;
   }
 </style>

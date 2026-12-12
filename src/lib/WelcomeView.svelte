@@ -27,7 +27,7 @@
     gap: var(--wa-space-m);
     max-width: 34rem;
     margin: auto;
-    padding-block: var(--wa-space-2xl);
+    padding: var(--wa-space-2xl) var(--tuxhub-page-margin);
     text-align: center;
   }
   h1 {

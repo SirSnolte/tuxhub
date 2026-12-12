@@ -437,6 +437,7 @@ const en = {
   "hub.hotkeysUnassigned": "Not assigned",
   "hub.hotkeysConfigure": "Configure hotkeys…",
   "hub.dev": "Developer mode: link a local tool",
+  "hub.tab.dev": "Developer",
   "hub.devHint":
     "Select a folder that contains a tuxhub.toml with an id and a name. tuxhub uses the folder directly, which is convenient while developing a tool.",
   "hub.devLink": "Link",
@@ -1152,6 +1153,7 @@ const de: Record<Key, string> = {
   "hub.hotkeysUnassigned": "Nicht belegt",
   "hub.hotkeysConfigure": "Hotkeys festlegen…",
   "hub.dev": "Entwicklermodus: lokales Tool verknüpfen",
+  "hub.tab.dev": "Entwickler",
   "hub.devHint":
     "Ordner mit einer tuxhub.toml (inklusive id und name). tuxhub verwendet den Ordner direkt, praktisch während der Entwicklung eines Tools.",
   "hub.devLink": "Verknüpfen",
