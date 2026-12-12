@@ -9,7 +9,7 @@
 
 id = "systems"
 name = "Systems"
-version = "0.5.1"
+version = "0.5.2"
 description = "Monitors and controls your PC: programs, hardware, drives and automations."
 icon = "assets/icon.svg"
 
