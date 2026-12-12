@@ -748,7 +748,10 @@ mod tests {
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
-            child.stdin.take().unwrap().write_all(stdin).unwrap();
+            // A script that never reads its input may exit before the write.
+            if let Err(e) = child.stdin.take().unwrap().write_all(stdin) {
+                assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+            }
             let out = child.wait_with_output().unwrap();
             (
                 out.status.success(),
