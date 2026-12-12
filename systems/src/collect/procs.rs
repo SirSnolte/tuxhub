@@ -175,6 +175,10 @@ pub struct Tracker {
     cleaned: Instant,
     cores: f64,
     own_uid: Option<String>,
+    /// Processor time (CPU milliseconds) of the processes read at the last
+    /// scan, and when. sysinfo's own load stays 0 for a process that had
+    /// used no processor time at its first reading.
+    times: HashMap<u32, (u64, Instant)>,
     /// What tells the known processes apart, and how often it was read.
     #[cfg(unix)]
     known: HashMap<u32, (Proc, u8)>,
@@ -204,6 +208,7 @@ impl Tracker {
             cleaned: Instant::now(),
             cores,
             own_uid: own_uid(),
+            times: HashMap::new(),
             #[cfg(unix)]
             known: HashMap::new(),
         }
@@ -246,6 +251,7 @@ impl Tracker {
             self.sys
                 .refresh_processes_specifics(ProcessesToUpdate::Some(&values_for), true, kind);
         }
+        let mut times = HashMap::with_capacity(values_for.len());
         for p in &mut procs {
             let Some(s) = self.sys.process(Pid::from_u32(p.pid)) else {
                 continue;
@@ -254,7 +260,20 @@ impl Tracker {
                 continue;
             }
             let disk = s.disk_usage();
-            p.cpu = f64::from(s.cpu_usage()) / self.cores;
+            let time = s.accumulated_cpu_time();
+            p.cpu = match self.times.get(&p.pid) {
+                Some(&(before, at)) => {
+                    let ms = now.duration_since(at).as_secs_f64() * 1000.0;
+                    let used = time.saturating_sub(before) as f64;
+                    if ms > 0.0 {
+                        (used / ms * 100.0 / self.cores).min(100.0)
+                    } else {
+                        0.0
+                    }
+                }
+                None => 0.0,
+            };
+            times.insert(p.pid, (time, now));
             p.memory = s.memory();
             p.read = disk.read_bytes as f64 / elapsed;
             p.write = disk.written_bytes as f64 / elapsed;
@@ -263,6 +282,7 @@ impl Tracker {
                 p.gpu_memory = s.gpu_memory();
             }
         }
+        self.times = times;
         procs
     }
 
@@ -485,6 +505,31 @@ mod tests {
         let cpu = procs.iter().find(|p| p.pid == me).unwrap().cpu;
         assert!(cpu > 0.0 && cpu <= 101.0, "{cpu} % on {cores} cores");
         assert_eq!(t.cores, cores);
+    }
+
+    /// A process that had used no processor time yet at the first scan
+    /// still gets its load at the second one.
+    #[cfg(unix)]
+    #[test]
+    fn load_of_a_process_that_started_idle() {
+        // The shell sleeps first, then counts with builtins only, so the
+        // load is its own and not that of child processes.
+        let mut child = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "sleep 0.3; i=0; while [ $i -lt 100000000 ]; do i=$((i+1)); done",
+            ])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut t = Tracker::new();
+        t.scan(&[pid], false);
+        std::thread::sleep(std::time::Duration::from_millis(1300));
+        let procs = t.scan(&[pid], false);
+        let _ = child.kill();
+        let _ = child.wait();
+        let cpu = procs.iter().find(|p| p.pid == pid).unwrap().cpu;
+        assert!(cpu > 0.0 && cpu <= 101.0, "{cpu} %");
     }
 
     /// Edge cases 2 and 3.

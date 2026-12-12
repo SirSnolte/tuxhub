@@ -4,6 +4,14 @@ All notable changes are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- A program that had used no processor time when Systems first saw it, such
+  as one that just started, showed 0 % load until it was seen anew. The load
+  is now worked out from the processor time between two readings.
+
 ## [0.5.1] - 2026-12-12
 
 ### Changed
