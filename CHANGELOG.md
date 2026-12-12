@@ -4,6 +4,13 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.15.1] - 2026-12-12
+
+### Fixed
+
+- Flatpak apps from OCI registries, such as Fedora's, no longer show as an
+  update forever. Updates from these remotes count only with a new version.
+
 ## [0.15.0] - 2026-12-08
 
 ### Added
