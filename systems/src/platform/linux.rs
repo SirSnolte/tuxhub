@@ -7,7 +7,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 
 pub type Stream = UnixStream;
 pub type Listener = UnixListener;
@@ -181,19 +181,83 @@ impl ExitWatch {
 /// Opens an `https://` link in the browser.
 pub fn open_url(url: &str) {
     if url.starts_with("https://") {
-        open_link(url);
+        let _ = open_link(url);
     }
 }
 
-/// Opens a link of any kind; only for links Systems builds itself.
-pub fn open_link(url: &str) {
-    if let Ok(mut child) = Command::new("xdg-open").arg(url).spawn() {
-        std::thread::spawn(move || child.wait());
-    }
+/// Variables of the desktop session. A service that systemd started has
+/// none of them, and without them a file manager cannot show a window.
+const SESSION: [&str; 7] = [
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+];
+
+/// The session variables of `systemctl --user show-environment` that this
+/// process lacks.
+pub(crate) fn session_vars(text: &str, own: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, v)| SESSION.contains(k) && !v.is_empty() && !own(k))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
-/// Shows a file in the file manager, selected in its folder.
-pub fn show_file(path: &std::path::Path) {
+fn session_env() -> Vec<(String, String)> {
+    let text = match std::env::var("TUXHUB_SYSTEMS_TEST_SESSION_ENV") {
+        Ok(t) if testing() => t,
+        _ => Command::new("systemctl")
+            .args(["--user", "show-environment"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default(),
+    };
+    session_vars(&text, |k| std::env::var_os(k).is_some())
+}
+
+fn testing() -> bool {
+    std::env::var_os("TUXHUB_SYSTEMS_TEST_HELPER").is_some()
+}
+
+/// Opens a link of any kind; only for links Systems builds itself. Says so
+/// when no program could open it.
+pub fn open_link(url: &str) -> Result<(), String> {
+    // Tests never open windows; they may name a program that stands in.
+    let opener = match std::env::var("TUXHUB_SYSTEMS_TEST_OPENER") {
+        Ok(o) if testing() => o,
+        _ if testing() => return Ok(()),
+        _ => "xdg-open".into(),
+    };
+    let mut child = Command::new(&opener)
+        .arg(url)
+        .envs(session_env())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "xdg-open is missing, so Systems cannot open anything".to_string())?;
+    // xdg-open ends once the program runs; when nothing can open the link,
+    // it ends at once with an error.
+    for _ in 0..30 {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(_)) => return Err(format!("no program could open {url}")),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// `file://` address of a path.
+pub(crate) fn file_uri(path: &std::path::Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut uri = String::from("file://");
     for b in path.as_os_str().as_bytes() {
@@ -203,27 +267,46 @@ pub fn show_file(path: &std::path::Path) {
             b => uri.push_str(&format!("%{b:02X}")),
         }
     }
-    let folder = path.parent().map(std::path::Path::to_path_buf);
-    // The file manager may have to start first.
+    uri
+}
+
+/// Asks the file manager of the desktop over D-Bus. It runs in the session
+/// and so has its display, unlike this service. False if there is none.
+fn file_manager(path: &std::path::Path, select: bool) -> bool {
+    let uri = file_uri(path);
+    let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let shown = zbus::block_on(async {
             let name = "org.freedesktop.FileManager1";
             let conn = zbus::Connection::session().await?;
-            conn.call_method(
-                Some(name),
-                "/org/freedesktop/FileManager1",
-                Some(name),
-                "ShowItems",
-                &(vec![uri], ""),
-            )
-            .await
+            let method = if select { "ShowItems" } else { "ShowFolders" };
+            let path = "/org/freedesktop/FileManager1";
+            conn.call_method(Some(name), path, Some(name), method, &(vec![uri], ""))
+                .await
         });
-        if shown.is_err()
-            && let Some(folder) = folder.as_deref().and_then(std::path::Path::to_str)
-        {
-            open_link(folder);
-        }
+        let _ = tx.send(shown.is_ok());
     });
+    // A file manager that has to start first answers later: it got it.
+    rx.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap_or(true)
+}
+
+/// Shows a folder, or a file selected in its folder, in the file manager.
+pub fn show_in_files(path: &std::path::Path, select: bool) -> Result<(), String> {
+    let stand_in = testing() && std::env::var_os("TUXHUB_SYSTEMS_TEST_OPENER").is_some();
+    if !testing() && file_manager(path, select) {
+        return Ok(());
+    }
+    let folder = if select {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    if !stand_in && testing() {
+        return Ok(());
+    }
+    let text = folder.to_str().ok_or("this folder cannot be opened")?;
+    open_link(text).map_err(|_| format!("no file manager could open {text}"))
 }
 
 /// Language of the desktop session, "de" or "en".
@@ -279,4 +362,21 @@ pub fn check_private_dir(dir: &Path) -> bool {
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    #[test]
+    fn missing_session_variables_come_from_systemd() {
+        let text = "HOME=/home/a\nWAYLAND_DISPLAY=wayland-1\nDISPLAY=:0\nXDG_CURRENT_DESKTOP=KDE\nXAUTHORITY=\n";
+        let vars = session_vars(text, |k| k == "DISPLAY");
+        let keys: Vec<&str> = vars.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"]);
+        assert_eq!(
+            file_uri(std::path::Path::new("/a b/ä")),
+            "file:///a%20b/%C3%A4"
+        );
+    }
 }

@@ -297,8 +297,29 @@ pub fn remove() -> Result<(), String> {
 pub fn setup_script() -> String {
     format!(
         "{SETUP}{}",
-        crate::fans::setup::DRIVER_SCRIPT.replace("@ROOT@", "")
+        crate::fans::setup::driver_script().replace("@ROOT@", "")
     )
+}
+
+/// Asks MokManager again to confirm the signing key (one password dialog).
+/// Returns `reboot`, or `enrolled` when it is confirmed already.
+#[cfg(unix)]
+pub fn mok_request(password: &str) -> Result<String, String> {
+    let out = as_root(
+        &crate::fans::setup::mok_request_script(""),
+        &[],
+        password.as_bytes(),
+    );
+    let text = match &out {
+        Ok(t) | Err((t, _)) => t.clone(),
+    };
+    let state = text.lines().rev().find_map(|l| l.strip_prefix("state="));
+    match (state, out) {
+        (Some(s), Ok(_)) => Ok(s.to_string()),
+        (Some(s), Err(_)) => Err(s.to_string()),
+        (None, Err((_, e))) => Err(e),
+        (None, Ok(_)) => Err("failed".into()),
+    }
 }
 
 /// Script of the removal: driver, signing key, Overdrive, helper.
@@ -309,7 +330,7 @@ pub fn remove_script() -> String {
         .replace("set -eu\n", "");
     format!(
         "{}\n(set -- off; {overdrive}) || true\n{REMOVE_HELPER}",
-        crate::fans::setup::DRIVER_REMOVE.replace("@ROOT@", "")
+        crate::fans::setup::driver_remove_script().replace("@ROOT@", "")
     )
 }
 

@@ -26,6 +26,7 @@ pub(crate) mod optimize;
 pub mod paths;
 pub mod platform;
 pub mod programs;
+pub mod progress;
 #[cfg(unix)]
 pub mod redirect;
 pub(crate) mod runner;

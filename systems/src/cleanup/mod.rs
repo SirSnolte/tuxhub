@@ -97,6 +97,8 @@ struct Shared {
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
     clients: Clients,
+    /// Also told about the progress (Optimize).
+    hook: Option<Arc<dyn Fn(f64) + Send + Sync>>,
 }
 
 impl Shared {
@@ -112,6 +114,9 @@ impl Shared {
     }
 
     fn progress(&self, share: f64) {
+        if let Some(hook) = &self.hook {
+            hook(share);
+        }
         let mut s = self.lock();
         s.progress = share.clamp(0.0, 0.99);
         // Some jobs report thousands of steps per second.
@@ -148,6 +153,7 @@ impl Cleanup {
                 state: Arc::default(),
                 stop: Arc::default(),
                 clients,
+                hook: None,
             },
         }
     }
@@ -234,13 +240,10 @@ impl Cleanup {
                     None => number.and_then(|n| a.entry(n)?.1.path),
                 };
                 let path = path.ok_or_else(|| live::on_field("id", "unknown entry"))?;
-                // A file is shown in its folder, never started.
-                let dir = if path.is_dir() {
-                    Some(path.as_path())
-                } else {
-                    path.parent()
-                };
-                crate::folders::open(dir.unwrap_or(&path))?;
+                // The file manager may take a moment; the analysis is free.
+                drop(s);
+                // A file is shown selected in its folder, never started.
+                crate::folders::show(&path)?;
                 Ok(json!(true))
             }
             "systems.cleanup.uninstall" => self.uninstall(params),
@@ -545,13 +548,13 @@ impl Cleanup {
         match item.kind {
             Kind::Steam(app) => {
                 if !testing() {
-                    crate::platform::open_link(&format!("steam://uninstall/{app}"));
+                    crate::platform::open_link(&format!("steam://uninstall/{app}"))?;
                 }
                 Ok(json!({ "opened": true }))
             }
             Kind::Installed => {
                 if !testing() {
-                    crate::platform::open_link("ms-settings:appsfeatures");
+                    crate::platform::open_link("ms-settings:appsfeatures")?;
                 }
                 Ok(json!({ "opened": true }))
             }
@@ -1339,10 +1342,15 @@ impl Quick {
         self.items.iter().filter(free).filter_map(|i| i.size).sum()
     }
 
-    pub fn free(self, clients: &Clients) -> Result<(), String> {
+    pub fn free(
+        self,
+        clients: &Clients,
+        progress: Arc<dyn Fn(f64) + Send + Sync>,
+    ) -> Result<(), String> {
         let safe = self.items.into_iter().filter(|i| i.group == "safe");
         let chosen: Vec<(usize, Item)> = safe.enumerate().collect();
-        let shared = Cleanup::new(clients.clone()).shared.clone();
+        let mut shared = Cleanup::new(clients.clone()).shared.clone();
+        shared.hook = Some(progress);
         shared.stop.store(false, Ordering::Relaxed);
         remove(&self.mount, &chosen, Vec::new(), &shared);
         Ok(())

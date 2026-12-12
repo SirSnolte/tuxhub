@@ -195,23 +195,15 @@ pub fn show(path: &Path) -> Result<(), String> {
     if !path.is_absolute() || !path.exists() {
         return Err("this file no longer exists".into());
     }
-    if std::env::var_os("TUXHUB_SYSTEMS_TEST_HELPER").is_none() {
-        crate::platform::show_file(path);
-    }
-    Ok(())
+    crate::platform::show_in_files(path, true)
 }
 
-/// Shows a folder in the file manager.
+/// Shows a folder in the file manager. Fails visibly when none answers.
 pub fn open(path: &Path) -> Result<(), String> {
     if !path.is_absolute() || !path.is_dir() {
         return Err("this folder no longer exists".into());
     }
-    // Tests do not open windows.
-    if std::env::var_os("TUXHUB_SYSTEMS_TEST_HELPER").is_none() {
-        let text = path.to_str().ok_or("this folder cannot be opened")?;
-        crate::platform::open_link(text.strip_prefix(r"\\?\").unwrap_or(text));
-    }
-    Ok(())
+    crate::platform::show_in_files(path, false)
 }
 
 #[cfg(test)]

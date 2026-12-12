@@ -4,6 +4,32 @@ All notable changes are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-12
+
+### Added
+
+- Optimize shows its progress: one bar for the whole run with the step, the
+  percentage and the time left, and for the running step what it does right
+  now, such as "Downloading 21 of 50: firefox". Read from Flatpak,
+  PackageKit and DNF.
+- Fans: a missed confirmation of the signing key is recognized, and the
+  confirmation can be requested again with one password dialog.
+
+### Changed
+
+- MokManager waits without a time limit for the confirmation of the key, as
+  many monitors show a picture only after its 10 seconds. A small unit sets
+  the usual 10 seconds again once nothing waits any more; removing Systems
+  does the same.
+- Clearer texts on the Optimize page: what each point is, what a step does
+  and what stays.
+
+### Fixed
+
+- "Open folder" did nothing when the service was started by systemd, which
+  gives it no access to the desktop session. Folders open through the file
+  manager of the desktop now, and a folder that cannot be opened says so.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

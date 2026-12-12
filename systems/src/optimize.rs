@@ -4,11 +4,13 @@
 
 use crate::cleanup::Quick;
 use crate::live::{Failure, on_field};
+use crate::progress::Activity;
 use crate::service::Clients;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// One line of the page.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -52,6 +54,15 @@ struct State {
     /// What the last run did: `done`, or why not.
     results: BTreeMap<String, String>,
     quick: Option<Quick>,
+    /// The points of the running job in their order, and when the job and
+    /// its current point started (ms), for the progress and the time left.
+    steps: Vec<String>,
+    started: Option<i64>,
+    step_started: Option<i64>,
+    /// What the current point is doing right now.
+    activity: Option<Activity>,
+    /// When the interfaces heard about the activity last.
+    told: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -82,7 +93,26 @@ impl Optimize {
     }
 
     fn step(&self, id: &str) {
-        self.lock().step = Some(id.into());
+        let mut s = self.lock();
+        s.step = Some(id.into());
+        s.step_started = Some(crate::collect::now_ms());
+        s.activity = None;
+        drop(s);
+        self.tell();
+    }
+
+    /// What the current point does now. Programs print many lines a
+    /// second; the interfaces hear of it at most three times a second.
+    fn report(&self, a: Activity) {
+        let mut s = self.lock();
+        s.activity = Some(a);
+        if s.told
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+        {
+            return;
+        }
+        s.told = Some(Instant::now());
+        drop(s);
         self.tell();
     }
 
@@ -93,6 +123,9 @@ impl Optimize {
                 Ok(json!({
                     "job": s.job, "step": s.step, "points": s.points,
                     "checked": s.checked, "results": s.results,
+                    "steps": s.steps, "started": s.started,
+                    "step_started": s.step_started, "activity": s.activity,
+                    "now": crate::collect::now_ms(),
                 }))
             }
             "systems.optimize.check" => {
@@ -113,7 +146,11 @@ impl Optimize {
                 if chosen.is_empty() || chosen.len() != ids.len() {
                     return Err(on_field("ids", "unknown point, check again"));
                 }
-                self.lock().results.clear();
+                {
+                    let mut s = self.lock();
+                    s.results.clear();
+                    s.steps = chosen.iter().map(|p| p.id.clone()).collect();
+                }
                 self.start("run", move |me| {
                     me.run(&chosen);
                     me.check();
@@ -155,8 +192,9 @@ impl Optimize {
                         kind: "release-start",
                         ..Point::default()
                     };
+                    me.lock().steps = vec![p.id.clone()];
                     me.step(&p.id);
-                    let results = os::as_root(&[&p]);
+                    let results = os::as_root(&[&p], &|_, a| me.report(a));
                     me.lock().results.extend(results);
                 })
             }
@@ -175,6 +213,10 @@ impl Optimize {
                 return Err("another check or action is running".into());
             }
             s.job = Some(job);
+            s.started = Some(crate::collect::now_ms());
+            if job == "check" {
+                s.steps.clear();
+            }
         }
         self.tell();
         let me = self.clone();
@@ -182,6 +224,8 @@ impl Optimize {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&me)));
             let mut s = me.lock();
             (s.job, s.step) = (None, None);
+            (s.started, s.step_started, s.activity) = (None, None, None);
+            s.steps.clear();
             drop(s);
             me.tell();
         });
@@ -238,20 +282,35 @@ impl Optimize {
             let result = if p.kind == "caches" {
                 self.step(&p.id);
                 let quick = self.lock().quick.take();
-                quick.map_or(Err("failed".into()), |q| q.free(&self.clients))
+                let me = self.clone();
+                let hook = Arc::new(move |share: f64| {
+                    me.report(Activity {
+                        share: Some(share),
+                        ..Activity::new("clean")
+                    });
+                });
+                quick.map_or(Err("failed".into()), |q| q.free(&self.clients, hook))
             } else if os::needs_root(p) {
                 root.push(p);
                 continue;
             } else {
                 self.step(&p.id);
-                os::act(p)
+                os::act(p, &|a| self.report(a))
             };
             let text = result.err().unwrap_or_else(|| "done".into());
             self.lock().results.insert(p.id.clone(), text);
         }
         if let Some(first) = root.first() {
             self.step(&first.id);
-            let results = os::as_root(&root);
+            let results = os::as_root(&root, &|n, a| {
+                // The script says when it begins the next point.
+                if let Some(p) = root.get(n)
+                    && self.lock().step.as_deref() != Some(p.id.as_str())
+                {
+                    self.step(&p.id);
+                }
+                self.report(a);
+            });
             self.lock().results.extend(results);
         }
     }
@@ -262,7 +321,7 @@ mod os {
     use super::*;
     use crate::cleanup::run;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     const UPOWER: [&str; 3] = [
         "org.freedesktop.UPower.PowerProfiles",
@@ -633,12 +692,43 @@ mod os {
             .map_err(|_| "failed".into())
     }
 
-    pub fn act(p: &Point) -> Result<(), String> {
+    /// Runs a program and tells what it is doing from its lines.
+    fn watched(
+        program: &str,
+        args: &[&str],
+        seconds: u64,
+        mut read: impl FnMut(&str),
+    ) -> Result<(), String> {
+        let mut cmd = Command::new(program);
+        cmd.args(args);
+        match crate::progress::run_lines(&mut cmd, b"", seconds, |l| read(l)) {
+            Ok((true, ..)) => Ok(()),
+            _ => Err("failed".into()),
+        }
+    }
+
+    pub fn act(p: &Point, report: &dyn Fn(Activity)) -> Result<(), String> {
         match p.kind {
-            "flatpak" => quiet("flatpak", &["update", "-y", "--noninteractive"], 3600),
+            "flatpak" => {
+                report(Activity::new("prepare"));
+                let args = ["update", "-y", "--noninteractive"];
+                watched("flatpak", &args, 3600, |l| {
+                    if let Some(a) = crate::progress::flatpak(l) {
+                        report(a);
+                    }
+                })
+            }
             // Installed at the next restart, like the desktop does it.
             "system" => {
-                quiet("pkcon", &["-p", "-y", "--only-download", "update"], 7200)?;
+                let mut now = Activity::new("prepare");
+                report(now.clone());
+                let args = ["-p", "-y", "--only-download", "update"];
+                watched("pkcon", &args, 7200, |l| {
+                    if crate::progress::pkcon(l, &mut now) {
+                        report(now.clone());
+                    }
+                })?;
+                report(Activity::new("prepare"));
                 quiet("pkcon", &["-p", "offline-trigger"], 120)
             }
             "autostart" => p.list.iter().try_for_each(|f| set_autostart(f, false)),
@@ -671,6 +761,7 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 say() { if [ "$2" = 0 ]; then echo "done $1"; else echo "${3:-failed} $1"; fi; }
 while [ $# -gt 1 ]; do
   n=$1 what=$2 name=$3; shift 3
+  echo "begin $n $what"
   case $what in
     reset) systemctl reset-failed -- "$name" >&2; say "$n" $?;;
     restart) systemctl restart -- "$name" >&2; sleep 3; systemctl is-active --quiet -- "$name"; say "$n" $? still-failing;;
@@ -719,7 +810,26 @@ done
         }
     }
 
-    pub fn as_root(points: &[&Point]) -> BTreeMap<String, String> {
+    /// What a line of the script or its programs says about the progress.
+    pub fn activity(line: &str, now: &mut (usize, &'static str)) -> Option<(usize, Activity)> {
+        if let Some(rest) = line.strip_prefix("begin ") {
+            let (n, what) = rest.split_once(' ')?;
+            now.0 = n.parse().ok()?;
+            now.1 = match what {
+                "release" => "download",
+                "remove" | "packages" | "journal" | "snaps" | "coredumps" => "clean",
+                "reinstall" => "install",
+                _ => "work",
+            };
+            return Some((now.0, Activity::new(now.1)));
+        }
+        crate::progress::dnf(line, now.1).map(|a| (now.0, a))
+    }
+
+    pub fn as_root(
+        points: &[&Point],
+        report: &dyn Fn(usize, Activity),
+    ) -> BTreeMap<String, String> {
         let mut args = vec!["/bin/sh".to_string(), "-c".into(), script(), "sh".into()];
         for (n, p) in points.iter().enumerate() {
             let (what, names) = orders(p);
@@ -727,16 +837,20 @@ done
                 args.extend([n.to_string(), what.into(), name]);
             }
         }
-        let out = Command::new("/usr/bin/pkexec")
-            .args(&args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
+        let mut cmd = Command::new("/usr/bin/pkexec");
+        cmd.args(&args);
+        let mut now = (0, "work");
+        let out = crate::progress::run_lines(&mut cmd, b"", 4 * 3600, |l| {
+            if let Some((n, a)) = activity(l, &mut now) {
+                report(n, a);
+            }
+        });
         let (code, text) = match out {
-            Ok(o) => (
-                o.status.code(),
-                String::from_utf8_lossy(&o.stdout).into_owned(),
-            ),
+            Ok((_, code, stdout)) => {
+                // Only the answers of the script; "begin" says the order.
+                let answers = stdout.lines().filter(|l| !l.starts_with("begin "));
+                (code, answers.collect::<Vec<_>>().join("\n"))
+            }
             Err(_) => (None, String::new()),
         };
         // 126 and 127: the dialog was closed, or the password was wrong.
@@ -924,11 +1038,14 @@ mod os {
         false
     }
 
-    pub fn act(_p: &Point) -> Result<(), String> {
+    pub fn act(_p: &Point, _report: &dyn Fn(Activity)) -> Result<(), String> {
         Err("failed".into())
     }
 
-    pub fn as_root(_points: &[&Point]) -> BTreeMap<String, String> {
+    pub fn as_root(
+        _points: &[&Point],
+        _report: &dyn Fn(usize, Activity),
+    ) -> BTreeMap<String, String> {
         BTreeMap::new()
     }
 
@@ -951,7 +1068,7 @@ mod os {
     pub fn open(kind: &str) -> Result<(), String> {
         let page = PAGES.iter().find(|p| p.1 == kind).ok_or("unknown page")?;
         if !testing() {
-            crate::platform::open_link(page.2);
+            crate::platform::open_link(page.2)?;
         }
         Ok(())
     }
@@ -964,6 +1081,34 @@ mod os {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A run says its steps, the current one, when they began and what the
+    /// current one does; the interfaces hear of it at most three times a second.
+    #[test]
+    fn a_run_tells_its_progress() {
+        let o = Optimize::new(Clients::default());
+        {
+            let mut s = o.lock();
+            s.steps = vec!["flatpak".into(), "system".into()];
+            s.job = Some("run");
+            s.started = Some(1);
+        }
+        o.step("system");
+        o.report(Activity {
+            share: Some(0.5),
+            n: Some(3),
+            of: Some(6),
+            ..Activity::new("download")
+        });
+        // Too soon for the interfaces, but kept for the next look.
+        o.report(Activity::new("install"));
+        let r = o.request("systems.optimize.result", &Value::Null).unwrap();
+        assert_eq!(r["steps"], json!(["flatpak", "system"]));
+        assert_eq!((&r["step"], &r["started"]), (&json!("system"), &json!(1)));
+        assert!(r["step_started"].as_i64().is_some_and(|t| t > 1));
+        assert_eq!(r["activity"]["key"], json!("install"));
+        assert!(r["now"].as_i64().is_some());
+    }
 
     #[test]
     fn updates_are_read_from_the_package_tool() {
@@ -1045,7 +1190,19 @@ mod tests {
         };
         assert!(sh(&["-n", "-c", &text]).status.success());
         let out = sh(&["-c", &text, "sh", "0", "nothing", "$(echo bad)"]);
-        assert!(out.status.success() && out.stdout.is_empty());
+        // Only the line that names the step; the argument is never run.
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "begin 0 nothing\n");
+    }
+
+    #[test]
+    fn the_script_tells_which_step_runs() {
+        let mut now = (0, "work");
+        let (n, a) = os::activity("begin 2 release", &mut now).unwrap();
+        assert_eq!((n, a.key), (2, "download"));
+        let (n, a) = os::activity("[ 5/50] kernel-7.4.0 100% | 9 MiB/s", &mut now).unwrap();
+        assert_eq!((n, a.key, a.n, a.of), (2, "download", Some(5), Some(50)));
+        assert_eq!(os::activity("done 2", &mut now), None);
     }
 
     #[test]

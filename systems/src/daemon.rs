@@ -1218,6 +1218,16 @@ impl Service {
                 Ok(config)
             }
             "systems.fans.setup.status" => Ok(self.fans.setup_status(&self.roots.config)),
+            "systems.fans.setup.mok" => {
+                // The password dialog can take a while.
+                let clients = self.clients.clone();
+                let config = self.roots.config.clone();
+                std::thread::spawn(move || {
+                    let result = crate::fans::request_mok(&config);
+                    clients.notify("fans-changed", json!({ "failed": result.err() }));
+                });
+                Ok(json!(true))
+            }
             "systems.fans.setup.run" | "systems.fans.overdrive" => {
                 // The password dialog can take a while.
                 let clients = self.clients.clone();

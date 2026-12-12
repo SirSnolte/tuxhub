@@ -728,6 +728,17 @@ async function setupFans() {
   }
 }
 
+// A missed confirmation is asked for again; MokManager then waits.
+async function requestMok() {
+  try {
+    await tuxhub.call("systems.fans.setup.mok");
+    fan.setup = { ...(fan.setup ?? {}), busy: true };
+    renderFans(true);
+  } catch (e) {
+    showError(e);
+  }
+}
+
 async function loadSetup() {
   try {
     fan.setup = await tuxhub.call("systems.fans.setup.status");
@@ -754,13 +765,23 @@ function setupCards() {
     el("wa-card", { className: "setup-card" }, el("div", { className: "wa-stack wa-gap-s" }, el("div", { className: "wa-cluster wa-gap-xs" }, el("wa-icon", { src: `icons/${icon}.svg`, ariaHidden: "true" }), el("strong", { textContent: title })), ...body));
   const where = [s.detected?.vendor, s.detected?.board].filter(Boolean).join(" · ");
 
-  if (state === "reboot") {
+  if (state === "reboot" && s.mok === "missed") {
+    out.push(
+      card(
+        "lock",
+        t("fans.setup.missed.title"),
+        el("p", { className: "small", textContent: t("fans.setup.missed.text") }),
+        el("div", {}, button(s.busy ? "fans.setup.busy" : "fans.setup.missed.again", requestMok)),
+      ),
+    );
+  } else if (state === "reboot" && s.mok === "enrolled") {
+    out.push(card("lock", t("fans.setup.enrolled.title"), el("p", { className: "small", textContent: t("fans.setup.enrolled.text") })));
+  } else if (state === "reboot") {
     out.push(
       card(
         "lock",
         t("fans.setup.reboot.title"),
         el("p", { className: "small", textContent: t("fans.setup.reboot.text") }),
-        callout("warning", "triangle-alert", t("fans.setup.reboot.hurry")),
         el(
           "ol",
           { className: "steps-list small" },
@@ -770,6 +791,8 @@ function setupCards() {
           step(4, t("fans.setup.reboot.4")),
         ),
         s.mok_password ? el("div", { className: "mok-password" }, el("span", { className: "muted small", textContent: t("fans.setup.password") }), el("strong", { textContent: s.mok_password })) : "",
+        el("p", { className: "muted small", textContent: t("fans.setup.reboot.nopicture") }),
+        el("div", {}, button(s.busy ? "fans.setup.busy" : "fans.setup.missed.again", requestMok, "neutral")),
       ),
     );
   } else if (state === "missing" || state?.startsWith("failed")) {

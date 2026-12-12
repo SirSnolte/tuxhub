@@ -255,7 +255,15 @@ impl Fans {
         let password = record
             .as_ref()
             .and_then(|r| r["mok_password"].as_str().map(str::to_string));
+        let waits = record
+            .as_ref()
+            .is_some_and(|r| r["state"] == json!("reboot"));
         let mut v = setup::status(&detected, &inv, record.as_ref(), password.as_deref());
+        // Whether MokManager still waits for the key, or the start passed
+        // without the confirmation.
+        if waits && !loaded {
+            v["mok"] = json!(mok_state());
+        }
         v["helper"] = crate::helper::status();
         v
     }
@@ -416,6 +424,74 @@ pub fn run_setup(config: &Path) -> Result<String, String> {
     {
         let _ = config;
         crate::helper::setup().map(|()| "none".to_string())
+    }
+}
+
+/// Where the confirmation of the signing key stands: `enrolled`, `pending`
+/// (MokManager asks at the next start) or `missed` (a start passed without
+/// it; MokManager forgets the request then). `None` without the key.
+#[cfg(unix)]
+fn mok_state() -> Option<&'static str> {
+    if std::env::var_os("TUXHUB_SYSTEMS_TEST_HELPER").is_some() {
+        return None;
+    }
+    let key = Path::new("/var/lib/dkms/mok.pub");
+    if !key.is_file() {
+        return None;
+    }
+    let output = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
+            .unwrap_or_default()
+    };
+    let key_text = key.to_string_lossy();
+    if output("mokutil", &["--test-key", &key_text]).contains("already enrolled") {
+        return Some("enrolled");
+    }
+    let sha1 = output("sha1sum", &[&key_text]);
+    let sha1 = sha1.split_whitespace().next()?;
+    Some(mok_pending(&output("mokutil", &["--list-new"]), sha1))
+}
+
+/// Whether the key with this SHA-1 waits in `mokutil --list-new`.
+#[cfg(unix)]
+pub(crate) fn mok_pending(list: &str, sha1: &str) -> &'static str {
+    let plain = list.to_lowercase().replace(':', "");
+    if !sha1.is_empty() && plain.contains(&sha1.to_lowercase()) {
+        "pending"
+    } else {
+        "missed"
+    }
+}
+
+/// Asks MokManager again for a missed confirmation: one password dialog,
+/// with a new one-time password. MokManager then waits without a time
+/// limit. Returns the new state.
+pub fn request_mok(config: &Path) -> Result<String, String> {
+    refuse_with_test_root()?;
+    #[cfg(unix)]
+    {
+        let password = setup::mok_password();
+        let state = crate::helper::mok_request(&password)?;
+        let mut record = read_setup(config).unwrap_or_else(|| json!({}));
+        record["state"] = json!(if state == "enrolled" {
+            "reboot"
+        } else {
+            state.as_str()
+        });
+        record["mok_password"] = json!((state == "reboot").then_some(password));
+        write_private(&setup_file(config), &record).map_err(|e| e.to_string())?;
+        Ok(state)
+    }
+    #[cfg(windows)]
+    {
+        let _ = config;
+        Err("only on Linux".into())
     }
 }
 
@@ -661,6 +737,15 @@ impl ProfileHold {
 mod tests {
     use super::*;
     use base::fake::test_dir;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_waiting_key_is_found_by_its_fingerprint() {
+        let list = "[key 1]\nSHA1 Fingerprint: ae:be:e3:e7:c5:99:b0:b7\nCertificate:";
+        assert_eq!(mok_pending(list, "AEBEE3E7C599B0B7"), "pending");
+        assert_eq!(mok_pending(list, "2bb010e24d94c632"), "missed");
+        assert_eq!(mok_pending("", ""), "missed");
+    }
 
     #[test]
     fn saving_checks_and_writes_the_file() {

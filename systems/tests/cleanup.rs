@@ -30,6 +30,11 @@ fn fill(path: &Path, byte: u8, len: usize) {
 impl Setup {
     /// Builds a home folder with `make`, then starts the service.
     fn new(name: &str, make: impl FnOnce(&Path)) -> Self {
+        Self::with(name, &[], make)
+    }
+
+    /// With extra variables for the service.
+    fn with(name: &str, vars: &[(&str, String)], make: impl FnOnce(&Path)) -> Self {
         let env = Env::new(name);
         let home = env.root.join("home");
         create_dir_all(&home).unwrap();
@@ -39,6 +44,11 @@ impl Setup {
             .command()
             .env("XDG_CACHE_HOME", home.join(".cache"))
             .env("TUXHUB_SYSTEMS_TEST_DRIVE", env.root.join("drive"))
+            .envs(vars.iter().map(|(k, v)| (*k, v.as_str())))
+            // Like a service that systemd started: no desktop session.
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .env_remove("XDG_CURRENT_DESKTOP")
             .arg("daemon")
             .spawn()
             .unwrap();
@@ -388,6 +398,53 @@ fn numbers_of_an_older_analysis_never_mean_another_file() {
     let params = json!({ "scan_id": scan_id, "ids": [old] });
     assert_eq!(s.call("delete", params).unwrap_err()["field"], json!("ids"));
     assert!(s.home.join("thesis.mkv").exists());
+}
+
+/// The service runs without the desktop session; the file manager gets it
+/// from systemd. A file manager that fails is reported, not hidden.
+#[test]
+fn a_folder_opens_in_the_desktop_session_or_says_why_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("tuxhub-systems-opener-{}", std::process::id()));
+    create_dir_all(&base).unwrap();
+    let log = base.join("opened.log");
+    let opener = base.join("opener");
+    let script = format!(
+        "#!/bin/sh\necho \"$1 $WAYLAND_DISPLAY $XDG_CURRENT_DESKTOP\" >> '{}'\n",
+        log.display()
+    );
+    std::fs::write(&opener, script).unwrap();
+    std::fs::set_permissions(&opener, PermissionsExt::from_mode(0o755)).unwrap();
+    let session = "HOME=/x\nWAYLAND_DISPLAY=wayland-9\nXDG_CURRENT_DESKTOP=KDE\n".to_string();
+    for (stand_in, works) in [
+        (opener.display().to_string(), true),
+        ("false".into(), false),
+    ] {
+        let vars = [
+            ("TUXHUB_SYSTEMS_TEST_OPENER", stand_in),
+            ("TUXHUB_SYSTEMS_TEST_SESSION_ENV", session.clone()),
+        ];
+        let mut s = Setup::with("clean-opener", &vars, |h| {
+            create_dir_all(h.join(".var/app/org.example.App")).unwrap();
+        });
+        let rule = json!({ "name": "App", "linux": { "flatpak": "org.example.App" } });
+        s.conn.call("systems.programs.add", rule).unwrap();
+        let own = s.home.join(".var/app/org.example.App");
+        let params = json!({ "id": "app", "path": own });
+        let r = s.conn.call("systems.programs.open_folder", params);
+        if works {
+            assert_eq!(r.unwrap(), json!(true));
+            let line = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(line, format!("{} wayland-9 KDE\n", own.display()));
+        } else {
+            let e = r.unwrap_err();
+            assert!(
+                e["message"].as_str().unwrap().contains("no file manager"),
+                "{e}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(base);
 }
 
 #[test]

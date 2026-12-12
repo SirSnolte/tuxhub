@@ -214,6 +214,54 @@ pub fn plan(d: &Detected, inv: &Inventory) -> Plan {
     }
 }
 
+/// Lets MokManager wait without a time limit for the next confirmation.
+/// Its 10 seconds are often over before a monitor shows a picture. A unit
+/// sets the usual 10 seconds again once no request waits any more.
+pub const MOK_WAIT: &str = r#"
+mok_wait() {
+  mokutil --timeout -1 >/dev/null 2>&1 || return 0
+  mkdir -p -m 0700 "$R/var/lib/tuxhub-systems-mok"
+  : > "$R/var/lib/tuxhub-systems-mok/wait"
+  mkdir -p "$R/etc/systemd/system"
+  printf '%s\n' '[Unit]' 'Description=Systems: MokManager waits 10 seconds again' \
+    'ConditionPathExists=/var/lib/tuxhub-systems-mok/wait' '' '[Service]' 'Type=oneshot' \
+    "ExecStart=/bin/sh -c 'ls /sys/firmware/efi/efivars/MokNew-* >/dev/null 2>&1 || { mokutil --timeout 10 && rm -f /var/lib/tuxhub-systems-mok/wait; }'" \
+    '' '[Install]' 'WantedBy=multi-user.target' > "$R/etc/systemd/system/tuxhub-systems-mok-wait.service"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable tuxhub-systems-mok-wait.service >/dev/null 2>&1 || true
+}
+"#;
+
+/// Asks MokManager again to confirm the signing key, for a confirmation
+/// that was missed. Standard input: the new one-time password.
+pub const MOK_REQUEST: &str = r#"
+R="@ROOT@"
+key="$R/var/lib/dkms/mok.pub"
+[ -f "$key" ] || { echo "state=failed:key"; exit 1; }
+if mokutil --test-key "$key" 2>/dev/null | grep -qi "already enrolled"; then echo "state=enrolled"; exit 0; fi
+hash=$(mktemp)
+mokutil --generate-hash="$(cat)" > "$hash" && mokutil --import "$key" --hash-file "$hash" \
+  || { rm -f "$hash"; echo "state=failed:mok"; exit 1; }
+rm -f "$hash"
+mok_wait
+echo "state=reboot"
+"#;
+
+/// The driver part of the setup with what it needs.
+pub fn driver_script() -> String {
+    format!("{MOK_WAIT}{DRIVER_SCRIPT}")
+}
+
+/// The removal of the driver with what it needs.
+pub fn driver_remove_script() -> String {
+    format!("{MOK_WAIT}{DRIVER_REMOVE}")
+}
+
+/// The script that asks MokManager again.
+pub fn mok_request_script(root: &str) -> String {
+    format!("{MOK_WAIT}{}", MOK_REQUEST.replace("@ROOT@", root))
+}
+
 /// The part of the setup script that sets up a driver. Arguments after the
 /// helper's: `$5` driver (`none` or one of the table), `$6` version, `$7`
 /// module, `$8` modules to block, `$9` module options. After the helper
@@ -292,6 +340,7 @@ if [ "$5" != none ]; then
       mokutil --generate-hash="$(cat "$work/mok-password")" > "$hash" && mokutil --import "$keydir/mok.pub" --hash-file "$hash" \
         || { rm -f "$hash"; echo "state=failed:mok"; exit 1; }
       rm -f "$hash"
+      mok_wait
       state=reboot
     else
       for m in $8; do modprobe -r "$m" 2>/dev/null || true; done
@@ -319,8 +368,14 @@ if [ -f "$R/var/lib/tuxhub-systems-fans/setup.json" ]; then
   rm -f "$R/etc/modules-load.d/tuxhub-systems-fans.conf" "$R/etc/modprobe.d/tuxhub-systems-fans.conf" "$R/etc/systemd/system/tuxhub-systems-fans-driver.service"
   if [ -f "$R/var/lib/dkms/mok.pub" ] && mokutil --test-key "$R/var/lib/dkms/mok.pub" 2>/dev/null | grep -qi "already enrolled"; then
     hash=$(mktemp)
-    mokutil --generate-hash="$(cat)" > "$hash" && mokutil --delete "$R/var/lib/dkms/mok.pub" --hash-file "$hash" || true
+    mokutil --generate-hash="$(cat)" > "$hash" && mokutil --delete "$R/var/lib/dkms/mok.pub" --hash-file "$hash" && mok_wait || true
     rm -f "$hash"
+  fi
+  # No request waits any more: MokManager waits its usual 10 seconds.
+  if [ -f "$R/var/lib/tuxhub-systems-mok/wait" ] && ! ls /sys/firmware/efi/efivars/MokNew-* /sys/firmware/efi/efivars/MokDel-* >/dev/null 2>&1; then
+    mokutil --timeout 10 >/dev/null 2>&1 || true
+    systemctl disable tuxhub-systems-mok-wait.service >/dev/null 2>&1 || true
+    rm -rf "$R/var/lib/tuxhub-systems-mok" "$R/etc/systemd/system/tuxhub-systems-mok-wait.service"
   fi
   # The key Systems made goes too; a key of DKMS or of the user stays.
   if [ -f "$R/var/lib/dkms/mok.pub" ] && openssl x509 -inform DER -in "$R/var/lib/dkms/mok.pub" -noout -subject 2>/dev/null | grep -q "tuxhub Systems kernel modules"; then
@@ -732,7 +787,11 @@ mod tests {
     fn run_driver(s: &Stubs, driver: &str) -> (bool, String) {
         let args = driver_args(driver);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        s.run(DRIVER_SCRIPT, &refs, &payload(driver, "12345678").unwrap())
+        s.run(
+            &driver_script(),
+            &refs,
+            &payload(driver, "12345678").unwrap(),
+        )
     }
 
     #[test]
@@ -752,6 +811,9 @@ mod tests {
             &format!("dkms install -m nct6687d -v {v} --force"),
             "mokutil --generate-hash=12345678",
             "mokutil --import",
+            // MokManager waits until the key is confirmed, then 10 s again.
+            "mokutil --timeout -1",
+            "systemctl enable tuxhub-systems-mok-wait.service",
         ] {
             assert!(calls.contains(want), "missing {want:?} in\n{calls}");
         }
@@ -795,6 +857,61 @@ mod tests {
             s.file("var/lib/tuxhub-systems-fans/setup.json")
                 .contains("\"state\":\"reboot\"")
         );
+    }
+
+    #[test]
+    fn the_wait_without_time_limit_ends_with_the_request() {
+        let s = Stubs::new("script-mok-wait", true, false);
+        run_driver(&s, "nct6687d");
+        let unit = s.file("etc/systemd/system/tuxhub-systems-mok-wait.service");
+        assert!(
+            unit.contains("ConditionPathExists=/var/lib/tuxhub-systems-mok/wait"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("MokNew-* >/dev/null 2>&1 || { mokutil --timeout 10"),
+            "{unit}"
+        );
+        assert!(s.root.join("var/lib/tuxhub-systems-mok/wait").exists());
+        // Removing Systems sets the 10 seconds again when nothing waits.
+        s.run(&driver_remove_script(), &[], b"87654321");
+        assert!(s.calls().contains("mokutil --timeout 10"), "{}", s.calls());
+        assert!(
+            !s.root
+                .join("etc/systemd/system/tuxhub-systems-mok-wait.service")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_missed_confirmation_is_asked_for_again() {
+        let s = Stubs::new("script-mok-again", true, false);
+        std::fs::create_dir_all(s.root.join("var/lib/dkms")).unwrap();
+        std::fs::write(s.root.join("var/lib/dkms/mok.pub"), "key").unwrap();
+        let root = s.root.display().to_string();
+        let script = mok_request_script(&root).replace(&root, "@ROOT@");
+        let (ok, out) = s.run(&script, &[], b"24681357");
+        assert!(ok, "{out}");
+        assert_eq!(out.lines().last(), Some("state=reboot"));
+        let calls = s.calls();
+        for want in [
+            "mokutil --generate-hash=24681357",
+            "mokutil --import",
+            "mokutil --timeout -1",
+        ] {
+            assert!(calls.contains(want), "missing {want:?} in\n{calls}");
+        }
+        // Already confirmed: nothing to ask.
+        let s = Stubs::new("script-mok-done", true, true);
+        std::fs::create_dir_all(s.root.join("var/lib/dkms")).unwrap();
+        std::fs::write(s.root.join("var/lib/dkms/mok.pub"), "key").unwrap();
+        let (ok, out) = s.run(&script, &[], b"1");
+        assert!(ok && out.ends_with("state=enrolled\n"), "{out}");
+        assert!(!s.calls().contains("--import"));
+        // Without a key there is nothing to confirm.
+        let s = Stubs::new("script-mok-nokey", true, false);
+        let (ok, out) = s.run(&script, &[], b"1");
+        assert!(!ok && out.ends_with("state=failed:key\n"), "{out}");
     }
 
     #[test]
@@ -878,12 +995,12 @@ mod tests {
         let mut args = driver_args("nct6687d");
         args[4] = "../../etc".into();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (ok, out) = s.run(DRIVER_SCRIPT, &refs, b"");
+        let (ok, out) = s.run(&driver_script(), &refs, b"");
         assert!(!ok && out.contains("failed:driver"));
         let mut args = driver_args("nct6687d");
         args[5] = "1; rm -rf /".into();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (ok, out) = s.run(DRIVER_SCRIPT, &refs, b"");
+        let (ok, out) = s.run(&driver_script(), &refs, b"");
         assert!(!ok && out.contains("failed:version"));
         assert!(s.calls().is_empty(), "nothing ran: {}", s.calls());
     }
@@ -892,7 +1009,7 @@ mod tests {
     fn no_driver_means_no_driver_steps() {
         let s = Stubs::new("script-none", true, false);
         let (ok, out) = s.run(
-            DRIVER_SCRIPT,
+            &driver_script(),
             &["1000", "u", "f", "0", "none", "", "", "", ""],
             b"",
         );
@@ -952,7 +1069,7 @@ mod tests {
             "x",
         )
         .unwrap();
-        let (ok, _) = s.run(DRIVER_REMOVE, &[], b"87654321");
+        let (ok, _) = s.run(&driver_remove_script(), &[], b"87654321");
         assert!(ok);
         assert!(
             !s.root
@@ -986,7 +1103,7 @@ mod tests {
             std::fs::create_dir_all(s.root.join("var/lib/dkms")).unwrap();
             std::fs::write(s.root.join("var/lib/dkms/mok.pub"), subject).unwrap();
             std::fs::write(s.root.join("var/lib/dkms/mok.key"), "secret").unwrap();
-            let (ok, _) = s.run(DRIVER_REMOVE, &[], b"87654321");
+            let (ok, _) = s.run(&driver_remove_script(), &[], b"87654321");
             assert!(ok);
             for f in ["mok.pub", "mok.key"] {
                 assert_eq!(

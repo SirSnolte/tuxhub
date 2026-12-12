@@ -13,6 +13,8 @@ const opt = { data: null, off: new Set(), asked: false, pending: null };
 async function loadOptimize() {
   if (!hw.overview) await loadOverview();
   opt.data = await tuxhub.call("systems.optimize.result");
+  // The clock of the service, for the time left.
+  opt.offset = Date.now() - (opt.data.now ?? Date.now());
   // The first visit looks by itself.
   if (!opt.data.checked && !opt.data.job && !opt.asked) {
     opt.asked = true;
@@ -31,6 +33,40 @@ function optText(p) {
   const key = STRINGS.en[`opt.${p.kind}.${p.state}`] ? `opt.${p.kind}.${p.state}` : `opt.${p.kind}.todo`;
   const name = p.kind === "power" && STRINGS.en[`opt.profile.${p.name}`] ? t(`opt.profile.${p.name}`) : p.name;
   return t(key, { n: p.count ?? 0, size: fmtBytes(p.size ?? 0), name: name ?? "", names: p.kind === "memory" ? runningApps("ram").slice(0, 2).map((x) => x.name).join(", ") : "" });
+}
+
+// --------------------------------------------------------------- Progress
+
+// The share of the whole run that is done: finished steps plus the part of
+// the current one.
+function optShare(d) {
+  const steps = d.steps ?? [];
+  if (!steps.length) return null;
+  const done = steps.filter((id) => id !== d.step && d.results[id]).length;
+  return Math.min(1, (done + (d.activity?.share ?? 0)) / steps.length);
+}
+
+// "about 4 min left", from how long it took so far.
+function optLeft(share, since) {
+  const elapsed = Date.now() - opt.offset - since;
+  if (share == null || share < 0.03 || elapsed < 5000) return t("opt.left.unknown");
+  const left = Math.round((elapsed * (1 - share)) / share / 60000);
+  if (left < 1) return t("opt.left.minute");
+  if (left < 60) return t("opt.left.minutes", { n: left });
+  return t("opt.left.hours", { h: Math.floor(left / 60), m: left % 60 });
+}
+
+// What the current step does, in words.
+function optActivity(p) {
+  const a = opt.data.activity;
+  if (!a) return p.needs.includes("password") ? t("opt.act.password") : t("opt.busy");
+  const key = a.n != null && STRINGS.en[`opt.act.${a.key}.n`] ? `opt.act.${a.key}.n` : `opt.act.${a.key}`;
+  const text = t(STRINGS.en[key] ? key : "opt.act.work", { n: a.n, of: a.of, name: a.name ?? "" }).replace(/: $/, "");
+  return a.share != null && a.n == null ? `${text.replace(/ …$/, "")} · ${Math.round(a.share * 100)} %` : text;
+}
+
+function optBar(share, label) {
+  return el("wa-progress-bar", { className: "opt-bar", value: share == null ? 0 : Math.round(share * 100), indeterminate: share == null, ariaLabel: label });
 }
 
 // ------------------------------------------------------------------ Asking
@@ -132,12 +168,22 @@ function optRow(p) {
     });
   }
   const failed = opt.data.results[p.id] && opt.data.results[p.id] !== "done";
+  const running = opt.data.job === "run" && (opt.data.steps ?? []).includes(p.id);
+  const waiting = running && !busy && !opt.data.results[p.id];
+  const finished = running && !busy && opt.data.results[p.id] === "done";
+  const status = busy ? optActivity(p) : waiting ? t("opt.waiting") : finished ? t("opt.step.done") : optText(p);
   return el(
     "div",
     { className: `opt-row${ok ? " fine" : ""}${p.section === "problem" ? " problem" : ""}`, dataset: { key: `opt ${p.id}` } },
     el("span", { className: "opt-check" }, check),
     busy ? el("wa-spinner") : clIcon(symbol),
-    el("span", { className: "row-text" }, el("strong", { textContent: optTitle(p) }), el("span", { className: failed ? "error small" : "muted small", textContent: busy ? t("opt.busy") : optText(p) })),
+    el(
+      "span",
+      { className: "row-text" },
+      el("strong", { textContent: optTitle(p) }),
+      el("span", { className: failed ? "error small" : "muted small", role: busy ? "status" : null, textContent: status }),
+      busy && opt.data.job === "run" ? optBar(opt.data.activity?.share ?? null, optTitle(p)) : "",
+    ),
     el("span", { className: "opt-actions" }, ...optActions(p)),
   );
 }
@@ -157,8 +203,20 @@ function optHero() {
   if (!still() && opt.share !== undefined && opt.share !== share) arc.animate([{ strokeDashoffset: around * (1 - opt.share) }, {}], MOVE);
   opt.share = share;
   const step = points.find((p) => p.id === d.step);
-  const title = d.job === "run" ? t("opt.running") : d.job ? t("opt.checking") : todo.length ? t(todo.length === 1 ? "opt.todo.one" : "opt.todo", { n: todo.length }) : t("opt.none");
-  const text = d.job === "run" && step ? optTitle(step) : d.job ? t("opt.checking.text") : t("opt.safe");
+  const title = d.job === "run" && step ? optTitle(step) : d.job === "run" ? t("opt.running") : d.job ? t("opt.checking") : todo.length ? t(todo.length === 1 ? "opt.todo.one" : "opt.todo", { n: todo.length }) : t("opt.none");
+  const text = d.job === "run" && step ? optActivity(step) : d.job ? t("opt.checking.text") : t("opt.safe");
+  // While it runs: one bar for everything, with the step and the time left.
+  let progress = "";
+  if (d.job === "run") {
+    const share = optShare(d);
+    const steps = d.steps ?? [];
+    const n = Math.max(1, steps.indexOf(d.step) + 1);
+    const pct = Math.round((share ?? 0) * 100);
+    const line = steps.length > 1 ? t("opt.progress", { n, of: steps.length, pct }) : t("opt.progress.one", { pct });
+    progress = el("div", { className: "opt-progress" }, optBar(share, title), el("div", { className: "wa-split small" }, el("span", { textContent: line }), el("span", { className: "muted", textContent: optLeft(share, d.started ?? Date.now()) })));
+  } else if (d.job) {
+    progress = el("div", { className: "opt-progress" }, optBar(null, title));
+  }
   return el(
     "wa-card",
     { className: "hero" },
@@ -167,8 +225,9 @@ function optHero() {
       { className: "hero-row" },
       ring,
       el("div", { className: "row-text" }, el("h2", { textContent: title }), el("p", { className: "muted", role: "status", textContent: text })),
-      el("wa-button", { variant: "brand", size: "l", disabled: Boolean(d.job) || !todo.length, textContent: t("opt.everything"), onclick: () => askOptimize(optChosen()) }),
+      d.job ? "" : el("wa-button", { variant: "brand", size: "l", disabled: !todo.length, textContent: todo.length > 1 ? t("opt.everything", { n: todo.length }) : todo.length ? t("opt.everything.one") : t("opt.everything.none"), onclick: () => askOptimize(optChosen()) }),
     ),
+    progress,
   );
 }
 

@@ -644,17 +644,18 @@ pub fn join_arguments(args: &[std::ffi::OsString]) -> String {
 /// Opens an `https://` link in the browser.
 pub fn open_url(url: &str) {
     if url.starts_with("https://") {
-        open_link(url);
+        let _ = open_link(url);
     }
 }
 
 /// Opens a link of any kind; only for links Systems builds itself.
-pub fn open_link(url: &str) {
+/// Opens a link or folder; says so when Windows could not.
+pub fn open_link(url: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let (op, file) = (wide("open"), wide(url));
     // SAFETY: both strings are NUL-terminated.
-    unsafe {
+    let done = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             op.as_ptr(),
@@ -664,16 +665,31 @@ pub fn open_link(url: &str) {
             SW_SHOWNORMAL,
         )
     };
+    // Above 32 means it worked.
+    if done as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!("Windows could not open {url}"))
+    }
 }
 
-/// Shows a file in the Explorer, selected in its folder.
-pub fn show_file(path: &std::path::Path) {
+/// Shows a folder, or a file selected in its folder, in Explorer.
+pub fn show_in_files(path: &std::path::Path, select: bool) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    if std::env::var_os("TUXHUB_SYSTEMS_TEST_HELPER").is_some() {
+        return Ok(());
+    }
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_string();
+    if !select {
+        return open_link(&text);
+    }
     // A path cannot contain quotes; Explorer wants them after the comma.
-    let select = format!("/select,\"{}\"", path.display());
-    let _ = std::process::Command::new("explorer.exe")
-        .raw_arg(select)
-        .spawn();
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{text}\""))
+        .spawn()
+        .map(drop)
+        .map_err(|_| format!("Explorer could not show {text}"))
 }
 
 /// Language of the user, "de" or "en".
