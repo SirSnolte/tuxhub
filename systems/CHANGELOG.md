@@ -4,6 +4,19 @@ All notable changes are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-12
+
+### Changed
+
+- Layout matches the shared tuxhub layout: the first tab is named "Systems",
+  and the line "Systems <version>" closes every page instead of only the
+  settings. The README shows the new look.
+
+### Fixed
+
+- A test of the fans setup failed now and then under load when its script
+  exited before reading its input.
+
 ## [0.5.0] - 2026-12-12
 
 ### Added
@@ -17,9 +30,6 @@ All notable changes are documented in this file. The format follows
 
 ### Changed
 
-- Layout matches the shared tuxhub layout: the first tab is named "Systems",
-  and the line "Systems <version>" closes every page instead of only the
-  settings. The README shows the new look.
 - MokManager waits without a time limit for the confirmation of the key, as
   many monitors show a picture only after its 10 seconds. A small unit sets
   the usual 10 seconds again once nothing waits any more; removing Systems

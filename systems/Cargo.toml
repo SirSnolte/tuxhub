@@ -1,6 +1,6 @@
 [package]
 name = "tuxhub-systems"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "Monitors and controls the whole PC: programs, hardware and automations"
 license = "MIT"
