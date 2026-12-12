@@ -7,6 +7,7 @@
   import { backupApi, backupErr, type Preview, type Task } from "./backup-api";
   import { initialChoice, summary, type Choice, type TreeItem } from "./backup-model";
   import BackupTree from "./BackupTree.svelte";
+  import PageShell from "./PageShell.svelte";
   import { i18n, t, tCode } from "./i18n.svelte";
   import { valueOf } from "./wa";
 
@@ -156,10 +157,8 @@
   );
 </script>
 
-<div class="restore">
-  <header class="page-head">
-    <h1>{t("restore.title")}</h1>
-  </header>
+<PageShell tabs={[{ id: "restore", label: t("restore.title") }]} active="restore" label={t("restore.title")}>
+  <h1 class="wa-visually-hidden">{t("restore.title")}</h1>
 
   {#if failed}
     <wa-callout variant="danger">{failed}</wa-callout>
@@ -254,7 +253,7 @@
       </form>
     </wa-card>
   {/if}
-</div>
+</PageShell>
 
 <wa-dialog
   label={finding ? t("restore.findTitle", { name: finding.name }) : ""}
@@ -292,12 +291,6 @@
 </wa-dialog>
 
 <style>
-  .restore {
-    display: grid;
-    gap: var(--wa-space-l);
-    max-width: 780px;
-    width: 100%;
-  }
   h2 {
     font-size: var(--wa-font-size-m);
   }

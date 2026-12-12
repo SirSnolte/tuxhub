@@ -1,7 +1,7 @@
 // Tools for which tuxhub builds its own settings menu instead of the generic form. The app
 // only provides the socket (`settings.get/set/reset`, `settings-changed`); the menu is part of
 // tuxhub. Tools without an entry keep the generic page. Tested in tests/menus.test.mjs.
-import type { Component } from "svelte";
+import type { Component, Snippet } from "svelte";
 import type { LiveStatus } from "../api";
 
 /** Sends one request of the menu to the app (`live_call`). */
@@ -15,6 +15,12 @@ export type MenuProps = {
   status: LiveStatus;
   /** The connection to the app ended. */
   onclosed: () => void;
+  /** Buttons of the tool page for the tab bar. */
+  bar?: Snippet;
+  /** Notices of the tool page, shown first below the tab bar. */
+  notes?: Snippet;
+  /** Shown after the menu. */
+  extra?: Snippet;
 };
 
 export type AppMenu = {

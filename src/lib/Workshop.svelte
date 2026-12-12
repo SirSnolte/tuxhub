@@ -554,12 +554,16 @@
 </wa-dialog>
 
 <style>
+  /* The same centred column as every other page (see PageShell). */
   .workshop {
     display: flex;
     flex-direction: column;
     /* Never shrunk to the window: the sticky toolbar needs the full height. */
     flex: 1 0 auto;
-    padding-bottom: var(--wa-space-4xl);
+    width: 100%;
+    max-width: calc(960px - 2 * var(--wa-space-2xs) + 2 * var(--tuxhub-page-margin));
+    margin-inline: auto;
+    padding: 0 var(--tuxhub-page-margin) var(--wa-space-4xl);
   }
   .sentinel {
     height: 1px;
@@ -571,7 +575,8 @@
     display: flex;
     gap: var(--wa-space-xs);
     align-items: center;
-    padding: var(--wa-space-m) 0 var(--wa-space-s);
+    /* The search sits where the other pages have their tabs. */
+    padding: calc(var(--tuxhub-page-margin) - var(--wa-space-2xs)) 0 var(--wa-space-s);
     background: color-mix(in oklab, var(--wa-color-surface-lowered) 92%, transparent);
     backdrop-filter: blur(10px);
     border-bottom: var(--wa-border-width-s) solid transparent;
@@ -808,6 +813,9 @@
   }
 
   @media (max-width: 860px) {
+    .workshop {
+      padding-inline: var(--wa-space-m);
+    }
     .flabel {
       display: none;
     }

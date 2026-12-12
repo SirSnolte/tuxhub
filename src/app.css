@@ -37,6 +37,11 @@ a {
   -webkit-user-drag: none;
 }
 
+/* Layout rules set `display`; hidden elements stay hidden. */
+[hidden] {
+  display: none !important;
+}
+
 /* Native button without styles, for navigation items and tiles. A tile also
    has the class "card", which is defined below and restores the surface. */
 .bare {
@@ -63,16 +68,4 @@ a {
 wa-button svg,
 wa-tag svg {
   flex: none;
-}
-
-/* Page header shared by the main views. */
-.page-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--wa-space-l);
-  flex-wrap: wrap;
-}
-.page-head p {
-  margin-top: var(--wa-space-2xs);
 }

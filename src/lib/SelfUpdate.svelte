@@ -70,8 +70,12 @@
 {/if}
 
 <style>
+  /* Above every page, as wide as the page column. */
   .banner {
-    margin-bottom: var(--wa-space-l);
+    flex: none;
+    width: calc(100% - 2 * var(--tuxhub-page-margin));
+    max-width: calc(960px - 2 * var(--wa-space-2xs));
+    margin: var(--tuxhub-page-margin) auto 0;
   }
   /* Keep the icon next to the heading when the release notes are open. */
   .banner::part(icon) {

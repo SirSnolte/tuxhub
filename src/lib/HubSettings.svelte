@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  // The tab shown last, also after a restore that came from the backup tab.
+  let lastTab = "general";
+</script>
+
 <script lang="ts">
   import { getVersion } from "@tauri-apps/api/app";
   import { api, errText, type HubSettings, type ShortcutStatus } from "./api";
@@ -7,6 +12,7 @@
   import { checkedOf, valueOf } from "./wa";
   import { apps } from "./apps.svelte";
   import BackupCard from "./BackupCard.svelte";
+  import PageShell from "./PageShell.svelte";
 
   let {
     shortcuts,
@@ -20,6 +26,17 @@
   let path = $state("");
   let linking = $state(false);
   let version = $state("");
+  let tab = $state(lastTab);
+  const tabs = $derived([
+    { id: "general", label: t("hub.general") },
+    { id: "backup", label: t("backup.title") },
+    { id: "hotkeys", label: t("hub.hotkeys") },
+    { id: "dev", label: t("hub.tab.dev") },
+  ]);
+
+  function select(id: string) {
+    tab = lastTab = id;
+  }
 
   api.hubSettings().then((s) => (hs = s));
   getVersion().then((v) => (version = v));
@@ -70,150 +87,157 @@
   }
 </script>
 
-<div class="settings">
-  <header class="page-head">
-    <h1>{t("hub.title")}</h1>
-  </header>
-
-  <wa-card>
-    <h2>{t("hub.general")}</h2>
-    <wa-select class="setting" value={i18n.choice ?? "auto"} onchange={onLanguage}>
-      <span slot="label">{t("hub.language")}</span>
-      <wa-option value="auto">{t("hub.languageAuto")}</wa-option>
-      {#each LOCALES as l (l.id)}
-        <wa-option value={l.id}>{l.label}</wa-option>
-      {/each}
-    </wa-select>
-    {#if hs}
-      <wa-switch class="setting" checked={hs.autostart} onchange={(e: Event) => setHub("autostart", checkedOf(e))}>
-        {t("hub.autostart")}
-      </wa-switch>
-      <wa-switch
-        class="setting"
-        checked={hs.start_minimized}
-        disabled={!hs.autostart}
-        onchange={(e: Event) => setHub("start_minimized", checkedOf(e))}
-      >
-        {t("hub.startMinimized")}
-      </wa-switch>
-      <wa-switch class="setting" checked={hs.close_to_tray} onchange={(e: Event) => setHub("close_to_tray", checkedOf(e))}>
-        {t("hub.closeToTray")}
-      </wa-switch>
-      <wa-switch class="setting" checked={hs.check_updates} onchange={(e: Event) => setHub("check_updates", checkedOf(e))}>
-        {t("hub.checkUpdates")}
-      </wa-switch>
-      <wa-switch
-        class="setting"
-        checked={hs.show_all_platforms ?? false}
-        onchange={(e: Event) => setHub("show_all_platforms", checkedOf(e))}
-      >
-        {t("hub.showAllPlatforms")}
-      </wa-switch>
-      <div class="card-actions">
-        <wa-button appearance="outlined" loading={checking} onclick={checkTools}>
-          {checking ? t("hub.checking") : t("hub.checkNow")}
-        </wa-button>
-      </div>
-    {:else}
-      <div class="loading" aria-busy="true">
-        {#each { length: 4 }, i (i)}
-          <wa-skeleton effect="sheen"></wa-skeleton>
+<PageShell {tabs} active={tab} label={t("hub.title")} onselect={select}>
+  <h1 class="wa-visually-hidden">{t("hub.title")}</h1>
+  <section hidden={tab !== "general"}>
+    <wa-card>
+      <h2>{t("hub.general")}</h2>
+      <wa-select class="setting" value={i18n.choice ?? "auto"} onchange={onLanguage}>
+        <span slot="label">{t("hub.language")}</span>
+        <wa-option value="auto">{t("hub.languageAuto")}</wa-option>
+        {#each LOCALES as l (l.id)}
+          <wa-option value={l.id}>{l.label}</wa-option>
         {/each}
-      </div>
-    {/if}
-  </wa-card>
-
-  <BackupCard {onrestore} />
-
-  <wa-card>
-    <h2>{t("hub.selfUpdate")}</h2>
-    <div class="body">
-      {#if selfUpdate.available}
-        <p>{t("selfupdate.available", { version: selfUpdate.available.version })}</p>
-      {:else if selfUpdate.checked && !selfUpdate.error}
-        <p class="muted">{selfUpdate.supported ? t("hub.selfCurrent") : t("hub.selfDev")}</p>
-      {/if}
-      {#if selfUpdate.error}<wa-callout variant="danger">{selfUpdate.error}</wa-callout>{/if}
-      <div class="card-actions">
-        <wa-button appearance="outlined" loading={selfUpdate.busy} onclick={() => selfUpdate.check(true)}>
-          {t("hub.selfCheck")}
-        </wa-button>
-      </div>
-    </div>
-  </wa-card>
-
-  <wa-card>
-    <h2>{t("hub.hotkeys")}</h2>
-    <div class="body">
-      <p class="muted">{t("hub.hotkeysHint")}</p>
-      {#if !shortcuts}
-        <div class="loading" aria-busy="true">
-          <wa-skeleton effect="sheen"></wa-skeleton>
-          <wa-skeleton effect="sheen"></wa-skeleton>
-          <span class="wa-visually-hidden">{t("hub.hotkeysLoading")}</span>
-        </div>
-      {:else if !shortcuts.available}
-        <wa-callout variant="warning">{shortcuts.message}</wa-callout>
-      {:else if shortcuts.bindings.length === 0}
-        <p class="muted">{t("hub.hotkeysNone")}</p>
-      {:else}
-        <ul class="hotkeys">
-          {#each shortcuts.bindings as b (b.tool + b.action)}
-            <li>
-              <span>{b.label}</span>
-              {#if b.trigger}
-                <kbd>{b.trigger}</kbd>
-              {:else}
-                <span class="muted small">{t("hub.hotkeysUnassigned")}</span>
-              {/if}
-            </li>
-          {/each}
-        </ul>
+      </wa-select>
+      {#if hs}
+        <wa-switch class="setting" checked={hs.autostart} onchange={(e: Event) => setHub("autostart", checkedOf(e))}>
+          {t("hub.autostart")}
+        </wa-switch>
+        <wa-switch
+          class="setting"
+          checked={hs.start_minimized}
+          disabled={!hs.autostart}
+          onchange={(e: Event) => setHub("start_minimized", checkedOf(e))}
+        >
+          {t("hub.startMinimized")}
+        </wa-switch>
+        <wa-switch class="setting" checked={hs.close_to_tray} onchange={(e: Event) => setHub("close_to_tray", checkedOf(e))}>
+          {t("hub.closeToTray")}
+        </wa-switch>
+        <wa-switch class="setting" checked={hs.check_updates} onchange={(e: Event) => setHub("check_updates", checkedOf(e))}>
+          {t("hub.checkUpdates")}
+        </wa-switch>
+        <wa-switch
+          class="setting"
+          checked={hs.show_all_platforms ?? false}
+          onchange={(e: Event) => setHub("show_all_platforms", checkedOf(e))}
+        >
+          {t("hub.showAllPlatforms")}
+        </wa-switch>
         <div class="card-actions">
-          <wa-button appearance="outlined" onclick={() => api.configureShortcuts().catch((e) => toast(errText(e)))}>
-            {t("hub.hotkeysConfigure")}
+          <wa-button appearance="outlined" loading={checking} onclick={checkTools}>
+            {checking ? t("hub.checking") : t("hub.checkNow")}
           </wa-button>
         </div>
+      {:else}
+        <div class="loading" aria-busy="true">
+          {#each { length: 4 }, i (i)}
+            <wa-skeleton effect="sheen"></wa-skeleton>
+          {/each}
+        </div>
       {/if}
-    </div>
-  </wa-card>
+    </wa-card>
 
-  <wa-card>
-    <h2>{t("hub.dev")}</h2>
-    <div class="body">
-      <p class="muted">{t("hub.devHint")}</p>
-      <form
-        class="link"
-        onsubmit={(e) => {
-          e.preventDefault();
-          if (path.trim()) link();
-        }}
-      >
-        <wa-input
-          placeholder="/path/to/tool"
-          aria-label={t("hub.dev")}
-          spellcheck="false"
-          autocomplete="off"
-          value={path}
-          oninput={(e: Event) => (path = valueOf(e))}
-        ></wa-input>
-        <wa-button type="submit" variant="brand" loading={linking} disabled={!path.trim()}>{t("hub.devLink")}</wa-button>
-      </form>
-    </div>
-  </wa-card>
+    <wa-card>
+      <h2>{t("hub.selfUpdate")}</h2>
+      <div class="body">
+        {#if selfUpdate.available}
+          <p>{t("selfupdate.available", { version: selfUpdate.available.version })}</p>
+        {:else if selfUpdate.checked && !selfUpdate.error}
+          <p class="muted">{selfUpdate.supported ? t("hub.selfCurrent") : t("hub.selfDev")}</p>
+        {/if}
+        {#if selfUpdate.error}<wa-callout variant="danger">{selfUpdate.error}</wa-callout>{/if}
+        <div class="card-actions">
+          <wa-button appearance="outlined" loading={selfUpdate.busy} onclick={() => selfUpdate.check(true)}>
+            {t("hub.selfCheck")}
+          </wa-button>
+        </div>
+      </div>
+    </wa-card>
 
-  <wa-card>
-    <h2>{t("hub.about")}</h2>
-    <p class="body muted">{t("hub.aboutText", { version })}</p>
-  </wa-card>
-</div>
+  </section>
+
+  <section hidden={tab !== "backup"}>
+    <BackupCard {onrestore} />
+  </section>
+
+  <section hidden={tab !== "hotkeys"}>
+    <wa-card>
+      <h2>{t("hub.hotkeys")}</h2>
+      <div class="body">
+        <p class="muted">{t("hub.hotkeysHint")}</p>
+        {#if !shortcuts}
+          <div class="loading" aria-busy="true">
+            <wa-skeleton effect="sheen"></wa-skeleton>
+            <wa-skeleton effect="sheen"></wa-skeleton>
+            <span class="wa-visually-hidden">{t("hub.hotkeysLoading")}</span>
+          </div>
+        {:else if !shortcuts.available}
+          <wa-callout variant="warning">{shortcuts.message}</wa-callout>
+        {:else if shortcuts.bindings.length === 0}
+          <p class="muted">{t("hub.hotkeysNone")}</p>
+        {:else}
+          <ul class="hotkeys">
+            {#each shortcuts.bindings as b (b.tool + b.action)}
+              <li>
+                <span>{b.label}</span>
+                {#if b.trigger}
+                  <kbd>{b.trigger}</kbd>
+                {:else}
+                  <span class="muted small">{t("hub.hotkeysUnassigned")}</span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+          <div class="card-actions">
+            <wa-button appearance="outlined" onclick={() => api.configureShortcuts().catch((e) => toast(errText(e)))}>
+              {t("hub.hotkeysConfigure")}
+            </wa-button>
+          </div>
+        {/if}
+      </div>
+    </wa-card>
+
+  </section>
+
+  <section hidden={tab !== "dev"}>
+    <wa-card>
+      <h2>{t("hub.dev")}</h2>
+      <div class="body">
+        <p class="muted">{t("hub.devHint")}</p>
+        <form
+          class="link"
+          onsubmit={(e) => {
+            e.preventDefault();
+            if (path.trim()) link();
+          }}
+        >
+          <wa-input
+            placeholder="/path/to/tool"
+            aria-label={t("hub.dev")}
+            spellcheck="false"
+            autocomplete="off"
+            value={path}
+            oninput={(e: Event) => (path = valueOf(e))}
+          ></wa-input>
+          <wa-button type="submit" variant="brand" loading={linking} disabled={!path.trim()}>{t("hub.devLink")}</wa-button>
+        </form>
+      </div>
+    </wa-card>
+
+  </section>
+
+  <p class="muted footer">{t("hub.aboutText", { version })}</p>
+</PageShell>
 
 <style>
-  .settings {
-    display: grid;
-    gap: var(--wa-space-l);
-    max-width: 780px;
-    width: 100%;
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tuxhub-card-gap);
+  }
+  .footer {
+    font-size: var(--wa-font-size-xs);
   }
   h2 {
     font-size: var(--wa-font-size-m);

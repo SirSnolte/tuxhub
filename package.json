@@ -1,6 +1,6 @@
 {
   "name": "tuxhub",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "Modular hub for gaming on Linux",
   "type": "module",
   "scripts": {

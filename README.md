@@ -187,8 +187,8 @@ From then on tuxhub updates itself. Installing an update of the `.rpm` or
     <td colspan="2"><img src="assets/readme/workshop.png" alt="The workshop with tuxhub tools and their integration level"></td>
   </tr>
   <tr>
-    <td width="50%"><img src="assets/readme/tool.png" alt="A tool page with launch button and the tool's own documentation"></td>
-    <td width="50%"><img src="assets/readme/settings.png" alt="Settings: language, autostart, tray, updates and hotkeys"></td>
+    <td width="50%"><img src="assets/readme/tool.png" alt="The page of an app with its tabs and the button to start it inside tuxhub"></td>
+    <td width="50%"><img src="assets/readme/settings.png" alt="Settings with the tabs General, Backup, Hotkeys and Developer"></td>
   </tr>
   <tr>
     <td colspan="2" align="center"><sub>Workshop · Tool page · Settings (tuxhub 0.14.0 on Windows 11)</sub></td>

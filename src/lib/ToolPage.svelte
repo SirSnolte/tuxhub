@@ -31,6 +31,7 @@
   import type { RunState } from "./api";
   import type { MenuItem } from "./ToolMenu.svelte";
   import AppBackupCard from "./AppBackupCard.svelte";
+  import PageShell from "./PageShell.svelte";
   import { isBackupPath, itemKey } from "./backup-model";
   import { dropTarget } from "./drop.svelte";
 
@@ -116,9 +117,21 @@
   }
   /** Whether a standalone app is currently shown inside tuxhub. */
   let embedded = $state(false);
+
   let embedPanel = $state<EmbedPanel>();
   let webPanel = $state<WebPanel>();
   let update = $state<string | null>(null);
+
+  /** A tool with its own page (or web page) fills the area and centres itself. */
+  const framePage = $derived(hint !== "missing" && !livePage && (!!m.ui || !!m.web_url));
+  const hasBar = $derived((updatable && !!update) || (livePage && !liveRunning));
+  /** The app itself, and its README while no app window is shown in tuxhub. */
+  const pageTabs = $derived([
+    { id: "app", label: tool.entry.name },
+    ...(tool.entry.repo && !embedded ? [{ id: "about", label: t("hub.about") }] : []),
+  ]);
+  let shownTab = $state("app");
+  const pageTab = $derived(pageTabs.some((x) => x.id === shownTab) ? shownTab : "app");
 
   $effect(() => {
     void id;
@@ -364,34 +377,30 @@
 
 <svelte:window {onmessage} />
 
-<div class="page">
-  <!-- The sidebar already shows the tool's name, icon, state and version and
-       holds its menu, so the page leaves the room to the tool. Only buttons
-       that need to be at hand get a slim bar. The heading stays for screen
-       readers. -->
-  <h1 class="wa-visually-hidden">{tool.entry.name}</h1>
-  {#if (updatable && update) || (livePage && !liveRunning)}
-    <div class="buttons">
-      {#if livePage && !liveRunning}
-        <wa-button size="s" variant="brand" loading={liveBusy} onclick={() => launcher?.start()}>
-          <span slot="start"><Play size={14} aria-hidden="true" /></span>
-          {t("app.start")}
-        </wa-button>
-      {/if}
-      {#if updatable && update}
-        <wa-button
-          size="s"
-          variant="brand"
-          appearance="outlined"
-          loading={busy}
-          onclick={() => installUpdate(t("tool.updatedTo", { version: update ?? "" }))}
-        >
-          {t("tool.updateTo", { version: update })}
-        </wa-button>
-      {/if}
-    </div>
+<!-- The sidebar already shows the tool's name, icon, state and version and
+     holds its menu, so the page leaves the room to the tool. Buttons that need
+     to be at hand sit in the tab bar. The heading stays for screen readers. -->
+{#snippet bar()}
+  {#if livePage && !liveRunning}
+    <wa-button size="s" variant="brand" loading={liveBusy} onclick={() => launcher?.start()}>
+      <span slot="start"><Play size={14} aria-hidden="true" /></span>
+      {t("app.start")}
+    </wa-button>
   {/if}
+  {#if updatable && update}
+    <wa-button
+      size="s"
+      variant="brand"
+      appearance="outlined"
+      loading={busy}
+      onclick={() => installUpdate(t("tool.updatedTo", { version: update ?? "" }))}
+    >
+      {t("tool.updateTo", { version: update })}
+    </wa-button>
+  {/if}
+{/snippet}
 
+{#snippet notes()}
   {#if progress && busy}
     <div class="progress">
       <span class="small muted">{progressText(progress)}</span>
@@ -463,91 +472,121 @@
   {#if status?.text && !m.ui}
     <p class="status">{String(status.text)}</p>
   {/if}
+{/snippet}
 
-  {#if hint === "missing"}
-    <!-- Nothing to start or show until the app is installed again. -->
-  {:else if livePage}
-    <!-- Running: only the settings. Stopped: the README below, started from
-         the bar above; quitting is in the tool menu. -->
-    <LaunchPanel {tool} {onchanged} bind:this={launcher} bind:running={liveRunning} bind:busy={liveBusy} hidden />
-    {#if liveRunning}
-      {#key id}
-        <LivePanel
-          {tool}
-          bind:this={livePanel}
-          bind:actions={liveActions}
-          bind:acting={liveActing}
-          onclosed={() => (liveRunning = false)}
-        />
-      {/key}
-    {:else if !tool.entry.repo}
-      <wa-card><p class="muted">{t("app.startToChange", { name: tool.entry.name })}</p></wa-card>
-    {/if}
-  {:else if m.ui}
-    <!--
-      The page has its own origin (tool://<id>), separate from tuxhub and from
-      other tools, so it can only reach tuxhub through the bridge (postMessage).
-      On Windows all tool pages share the origin http://tool.localhost, still
-      separate from tuxhub.
-      allow-same-origin keeps that origin: with an opaque origin WebKitGTK does
-      not load the page's scripts and stylesheets from the tool: scheme.
-      The page background is transparent, so its cards sit on the tuxhub page.
-      For a live tool, `call` and `action` go over its live service, which
-      tuxhub starts when needed.
-    -->
-    <iframe
-      bind:this={frame}
-      class="tool-ui"
-      class:loading={!frameLoaded}
-      title={tool.entry.name}
-      src={toolUrl(platform.os, id, m.ui)}
-      onload={() => (frameLoaded = true)}
-      use:dropTarget={{ accepts: (p) => p.some((x) => !isBackupPath(x)), drop: filesDropped }}
-      sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
-    ></iframe>
-  {:else if m.web_url}
-    <WebPanel {tool} bind:this={webPanel} />
-  {:else if (m.actions?.length ?? 0) > 0 || (m.settings?.length ?? 0) > 0}
-    <wa-card>
-      {#if m.actions?.length}
-        <div class="actions">
-          {#each m.actions as a (a.id)}
-            <wa-button
-              variant={a.primary ? "brand" : "neutral"}
-              appearance={a.primary ? "accent" : "outlined"}
-              onclick={() => run(() => api.action(id, a.id))}
-            >
-              {a.label}
-              {#if hotkeyFor(a.id)}<kbd slot="end">{hotkeyFor(a.id)}</kbd>{/if}
-            </wa-button>
-          {/each}
-        </div>
-      {/if}
-      {#if m.settings?.length}
-        <SettingsForm toolId={id} settings={m.settings} />
-      {/if}
-    </wa-card>
-  {:else if launchOnly}
-    <LaunchPanel {tool} {onchanged} />
-  {:else if plainApp}
-    <EmbedPanel {tool} {onchanged} bind:running={embedded} bind:this={embedPanel} />
-  {:else}
-    <wa-card>
-      <p>{t("tool.noLauncher")}</p>
-      <p class="muted">{describe(tool.entry)}</p>
-    </wa-card>
-  {/if}
-
+{#snippet backup()}
   {#if tool.adopted && !tool.missing}
     <AppBackupCard itemKey={itemKey(tool)} />
   {/if}
+{/snippet}
 
-  {#if tool.entry.repo && !m.ui && !m.web_url && !embedded && !(livePage && liveRunning)}
-    <wa-card>
-      <Readme repo={tool.entry.repo} />
-    </wa-card>
+{#snippet extra()}
+  {@render backup()}
+  {#if tool.version}
+    <p class="muted footer">{tool.entry.name} {tool.version}</p>
   {/if}
-</div>
+{/snippet}
+
+<h1 class="wa-visually-hidden">{tool.entry.name}</h1>
+{#if livePage}
+  <!-- Starts and quits the app and notices when that happens elsewhere. -->
+  <LaunchPanel {tool} {onchanged} bind:this={launcher} bind:running={liveRunning} bind:busy={liveBusy} hidden />
+{/if}
+{#if framePage}
+  <!-- A tool with its own page lays itself out like the hub's pages: the
+       frame takes the whole width. -->
+  <div class="frame-page">
+    {#if hasBar}<div class="buttons">{@render bar()}</div>{/if}
+    {@render notes()}
+    {#if m.ui}
+      <!--
+        The page has its own origin (tool://<id>), separate from tuxhub and from
+        other tools, so it can only reach tuxhub through the bridge (postMessage).
+        On Windows all tool pages share the origin http://tool.localhost, still
+        separate from tuxhub.
+        allow-same-origin keeps that origin: with an opaque origin WebKitGTK does
+        not load the page's scripts and stylesheets from the tool: scheme.
+        The page background is transparent, so its cards sit on the tuxhub page.
+        For a live tool, `call` and `action` go over its live service, which
+        tuxhub starts when needed.
+      -->
+      <iframe
+        bind:this={frame}
+        class="tool-ui"
+        class:loading={!frameLoaded}
+        title={tool.entry.name}
+        src={toolUrl(platform.os, id, m.ui)}
+        onload={() => (frameLoaded = true)}
+        use:dropTarget={{ accepts: (p) => p.some((x) => !isBackupPath(x)), drop: filesDropped }}
+        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+      ></iframe>
+    {:else}
+      <WebPanel {tool} bind:this={webPanel} />
+    {/if}
+    {@render backup()}
+  </div>
+{:else if livePage && liveRunning && hint !== "missing"}
+  {#key id}
+    <LivePanel
+      {tool}
+      bind:this={livePanel}
+      bind:actions={liveActions}
+      bind:acting={liveActing}
+      onclosed={() => (liveRunning = false)}
+      bar={hasBar ? bar : undefined}
+      {notes}
+      {extra}
+    />
+  {/key}
+{:else}
+  <PageShell tabs={pageTabs} active={pageTab} label={tool.entry.name} onselect={(tab) => (shownTab = tab)} bar={hasBar ? bar : undefined} wide={embedded}>
+    {@render notes()}
+    <section class:fill={embedded} hidden={pageTab !== "app"}>
+      {#if hint === "missing"}
+        <!-- Nothing to start or show until the app is installed again. -->
+      {:else if livePage}
+        <wa-card><p class="muted">{t("app.startToChange", { name: tool.entry.name })}</p></wa-card>
+      {:else if (m.actions?.length ?? 0) > 0 || (m.settings?.length ?? 0) > 0}
+        <wa-card>
+          {#if m.actions?.length}
+            <div class="actions">
+              {#each m.actions as a (a.id)}
+                <wa-button
+                  variant={a.primary ? "brand" : "neutral"}
+                  appearance={a.primary ? "accent" : "outlined"}
+                  onclick={() => run(() => api.action(id, a.id))}
+                >
+                  {a.label}
+                  {#if hotkeyFor(a.id)}<kbd slot="end">{hotkeyFor(a.id)}</kbd>{/if}
+                </wa-button>
+              {/each}
+            </div>
+          {/if}
+          {#if m.settings?.length}
+            <SettingsForm toolId={id} settings={m.settings} />
+          {/if}
+        </wa-card>
+      {:else if launchOnly}
+        <LaunchPanel {tool} {onchanged} />
+      {:else if plainApp}
+        <EmbedPanel {tool} {onchanged} bind:running={embedded} bind:this={embedPanel} />
+      {:else}
+        <wa-card>
+          <p>{t("tool.noLauncher")}</p>
+          <p class="muted">{describe(tool.entry)}</p>
+        </wa-card>
+      {/if}
+    </section>
+    {#if pageTab === "about" && tool.entry.repo}
+      <section>
+        <wa-card>
+          <Readme repo={tool.entry.repo} />
+        </wa-card>
+      </section>
+    {/if}
+    {#if !embedded}{@render extra()}{/if}
+  </PageShell>
+{/if}
 
 <wa-dialog
   label={askHow || forgetOnly
@@ -626,12 +665,30 @@
     gap: var(--wa-space-xs);
     flex-wrap: wrap;
   }
-  .page {
+  .frame-page {
     flex: 1;
     display: flex;
     flex-direction: column;
     gap: var(--tuxhub-card-gap);
     min-height: 0;
+    padding: var(--tuxhub-page-margin);
+  }
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tuxhub-card-gap);
+  }
+  section.fill {
+    flex: 1;
+    min-height: 0;
+  }
+  .footer {
+    font-size: var(--wa-font-size-xs);
+  }
+  @media (max-width: 860px) {
+    .frame-page {
+      padding: var(--wa-space-m);
+    }
   }
   .buttons {
     display: flex;
