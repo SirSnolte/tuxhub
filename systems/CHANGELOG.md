@@ -17,6 +17,9 @@ All notable changes are documented in this file. The format follows
 
 ### Changed
 
+- Layout matches the shared tuxhub layout: the first tab is named "Systems",
+  and the line "Systems <version>" closes every page instead of only the
+  settings.
 - MokManager waits without a time limit for the confirmation of the key, as
   many monitors show a picture only after its 10 seconds. A small unit sets
   the usual 10 seconds again once nothing waits any more; removing Systems
