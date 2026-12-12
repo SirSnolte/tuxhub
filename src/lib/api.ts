@@ -1,7 +1,12 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { i18n } from "./i18n.svelte";
 
 export type Cmd = { command: string; args?: string[] };
+
+/** Progress of a tuxhub update: bytes while downloading, then installing. */
+export type SelfUpdateProgress =
+  | { received: number; total: number | null }
+  | { installing: true };
 
 export type Setting = {
   key: string;
@@ -319,6 +324,12 @@ export const api = {
   updates: () => invoke<Updates>("updates_list"),
   checkUpdates: () => invoke<Updates>("updates_check"),
   updatedFrom: () => invoke<string | null>("self_updated_from"),
+  /** Downloads, verifies and installs the available tuxhub update. */
+  selfUpdateInstall: (onProgress: (p: SelfUpdateProgress) => void) => {
+    const progress = new Channel<SelfUpdateProgress>();
+    progress.onmessage = onProgress;
+    return invoke<void>("self_update_install", { progress });
+  },
   webStatus: (id: string) => invoke<boolean>("tool_web_status", { id }),
   webWindow: (id: string) => invoke<void>("tool_web_window", { id }),
   embedMissing: () => invoke<string | null>("embed_missing"),

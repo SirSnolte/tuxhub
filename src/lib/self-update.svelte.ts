@@ -56,30 +56,27 @@ class SelfUpdate {
     }
   }
 
-  /** Downloads, verifies and installs the update, then restarts tuxhub. */
+  /** Downloads, verifies and installs the update, then restarts tuxhub.
+   * The hub installs it itself, so `.rpm` updates ask for the password once. */
   async install() {
     const update = this.available;
     if (!update) return;
     this.busy = true;
     this.error = null;
-    let total = 0;
-    let received = 0;
     try {
-      await update.downloadAndInstall((event) => {
-        if (event.event === "Started") {
-          total = event.data.contentLength ?? 0;
-          this.percent = 0;
-        } else if (event.event === "Progress") {
-          received += event.data.chunkLength;
-          this.percent = total ? Math.min(100, Math.round((received / total) * 100)) : null;
-        } else if (event.event === "Finished") {
+      this.percent = 0;
+      await api.selfUpdateInstall((p) => {
+        if ("installing" in p) {
           this.percent = null;
           this.installing = true;
+        } else {
+          this.percent = p.total ? Math.min(100, Math.round((p.received / p.total) * 100)) : null;
         }
       });
       await relaunch();
     } catch (e) {
-      this.error = t("selfupdate.failed", { error: errText(e) });
+      // A closed password prompt is the user's choice, not a failure.
+      if (errText(e) !== "cancelled") this.error = t("selfupdate.failed", { error: errText(e) });
     } finally {
       this.busy = false;
       this.installing = false;

@@ -4,6 +4,18 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.16.1] - 2026-12-12
+
+### Fixed
+
+- Updating the `.rpm` package asks for the password once and works with
+  RPM 6 (Fedora 43 and newer), which refuses packages without a GPG
+  signature. tuxhub verifies the update with its own signing key and then
+  installs it itself; before, the update failed and a second password prompt
+  appeared. tuxhub 0.16.0 and older cannot install this update by
+  themselves on these systems: install the `.rpm` once with
+  `sudo dnf install --nogpgcheck ./tuxhub-0.16.1-1.x86_64.rpm`.
+
 ## [0.16.0] - 2026-12-12
 
 ### Changed

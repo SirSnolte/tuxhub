@@ -10,6 +10,7 @@ mod local_updates;
 mod manifest;
 mod native;
 mod platform;
+mod self_update;
 mod shortcuts;
 mod sidebar;
 mod system;
@@ -2317,6 +2318,7 @@ pub fn run() {
             updates_list,
             updates_check,
             self_updated_from,
+            self_update::self_update_install,
             tool_web_status,
             tool_web_window,
             embed_missing,
