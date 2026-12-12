@@ -1,0 +1,12 @@
+#!/bin/sh
+# Installs the packages of a backup from the distribution's repositories.
+# Usage: restore-packages dnf|apt-get package...
+set -u
+. "${0%/*}/lib.sh"
+
+[ $# -ge 2 ] || fail "usage: restore-packages dnf|apt-get package..."
+check_manager "$1" dnf apt-get
+manager=$1
+shift
+check_names "$@"
+run "$BIN/$manager" -y install "$@"

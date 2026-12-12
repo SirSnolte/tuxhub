@@ -2,7 +2,8 @@
 //!
 //! Linux: Flatpaks in the installation they came from (`--user` without a
 //! question, `--system` after one in the interface), distribution packages
-//! all together in one `pkexec`, everything else "install manually".
+//! all together with one password prompt (see `admin`), everything else
+//! "install manually".
 //! Windows: `winget install --id <id> --exact --silent`, one app at a time.
 //! The other system's apps go through their counterpart in the app map;
 //! an unknown counterpart is never guessed. Workshop tools are installed by
@@ -11,6 +12,7 @@
 
 use super::format::{self, Install, LinuxInstall, WindowsInstall};
 use super::registry::AppMap;
+use crate::admin::{self, Purpose};
 use crate::tools::{Installation, Platform, Programs};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -118,8 +120,9 @@ impl Default for Installer {
     }
 }
 
-/// The local package manager, by the programs that exist.
-fn package_manager(programs: &Programs) -> Option<(PathBuf, &'static [&'static str])> {
+/// The package manager to install packages with: its name for tuxhub's
+/// helper, and the program to run without the helper.
+fn package_manager(programs: &Programs) -> Option<(&'static str, PathBuf)> {
     let found = |p: &Path| {
         if p.is_absolute() {
             p.is_file().then(|| p.to_path_buf())
@@ -128,9 +131,9 @@ fn package_manager(programs: &Programs) -> Option<(PathBuf, &'static [&'static s
         }
     };
     if let Some(dnf) = found(&programs.dnf) {
-        return Some((dnf, &["-y", "install"]));
+        return Some(("dnf", dnf));
     }
-    found(&programs.apt_get).map(|apt| (apt, &["-y", "install"][..]))
+    found(&programs.apt_get).map(|apt| ("apt-get", apt))
 }
 
 fn failure(out: &std::process::Output) -> String {
@@ -244,8 +247,9 @@ impl Installer {
         }
     }
 
-    /// Installs all `names` with one `pkexec <manager> -y install …`. A
-    /// closed password prompt skips them all.
+    /// Installs all `names` with one password prompt: tuxhub's helper
+    /// `restore-packages <manager> …`, or `pkexec <manager> -y install …`
+    /// without it. A closed password prompt skips them all.
     pub async fn packages(&self, names: &[String]) -> Outcome {
         if names.is_empty() {
             return Outcome::Installed;
@@ -255,34 +259,31 @@ impl Installer {
                 message: "invalid package name".into(),
             };
         }
-        let Some((manager, args)) = package_manager(&self.programs) else {
+        let Some((manager, program)) = package_manager(&self.programs) else {
             return Outcome::Skipped {
                 reason: "no-package-manager".into(),
             };
         };
-        let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut names: Vec<String> = names.to_vec();
         names.sort_unstable();
         names.dedup();
-        let out = Command::new(&self.programs.pkexec)
-            .arg(&manager)
-            .args(args)
-            .args(&names)
-            .stdin(Stdio::null())
-            .output()
-            .await;
-        match out {
-            Ok(o) => match o.status.code() {
-                Some(0) => Outcome::Installed,
-                Some(126) | Some(127) => Outcome::Skipped {
-                    reason: CANCELLED.into(),
-                },
-                _ => Outcome::Failed {
-                    message: failure(&o),
-                },
-            },
-            Err(e) => Outcome::Failed {
-                message: format!("could not run pkexec: {e}"),
-            },
+        let purpose = Purpose::RestorePackages;
+        let result = match admin::helper(&self.programs, purpose) {
+            Some(helper) => {
+                let args = std::iter::once(manager).chain(names.iter().map(String::as_str));
+                admin::pkexec(&self.programs, purpose, &names, &helper, args, None).await
+            }
+            None => {
+                let args = ["-y", "install"]
+                    .into_iter()
+                    .chain(names.iter().map(String::as_str));
+                admin::pkexec(&self.programs, purpose, &names, &program, args, None).await
+            }
+        };
+        match result {
+            Ok(()) => Outcome::Installed,
+            Err(e) if e == CANCELLED => Outcome::Skipped { reason: e },
+            Err(message) => Outcome::Failed { message },
         }
     }
 
@@ -303,7 +304,12 @@ impl Installer {
             "--accept-package-agreements",
             "--accept-source-agreements",
         ];
-        match self.run(&self.winget, &args).await {
+        // An installer for all users makes Windows ask for permission.
+        let items = [id.to_string()];
+        admin::announce(Purpose::RestorePackages, &items, true);
+        let out = self.run(&self.winget, &args).await;
+        admin::announce(Purpose::RestorePackages, &items, false);
+        match out {
             Ok(o) if o.status.success() => Outcome::Installed,
             // ERROR_CANCELLED: the user said no to the administrator prompt.
             Ok(o) if o.status.code() == Some(1223) => Outcome::Skipped {
@@ -570,6 +576,24 @@ mod tests {
                     "pkexec {} -y install a b",
                     f.dir.join("dnf").display()
                 )]
+            );
+        }
+
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn with_the_helper_packages_go_through_its_own_prompt() {
+            let f = Fakes::new("bk-helper");
+            crate::admin::tests::install_helpers(&f);
+            f.set("dnf", "exit 0");
+            let out = installer(&f).packages(&["b".into(), "a".into()]).await;
+            assert_eq!(out, Outcome::Installed);
+            let helper = f.dir.join("libexec/restore-packages");
+            assert_eq!(
+                f.calls(),
+                [
+                    format!("pkexec {} dnf a b", helper.display()),
+                    "dnf -y install a b".to_string()
+                ]
             );
         }
 

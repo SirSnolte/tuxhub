@@ -1,0 +1,15 @@
+#!/bin/sh
+# Installs the updates of installed packages.
+# Usage: packages-update dnf|apt-get package...
+set -u
+. "${0%/*}/lib.sh"
+
+[ $# -ge 2 ] || fail "usage: packages-update dnf|apt-get package..."
+check_manager "$1" dnf apt-get
+manager=$1
+shift
+check_names "$@"
+case $manager in
+dnf) run "$BIN/dnf" -y upgrade "$@" ;;
+apt-get) run "$BIN/apt-get" -y install --only-upgrade "$@" ;;
+esac

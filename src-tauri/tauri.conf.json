@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "tuxhub",
-  "version": "0.16.1",
+  "version": "0.17.0",
   "identifier": "io.github.sirsnolte.tuxhub",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -60,7 +60,31 @@
     "license": "MIT",
     "licenseFile": "../LICENSE",
     "copyright": "Copyright (c) 2026 SirSnolte",
-    "longDescription": "tuxhub installs, updates and launches gaming tools for Linux and Windows from a curated workshop. Tools can run in their own window or inside tuxhub."
+    "longDescription": "tuxhub installs, updates and launches gaming tools for Linux and Windows from a curated workshop. Tools can run in their own window or inside tuxhub.",
+    "linux": {
+      "rpm": {
+        "files": {
+          "/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.policy": "polkit/io.github.sirsnolte.tuxhub.policy",
+          "/usr/libexec/tuxhub/self-update": "polkit/helpers/self-update",
+          "/usr/libexec/tuxhub/packages-install": "polkit/helpers/packages-install",
+          "/usr/libexec/tuxhub/packages-update": "polkit/helpers/packages-update",
+          "/usr/libexec/tuxhub/packages-remove": "polkit/helpers/packages-remove",
+          "/usr/libexec/tuxhub/restore-packages": "polkit/helpers/restore-packages",
+          "/usr/libexec/tuxhub/lib.sh": "polkit/helpers/lib.sh"
+        }
+      },
+      "deb": {
+        "files": {
+          "/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.policy": "polkit/deb/io.github.sirsnolte.tuxhub.policy",
+          "/usr/lib/tuxhub/self-update": "polkit/helpers/self-update",
+          "/usr/lib/tuxhub/packages-install": "polkit/helpers/packages-install",
+          "/usr/lib/tuxhub/packages-update": "polkit/helpers/packages-update",
+          "/usr/lib/tuxhub/packages-remove": "polkit/helpers/packages-remove",
+          "/usr/lib/tuxhub/restore-packages": "polkit/helpers/restore-packages",
+          "/usr/lib/tuxhub/lib.sh": "polkit/helpers/lib.sh"
+        }
+      }
+    }
   },
   "plugins": {
     "updater": {

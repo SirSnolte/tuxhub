@@ -6,6 +6,8 @@
   import { t } from "./i18n.svelte";
   import { toast } from "./state.svelte";
   import { checkedOf } from "./wa";
+  import AdminPrompt from "./AdminPrompt.svelte";
+  import { isCancelled } from "./admin-prompt";
   import { blockedReason, type Member, type WEntry } from "./workshop-model";
 
   let { entry, onclose }: { entry: WEntry | null; onclose: (removed: boolean) => void } = $props();
@@ -90,7 +92,8 @@
         "info",
       );
     } catch (err) {
-      toast(`${entry.name}: ${errText(err) === "cancelled" ? t("ws.cancelled") : errText(err)}`);
+      // A closed password prompt changes nothing and is no error.
+      if (!isCancelled(err)) toast(`${entry.name}: ${errText(err)}`);
     } finally {
       removing = false;
       onclose(removed && !store);
@@ -131,6 +134,7 @@
           {/if}
         {/if}
       {/each}
+      {#if removing}<AdminPrompt purposes={["packages-remove"]} />{/if}
       {#if withData}
         <wa-checkbox checked={keep} onchange={(e: Event) => (keep = checkedOf(e))}>{t("rm.keep")}</wa-checkbox>
       {/if}

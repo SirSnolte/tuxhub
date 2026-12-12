@@ -1,0 +1,16 @@
+#!/bin/sh
+# Removes installed packages.
+# Usage: packages-remove dnf|zypper|apt-get package...
+set -u
+. "${0%/*}/lib.sh"
+
+[ $# -ge 2 ] || fail "usage: packages-remove dnf|zypper|apt-get package..."
+check_manager "$1" dnf zypper apt-get
+manager=$1
+shift
+check_names "$@"
+case $manager in
+dnf) run "$BIN/dnf" -y remove "$@" ;;
+zypper) run "$BIN/zypper" --non-interactive remove "$@" ;;
+apt-get) run "$BIN/apt-get" -y remove "$@" ;;
+esac

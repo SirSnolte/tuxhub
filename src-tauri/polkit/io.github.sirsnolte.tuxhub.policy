@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- One action per task tuxhub needs root for. pkexec shows the action's
+     message instead of the raw command; each helper does only its one task. -->
+<policyconfig>
+  <vendor>tuxhub</vendor>
+  <vendor_url>https://github.com/SirSnolte/tuxhub</vendor_url>
+  <icon_name>tuxhub</icon_name>
+
+  <action id="io.github.sirsnolte.tuxhub.self-update">
+    <description>Install a tuxhub update</description>
+    <description xml:lang="de">tuxhub-Update installieren</description>
+    <message>Install a tuxhub update</message>
+    <message xml:lang="de">tuxhub-Update installieren</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/tuxhub/self-update</annotate>
+  </action>
+
+  <action id="io.github.sirsnolte.tuxhub.packages-install">
+    <description>Install apps from the workshop</description>
+    <description xml:lang="de">Apps aus dem Workshop installieren</description>
+    <message>Install apps from the workshop</message>
+    <message xml:lang="de">Apps aus dem Workshop installieren</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/tuxhub/packages-install</annotate>
+  </action>
+
+  <action id="io.github.sirsnolte.tuxhub.packages-update">
+    <description>Install updates for your apps</description>
+    <description xml:lang="de">Updates für deine Apps installieren</description>
+    <message>Install updates for your apps</message>
+    <message xml:lang="de">Updates für deine Apps installieren</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/tuxhub/packages-update</annotate>
+  </action>
+
+  <action id="io.github.sirsnolte.tuxhub.packages-remove">
+    <description>Remove apps</description>
+    <description xml:lang="de">Apps entfernen</description>
+    <message>Remove apps</message>
+    <message xml:lang="de">Apps entfernen</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/tuxhub/packages-remove</annotate>
+  </action>
+
+  <action id="io.github.sirsnolte.tuxhub.restore-packages">
+    <description>Reinstall the apps of a backup</description>
+    <description xml:lang="de">Apps aus einer Sicherung wieder installieren</description>
+    <message>Reinstall the apps of a backup</message>
+    <message xml:lang="de">Apps aus einer Sicherung wieder installieren</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/tuxhub/restore-packages</annotate>
+  </action>
+</policyconfig>

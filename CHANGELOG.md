@@ -4,6 +4,33 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.17.0] - 2026-12-12
+
+### Changed
+
+- Every password prompt says what it is for. Right before it appears, tuxhub
+  names the task in one sentence, for example "Your system will ask for your
+  password to install tuxhub 0.17.0.", in the update banner, the progress of
+  an installation, the remove dialog, the restore or, for updates of apps,
+  as a note at the bottom right. On Windows it says when Windows may ask for
+  permission (installing apps of a backup with winget).
+- The system's own prompt shows a short title instead of the raw command:
+  the `.rpm` and `.deb` packages ship a polkit policy with one action per
+  task (install a tuxhub update, install apps from the workshop, install
+  updates for your apps, remove apps, reinstall the apps of a backup) and a
+  small helper for each that accepts only fixed words and package names.
+  Without the policy (AppImage, development build) tuxhub uses pkexec
+  directly, as before.
+- Closing a password prompt is no longer reported as an error; nothing
+  changes.
+
+### Security
+
+- tuxhub no longer runs package managers with arguments of its choosing as
+  root when the policy is installed: each helper checks its arguments,
+  reads packages from standard input into a folder only root can read and
+  installs a tuxhub update only from a package named `tuxhub`.
+
 ## [0.16.1] - 2026-12-12
 
 ### Fixed

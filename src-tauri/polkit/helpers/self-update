@@ -1,0 +1,27 @@
+#!/bin/sh
+# Installs a tuxhub update. Usage: self-update rpm|deb < package
+#
+# Only a package named tuxhub is installed. tuxhub verified the package
+# against its update signing key before; the release packages carry no GPG
+# signature, so RPM's own check is skipped.
+set -u
+. "${0%/*}/lib.sh"
+
+[ $# -eq 1 ] || fail "usage: self-update rpm|deb < package"
+case $1 in
+rpm)
+    read_package rpm
+    name=$("$BIN/rpm" -qp --nosignature --queryformat '%{NAME}' "$PACKAGE") ||
+        fail "could not read the package"
+    [ "$name" = tuxhub ] || fail "the package is not tuxhub"
+    run "$BIN/rpm" -U --nosignature "$PACKAGE"
+    ;;
+deb)
+    read_package deb
+    name=$("$BIN/dpkg-deb" --field "$PACKAGE" Package) ||
+        fail "could not read the package"
+    [ "$name" = tuxhub ] || fail "the package is not tuxhub"
+    run "$BIN/dpkg" -i "$PACKAGE"
+    ;;
+*) fail "unsupported package type: $1" ;;
+esac

@@ -7,6 +7,7 @@
   import { backupApi, backupErr, type Preview, type Task } from "./backup-api";
   import { initialChoice, summary, type Choice, type TreeItem } from "./backup-model";
   import BackupTree from "./BackupTree.svelte";
+  import AdminPrompt from "./AdminPrompt.svelte";
   import PageShell from "./PageShell.svelte";
   import { i18n, t, tCode } from "./i18n.svelte";
   import { valueOf } from "./wa";
@@ -167,7 +168,10 @@
   {#if tasks}
     <wa-card>
       <h2>{running ? t("restore.progress") : openTasks.length ? t("restore.doneIssues") : t("restore.done")}</h2>
-      {#if running}<wa-progress-bar indeterminate></wa-progress-bar>{/if}
+      {#if running}
+        <wa-progress-bar indeterminate></wa-progress-bar>
+        <AdminPrompt purposes={["restore-packages"]} />
+      {/if}
       <ul class="tasks" aria-live="polite">
         {#each tasks as task (task.key + task.kind)}
           <li>

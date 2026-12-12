@@ -7,6 +7,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { ArrowUp, Check, ChevronDown, Funnel, LayoutGrid, List, Search } from "@lucide/svelte";
   import { api, errText, type LocalUpdateProgress } from "./api";
+  import { isCancelled } from "./admin-prompt";
   import { t } from "./i18n.svelte";
   import { allEntries, apps, labels, loadApps, reloadApps } from "./apps.svelte";
   import { pin, unpin } from "./sidebar.svelte";
@@ -192,7 +193,8 @@
       await onchanged();
       await reloadApps();
     } catch (err) {
-      toast(`${e.name}: ${errText(err)}`);
+      // A closed password prompt changes nothing and is no error.
+      if (!isCancelled(err)) toast(`${e.name}: ${errText(err)}`);
     } finally {
       busy = busy.filter((b) => b !== id);
     }
@@ -242,8 +244,9 @@
       for (const r of results) {
         const m = bulk.find((x) => x.desktopId === r.desktop_id)!;
         if (r.ok) finished.push(m.key);
-        else {
-          const why = r.error === "cancelled" ? t("ws.cancelled") : r.error === "updated elsewhere" ? t("ws.updatedElsewhere") : (r.error ?? "");
+        else if (!isCancelled(r.error)) {
+          // A closed password prompt changes nothing and is no error.
+          const why = r.error === "updated elsewhere" ? t("ws.updatedElsewhere") : (r.error ?? "");
           toast(`${m.name}: ${why}`);
         }
       }
@@ -254,7 +257,7 @@
         await installAndRestart(m.toolId, m.running);
         finished.push(m.key);
       } catch (err) {
-        toast(`${m.name}: ${errText(err)}`);
+        if (!isCancelled(err)) toast(`${m.name}: ${errText(err)}`);
       }
     }
     busy = [];

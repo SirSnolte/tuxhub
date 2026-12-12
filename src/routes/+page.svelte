@@ -16,6 +16,8 @@
   import HubSettings from "$lib/HubSettings.svelte";
   import SelfUpdate from "$lib/SelfUpdate.svelte";
   import { loadPlatform } from "$lib/platform.svelte";
+  import AdminPrompt from "$lib/AdminPrompt.svelte";
+  import { followAdminPrompts } from "$lib/admin-prompts.svelte";
   import RestoreView from "$lib/RestoreView.svelte";
   import WelcomeView from "$lib/WelcomeView.svelte";
   import { backupApi } from "$lib/backup-api";
@@ -139,6 +141,7 @@
     // A backup file dropped on the window opens the restore.
     const stopDrops = listenDrops((file) => (view = { kind: "restore", file }));
     loadPlatform();
+    const stopAdminPrompts = followAdminPrompts();
     loadApps();
     const stopWatching = watchApps();
     api.shortcuts().then((s) => (shortcuts = s));
@@ -157,6 +160,7 @@
       }),
     ];
     return () => {
+      stopAdminPrompts();
       document.removeEventListener("dragstart", noNativeDrag);
       stopWatching();
       stopDrops.then((f) => f());
@@ -286,6 +290,7 @@
   </main>
 
   <div class="toasts" aria-live="polite">
+    <AdminPrompt fallback />
     {#each hub.toasts as toastItem (toastItem.id)}
       <div class="toast" class:error={toastItem.kind === "error"} transition:fly={{ y: 12, duration: 180 }}>
         {#if toastItem.kind === "error"}

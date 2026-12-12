@@ -4,10 +4,14 @@
   import { ArrowUp, CircleCheck } from "@lucide/svelte";
   import { t } from "./i18n.svelte";
   import { notesHtml, selfUpdate } from "./self-update.svelte";
+  import AdminPrompt from "./AdminPrompt.svelte";
+  import { adminPrompts, claim } from "./admin-prompts.svelte";
 
   const RELEASES = "https://github.com/SirSnolte/tuxhub/releases";
 
   onMount(() => selfUpdate.start());
+  // The password prompt of an update is explained in this banner.
+  onMount(() => claim(["self-update"]));
 
   const visible = $derived(!!selfUpdate.available && (!selfUpdate.dismissed || selfUpdate.busy));
   const notes = $derived(selfUpdate.available?.body ? notesHtml(selfUpdate.available.body) : "");
@@ -29,7 +33,13 @@
       <div class="text">
         <strong>{t("selfupdate.available", { version: selfUpdate.available.version })}</strong>
         {#if selfUpdate.installing}
-          <span class="small">{t("selfupdate.installing")}</span>
+          <span class="small">
+            {#if adminPrompts.current?.purpose === "self-update"}
+              <AdminPrompt purposes={["self-update"]} inline />
+            {:else}
+              {t("selfupdate.installing")}
+            {/if}
+          </span>
         {:else if selfUpdate.percent !== null}
           <span class="small">{t("selfupdate.downloading", { percent: selfUpdate.percent })}</span>
           <wa-progress-bar value={selfUpdate.percent} label={t("selfupdate.downloading", { percent: selfUpdate.percent })}

@@ -2,6 +2,7 @@
 //! removed and what goes with it; packages the desktop or system needs are
 //! blocked. Removing runs the preview again and never trusts the interface.
 
+use crate::admin::{self, Purpose};
 use crate::local_apps::{LocalApp, LocalSource};
 use crate::tools::{self, Installation, Programs};
 use serde::Serialize;
@@ -290,23 +291,16 @@ pub async fn remove(env: &Env<'_>, app: &LocalApp, keep_data: bool) -> Result<()
             run(&env.programs.flatpak, &args).await
         }
         ("dnf", LocalSource::Rpm { package }) => {
-            let dnf = if env.programs.dnf.is_absolute() {
-                env.programs.dnf.clone()
-            } else {
-                crate::embed::which(&env.programs.dnf.to_string_lossy()).ok_or("dnf is missing")?
-            };
-            let out = Command::new(&env.programs.pkexec)
-                .arg(&dnf)
-                .args(["-y", "remove", package])
-                .stdin(Stdio::null())
-                .output()
-                .await
-                .map_err(|e| format!("could not run pkexec: {e}"))?;
-            match out.status.code() {
-                Some(0) => Ok(()),
-                Some(126) | Some(127) => Err(crate::local_updates::CANCELLED.into()),
-                _ => Err(tools::failure_text(&out)),
+            let programs = env.programs;
+            let purpose = Purpose::PackagesRemove;
+            let items = [app.name.clone()];
+            if let Some(helper) = admin::helper(programs, purpose) {
+                let args = ["dnf", package.as_str()];
+                return admin::pkexec(programs, purpose, &items, &helper, args, None).await;
             }
+            let dnf = admin::absolute(&programs.dnf)?;
+            let args = ["-y", "remove", package.as_str()];
+            admin::pkexec(programs, purpose, &items, &dnf, args, None).await
         }
         ("steam", LocalSource::Game { game, .. }) => {
             let id = steam_app_id(game).ok_or("invalid Steam app id")?;
@@ -505,6 +499,21 @@ Transaction Summary:
         let pk: Vec<_> = calls.iter().filter(|c| c.starts_with("pkexec")).collect();
         assert_eq!(pk.len(), 1);
         assert!(pk[0].ends_with("/dnf -y remove gimp"), "{}", pk[0]);
+    }
+
+    #[tokio::test]
+    async fn with_the_helper_remove_goes_through_its_own_prompt() {
+        let s = Setup::new("lr-helper");
+        crate::admin::tests::install_helpers(&s.f);
+        s.dnf_removes(&["gimp"]);
+        remove(&s.env(), &rpm("gimp"), true).await.unwrap();
+        let calls = s.f.calls();
+        let helper = s.f.dir.join("libexec/packages-remove");
+        let i = calls
+            .iter()
+            .position(|c| *c == format!("pkexec {} dnf gimp", helper.display()))
+            .unwrap_or_else(|| panic!("{calls:?}"));
+        assert_eq!(calls[i + 1], "dnf -y remove gimp");
     }
 
     #[tokio::test]

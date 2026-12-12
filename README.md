@@ -139,6 +139,12 @@ Windows SmartScreen asks once: choose *More info*, then *Run anyway*.
 From then on tuxhub updates itself. Installing an update of the `.rpm` or
 `.deb` package asks for your password once, as for any system package.
 
+Every password prompt says what it is for: right before it appears, tuxhub
+names the task in one sentence ("Your system will ask for your password to
+install tuxhub 0.17.0."), and the system's own window shows a short title
+such as *Install a tuxhub update* instead of a raw command. Closing the
+prompt changes nothing and is not reported as an error.
+
 <details>
 <summary><b>Optional dependencies on Linux</b></summary>
 
@@ -235,7 +241,7 @@ check.
   script or a shared launcher such as a shell), it opens in its own window.
   tuxhub never starts a second instance.
 - **Updates:** Flatpaks are updated with `flatpak update` from the remote
-  they came from, packages with one `pkexec dnf upgrade` for all of them.
+  they came from, packages with one password prompt for all of them.
   Running apps are quit after one question and started again. AppImages and
   other programs update themselves. On Debian-based systems packages are
   updated with your package manager.
@@ -371,7 +377,28 @@ npm run check
 ## 🔒 Security
 
 Tools installed through tuxhub run with the permissions of your user account,
-like any other application. Please report vulnerabilities as described in
+like any other application.
+
+tuxhub itself needs root only to install, update or remove packages. The
+`.rpm` and `.deb` packages ship a polkit policy
+(`/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.policy`) with one
+action per task, and for each task a small helper (`/usr/libexec/tuxhub/`,
+on Debian `/usr/lib/tuxhub/`) that pkexec runs:
+
+| Action | Helper | What it does |
+|---|---|---|
+| `io.github.sirsnolte.tuxhub.self-update` | `self-update` | installs a tuxhub update, only a package named `tuxhub` |
+| `io.github.sirsnolte.tuxhub.packages-install` | `packages-install` | installs an app's package from the workshop |
+| `io.github.sirsnolte.tuxhub.packages-update` | `packages-update` | installs updates of installed packages |
+| `io.github.sirsnolte.tuxhub.packages-remove` | `packages-remove` | removes packages |
+| `io.github.sirsnolte.tuxhub.restore-packages` | `restore-packages` | installs the packages of a backup from the repositories |
+
+Each helper accepts only fixed words and package names, runs the package
+manager by its full path and never passes an argument to a shell. Packages
+arrive on standard input and are checked in a folder only root can read.
+Every action requires an administrator's password each time. Without the
+policy (AppImage, development build) tuxhub runs the package manager
+through pkexec directly, with the same note in the app. Please report vulnerabilities as described in
 [SECURITY.md](SECURITY.md).
 
 ## 🤝 Contributing

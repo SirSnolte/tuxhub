@@ -1,15 +1,16 @@
 //! Updates of every app of the start menu: one `dnf check-update` for all
 //! packages and one `flatpak remote-ls --updates` per installation find them (see
 //! `tools::pending_flatpaks` for OCI registries);
-//! one `pkexec dnf upgrade` (one password) and one `flatpak update` per
+//! one `dnf upgrade` with one password prompt (see `admin`) and one `flatpak update` per
 //! installation install them. Games, AppImages and other programs are
 //! updated elsewhere.
 
+use crate::admin::{self, Purpose};
 use crate::local_apps::{LocalApp, LocalSource};
 use crate::tools::{self, Installation, Programs};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use tokio::process::Command;
 
@@ -228,15 +229,6 @@ impl Pending {
     }
 }
 
-/// A program pkexec runs: only by its full path.
-fn absolute(program: &Path) -> Result<PathBuf, String> {
-    if program.is_absolute() {
-        return Ok(program.to_path_buf());
-    }
-    crate::embed::which(&program.to_string_lossy())
-        .ok_or_else(|| format!("{} is missing", program.display()))
-}
-
 fn result(desktop_id: &str, outcome: &Result<(), String>) -> UpdateResult {
     UpdateResult {
         desktop_id: desktop_id.to_string(),
@@ -298,7 +290,15 @@ pub async fn update(
         for (d, _) in &packages {
             progress(d, "dnf");
         }
-        let outcome = upgrade_packages(programs, &packages).await;
+        // The prompt names the apps, as the window does.
+        let mut names: Vec<String> = packages
+            .iter()
+            .filter_map(|(d, _)| apps.iter().find(|a| a.desktop_id == *d))
+            .map(|a| a.name.clone())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let outcome = upgrade_packages(programs, &packages, &names).await;
         for (d, _) in &packages {
             results.insert(d.clone(), result(d, &outcome));
         }
@@ -332,35 +332,34 @@ pub async fn update(
         .collect()
 }
 
-/// One `pkexec dnf -y upgrade p1 p2 …`, each package its own argument.
+/// One password prompt for all packages: tuxhub's helper
+/// `packages-update dnf p1 p2 …`, or `pkexec dnf -y upgrade p1 p2 …` without
+/// it; each package is its own argument.
 async fn upgrade_packages(
     programs: &Programs,
     packages: &[(String, String)],
+    apps: &[String],
 ) -> Result<(), String> {
-    let dnf = absolute(&programs.dnf)?;
-    let mut names: Vec<&str> = packages.iter().map(|(_, p)| p.as_str()).collect();
+    let mut names: Vec<String> = packages.iter().map(|(_, p)| p.clone()).collect();
     names.sort_unstable();
     names.dedup();
-    let out = Command::new(&programs.pkexec)
-        .arg(&dnf)
-        .args(["-y", "upgrade"])
-        .args(&names)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(|e| format!("could not run pkexec: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(()),
-        // The password prompt was closed or the user may not do this.
-        Some(126) | Some(127) => Err(CANCELLED.into()),
-        _ => Err(tools::failure_text(&out)),
+    let purpose = Purpose::PackagesUpdate;
+    if let Some(helper) = admin::helper(programs, purpose) {
+        let args = std::iter::once("dnf").chain(names.iter().map(String::as_str));
+        return admin::pkexec(programs, purpose, apps, &helper, args, None).await;
     }
+    let dnf = admin::absolute(&programs.dnf)?;
+    let args = ["-y", "upgrade"]
+        .into_iter()
+        .chain(names.iter().map(String::as_str));
+    admin::pkexec(programs, purpose, apps, &dnf, args, None).await
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::tools::Fakes;
+    use std::path::PathBuf;
 
     fn app(desktop_id: &str, source: LocalSource) -> LocalApp {
         LocalApp {
@@ -554,6 +553,43 @@ grub2-tools.x86_64                 1:2.12-30.fc44            updates
         let stages = stages.into_inner().unwrap();
         assert!(stages.contains(&"gimp.desktop dnf".into()));
         assert!(stages.contains(&"chat.desktop done".into()));
+    }
+
+    #[tokio::test]
+    async fn with_the_helper_packages_go_through_its_own_prompt() {
+        crate::admin::tests::announced(); // start recording before the prompt
+        let f = Fakes::new("lu-helper");
+        crate::admin::tests::install_helpers(&f);
+        f.set("dnf", "exit 0");
+        let apps = [
+            rpm("firefox.desktop", "firefox"),
+            rpm("gimp.desktop", "gimp"),
+        ];
+        let results = update(
+            &f.programs,
+            &apps,
+            &ids(&["gimp.desktop", "firefox.desktop"]),
+            |_, _| {},
+        )
+        .await;
+        assert!(results.iter().all(|r| r.ok), "{results:?}");
+        let helper = f.dir.join("libexec/packages-update");
+        assert_eq!(
+            f.calls(),
+            [
+                format!("pkexec {} dnf firefox gimp", helper.display()),
+                "dnf -y upgrade firefox gimp".to_string(),
+            ]
+        );
+        // The prompt is announced with the apps' names.
+        let names = ["firefox.desktop", "gimp.desktop"]
+            .map(String::from)
+            .to_vec();
+        assert!(
+            crate::admin::tests::announced()
+                .iter()
+                .any(|p| p.purpose == Purpose::PackagesUpdate && p.items == names && p.active)
+        );
     }
 
     #[tokio::test]

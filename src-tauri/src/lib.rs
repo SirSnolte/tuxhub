@@ -1,3 +1,4 @@
+mod admin;
 mod appstream;
 mod backup;
 mod embed;
@@ -2178,6 +2179,11 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            // The window says what each password prompt is for.
+            let handle = app.handle().clone();
+            admin::on_prompt(move |prompt| {
+                let _ = handle.emit("admin-prompt", prompt);
+            });
             let tools_dir = app.path().app_data_dir()?.join("tools");
             let config_dir = app.path().app_config_dir()?;
             let settings_dir = config_dir.join("settings");

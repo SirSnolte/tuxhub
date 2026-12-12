@@ -8,6 +8,7 @@
 //! `tuxhub/apps/<id>.toml` in `$XDG_DATA_HOME` or one of `$XDG_DATA_DIRS`
 //! (see [`discover`]). They appear like any other installed tool.
 
+use crate::admin;
 use crate::embed::which;
 use crate::github;
 use crate::manifest::{Manifest, safe_relative, valid_id};
@@ -810,6 +811,11 @@ pub struct Programs {
     pub apt_get: PathBuf,
     /// Runs a program as root; it asks for the password.
     pub pkexec: PathBuf,
+    /// Where polkit reads policies; tuxhub's says whether its helpers are
+    /// installed (see `admin`).
+    pub polkit_actions: PathBuf,
+    /// Folders the packages put tuxhub's admin helpers in.
+    pub admin_helpers: Vec<PathBuf>,
     /// Opens a link with the app that handles it (a store client).
     pub xdg_open: PathBuf,
     /// Longest time a query may take before it counts as "not installed".
@@ -829,6 +835,8 @@ impl Default for Programs {
             apt: "apt".into(),
             apt_get: "apt-get".into(),
             pkexec: "pkexec".into(),
+            polkit_actions: crate::admin::POLICY_DIR.into(),
+            admin_helpers: crate::admin::HELPER_DIRS.map(PathBuf::from).to_vec(),
             xdg_open: "xdg-open".into(),
             timeout: Duration::from_secs(5),
             network_timeout: Duration::from_secs(60),
@@ -1255,7 +1263,9 @@ pub async fn install<R: Runtime>(
             write_record(&dir, &inst)?;
             Ok(inst)
         }
-        Source::SystemPackage { .. } => install_system_package(app, tools_dir, entry).await,
+        Source::SystemPackage { .. } => {
+            install_system_package(app, programs, tools_dir, entry).await
+        }
         Source::Local { .. } => Err("local tools are linked, not installed".into()),
         Source::External { .. } => Err("this tool is installed outside tuxhub".into()),
         Source::DistroPackage { .. } | Source::Launcher { .. } => Err(format!(
@@ -1480,31 +1490,52 @@ impl PackageManager {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// Installs the package `file` of the app `name` with one password
+    /// prompt: tuxhub's helper `packages-install`, which reads the package
+    /// from standard input, or the package manager through pkexec.
+    async fn install_file(
+        self,
+        programs: &Programs,
+        file: &Path,
+        name: &str,
+    ) -> Result<(), String> {
+        let purpose = admin::Purpose::PackagesInstall;
+        let items = [name.to_string()];
+        if let Some(helper) = admin::helper(programs, purpose) {
+            let bytes =
+                std::fs::read(file).map_err(|e| format!("could not read the package: {e}"))?;
+            let kind = if self.rpm() { "rpm" } else { "deb" };
+            let args = [self.program(), kind];
+            return admin::pkexec(programs, purpose, &items, &helper, args, Some(&bytes)).await;
+        }
+        self.run_privileged(programs, purpose, &items, self.install_args(file))
+            .await
+    }
+
+    /// Removes `package` of the app `name` with one password prompt: tuxhub's
+    /// helper `packages-remove`, or the package manager through pkexec.
+    async fn remove(self, programs: &Programs, package: &str, name: &str) -> Result<(), String> {
+        let purpose = admin::Purpose::PackagesRemove;
+        let items = [name.to_string()];
+        if let Some(helper) = admin::helper(programs, purpose) {
+            let args = [self.program(), package];
+            return admin::pkexec(programs, purpose, &items, &helper, args, None).await;
+        }
+        self.run_privileged(programs, purpose, &items, self.remove_args(package))
+            .await
+    }
+
     /// Runs the package manager as root. pkexec asks for the password.
-    async fn run_privileged(self, args: Vec<String>) -> Result<(), String> {
-        let pkexec = which("pkexec").ok_or("pkexec is not installed")?;
+    async fn run_privileged(
+        self,
+        programs: &Programs,
+        purpose: admin::Purpose,
+        items: &[String],
+        args: Vec<String>,
+    ) -> Result<(), String> {
         let program =
             which(self.program()).ok_or_else(|| format!("{} is missing", self.program()))?;
-        let out = Command::new(pkexec)
-            .arg(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map_err(|e| format!("could not run pkexec: {e}"))?;
-        match out.status.code() {
-            Some(0) => Ok(()),
-            Some(126) => Err("the password prompt was cancelled".into()),
-            Some(127) => Err("not authorized to install packages".into()),
-            _ => {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                Err(if err.is_empty() {
-                    String::from_utf8_lossy(&out.stdout).trim().to_string()
-                } else {
-                    err
-                })
-            }
-        }
+        admin::pkexec(programs, purpose, items, &program, args, None).await
     }
 }
 
@@ -1512,6 +1543,7 @@ impl PackageManager {
 /// installs it with the package manager.
 async fn install_system_package<R: Runtime>(
     app: &AppHandle<R>,
+    programs: &Programs,
     tools_dir: &Path,
     entry: &Entry,
 ) -> Result<Installed, String> {
@@ -1548,7 +1580,7 @@ async fn install_system_package<R: Runtime>(
             ));
         }
         progress(app, stage(id, "package", None));
-        pm.run_privileged(pm.install_args(&file)).await?;
+        pm.install_file(programs, &file, &entry.name).await?;
         if !Path::new(command).is_file() {
             return Err(format!("the package does not provide {command}"));
         }
@@ -1566,15 +1598,21 @@ async fn install_system_package<R: Runtime>(
     result
 }
 
-/// Removes a system package unless it is already gone.
-async fn remove_system_package(package: &str, rpm: bool, deb: bool) -> Result<(), String> {
+/// Removes the system package of the app `name` unless it is already gone.
+async fn remove_system_package(
+    programs: &Programs,
+    package: &str,
+    name: &str,
+    rpm: bool,
+    deb: bool,
+) -> Result<(), String> {
     let Some(pm) = PackageManager::detect(rpm, deb) else {
         return Ok(());
     };
     if !pm.installed(package).await {
         return Ok(());
     }
-    pm.run_privileged(pm.remove_args(package)).await
+    pm.remove(programs, package, name).await
 }
 
 async fn install_github<R: Runtime>(
@@ -1901,7 +1939,14 @@ pub async fn uninstall(
         package, rpm, deb, ..
     } = &inst.entry.source
     {
-        remove_system_package(package, rpm.is_some(), deb.is_some()).await?;
+        remove_system_package(
+            programs,
+            package,
+            &inst.entry.name,
+            rpm.is_some(),
+            deb.is_some(),
+        )
+        .await?;
     }
     if let Some(setup) = &inst.setup {
         run_uninstaller(&inst.entry.name, &setup.uninstall).await?;
@@ -2484,36 +2529,22 @@ pub async fn update_distro_package(
     };
     inst.entry.validate()?;
     let rpm = *manager == PackageFormat::Rpm;
-    let (program, args): (&Path, Vec<&str>) = if rpm {
-        (&programs.dnf, vec!["-y", "upgrade", package])
+    let purpose = admin::Purpose::PackagesUpdate;
+    let items = [inst.entry.name.clone()];
+    if let Some(helper) = admin::helper(programs, purpose) {
+        let args = [if rpm { "dnf" } else { "apt-get" }, package.as_str()];
+        admin::pkexec(programs, purpose, &items, &helper, args, None).await?;
     } else {
-        (
-            &programs.apt_get,
-            vec!["install", "-y", "--only-upgrade", package],
-        )
-    };
-    // pkexec runs only a program it finds by its full path.
-    let program = if program.is_absolute() {
-        program.to_path_buf()
-    } else {
-        which(&program.to_string_lossy())
-            .ok_or_else(|| format!("{} is missing", program.display()))?
-    };
-    let out = Command::new(&programs.pkexec)
-        .arg(&program)
-        .args(&args)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .map_err(|e| format!("could not run pkexec: {e}"))?;
-    match out.status.code() {
-        Some(0) => {}
-        Some(126) => return Err("the password prompt was cancelled".into()),
-        Some(127) => return Err("not authorized to install packages".into()),
-        _ => {
-            let err = failure_text(&out);
-            return Err(err);
-        }
+        let (program, args): (&Path, Vec<&str>) = if rpm {
+            (&programs.dnf, vec!["-y", "upgrade", package])
+        } else {
+            (
+                &programs.apt_get,
+                vec!["install", "-y", "--only-upgrade", package],
+            )
+        };
+        let program = admin::absolute(program)?;
+        admin::pkexec(programs, purpose, &items, &program, args, None).await?;
     }
     let mut updated = inst.clone();
     if let Some(v) = programs.package_version(package, rpm, !rpm).await {
@@ -2668,6 +2699,8 @@ impl Fakes {
             apt: dir.join("apt"),
             apt_get: dir.join("apt-get"),
             pkexec: dir.join("pkexec"),
+            polkit_actions: dir.join("polkit-actions"),
+            admin_helpers: vec![dir.join("libexec")],
             xdg_open: dir.join("xdg-open"),
             timeout: Duration::from_secs(5),
             network_timeout: Duration::from_secs(5),
@@ -2698,6 +2731,18 @@ impl Fakes {
             .write_all(script.as_bytes())
             .unwrap();
         assert!(child.wait().unwrap().success());
+    }
+
+    /// Copies the program `source` to `dest`, executable, also by a child
+    /// process (see [`Fakes::set`]).
+    pub fn set_from(&self, dest: &Path, source: PathBuf) {
+        let status = std::process::Command::new("install")
+            .args(["-m", "755"])
+            .arg(source)
+            .arg(dest)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     /// A flatpak that finds the app in the given installations and accepts
@@ -4223,6 +4268,68 @@ mod tests {
             .unwrap();
         assert_eq!(out.version.as_deref(), Some("3.0.21"));
         assert!(f.calls()[0].ends_with("apt-get install -y --only-upgrade clock"));
+    }
+
+    #[tokio::test]
+    async fn with_the_helper_upgrade_goes_through_its_own_prompt() {
+        let f = Fakes::new("upgrade-helper");
+        crate::admin::tests::install_helpers(&f);
+        let tools = f.dir.join("tools");
+        std::fs::create_dir_all(tools.join("local.clock")).unwrap();
+        f.set("apt-get", "exit 0");
+        f.set("dpkg-query", "printf 3.0.21-1");
+        let out = update_distro_package(&tools, &f.programs, &distro_inst("deb"))
+            .await
+            .unwrap();
+        assert_eq!(out.version.as_deref(), Some("3.0.21"));
+        let helper = f.dir.join("libexec/packages-update");
+        let calls = f.calls();
+        assert_eq!(
+            calls[0],
+            format!("pkexec {} apt-get clock", helper.display())
+        );
+        assert_eq!(calls[1], "apt-get -y install --only-upgrade clock");
+    }
+
+    #[tokio::test]
+    async fn with_the_helper_workshop_packages_install_and_remove_through_it() {
+        let f = Fakes::new("pm-helper");
+        crate::admin::tests::install_helpers(&f);
+        let got = f.dir.join("got");
+        f.set(
+            "dnf",
+            &format!(
+                "case $2 in install) cat \"$3\" > '{}';; esac",
+                got.display()
+            ),
+        );
+        f.set("apt-get", "exit 0");
+        let file = f.dir.join("clock-1.0.rpm");
+        std::fs::write(&file, b"package bytes").unwrap();
+        PackageManager::Dnf
+            .install_file(&f.programs, &file, "Clock")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), b"package bytes");
+        PackageManager::Apt
+            .remove(&f.programs, "clock", "Clock")
+            .await
+            .unwrap();
+        let dir = f.dir.join("libexec");
+        let calls = f.calls();
+        assert_eq!(
+            calls[0],
+            format!("pkexec {} dnf rpm", dir.join("packages-install").display())
+        );
+        assert!(calls[1].starts_with("dnf -y install /"), "{calls:?}");
+        assert_eq!(
+            calls[2],
+            format!(
+                "pkexec {} apt-get clock",
+                dir.join("packages-remove").display()
+            )
+        );
+        assert_eq!(calls[3], "apt-get -y remove clock");
     }
 
     #[tokio::test]

@@ -32,6 +32,9 @@
   import type { MenuItem } from "./ToolMenu.svelte";
   import AppBackupCard from "./AppBackupCard.svelte";
   import PageShell from "./PageShell.svelte";
+  import AdminPrompt from "./AdminPrompt.svelte";
+  import { adminPrompts } from "./admin-prompts.svelte";
+  import { isCancelled } from "./admin-prompt";
   import { isBackupPath, itemKey } from "./backup-model";
   import { dropTarget } from "./drop.svelte";
 
@@ -148,7 +151,8 @@
       await fn();
       if (ok) toast(ok, "info");
     } catch (e) {
-      toast(errText(e));
+      // A closed password prompt changes nothing and is no error.
+      if (!isCancelled(e)) toast(errText(e));
     } finally {
       busy = false;
       onchanged();
@@ -403,7 +407,12 @@
 {#snippet notes()}
   {#if progress && busy}
     <div class="progress">
-      <span class="small muted">{progressText(progress)}</span>
+      <span class="small muted">
+        {#if progress.stage === "package"}<AdminPrompt purposes={["packages-install"]} inline />{/if}
+        {#if progress.stage !== "package" || adminPrompts.current?.purpose !== "packages-install"}
+          {progressText(progress)}
+        {/if}
+      </span>
       <wa-progress-bar
         value={progress.fraction != null ? Math.round(progress.fraction * 100) : 0}
         indeterminate={progress.fraction == null}

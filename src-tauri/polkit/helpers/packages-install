@@ -1,0 +1,24 @@
+#!/bin/sh
+# Installs an app's package from the workshop.
+# Usage: packages-install dnf|zypper rpm < package
+#        packages-install apt-get deb < package
+set -u
+. "${0%/*}/lib.sh"
+
+[ $# -eq 2 ] || fail "usage: packages-install dnf|zypper|apt-get rpm|deb < package"
+case "$1 $2" in
+"dnf rpm")
+    read_package rpm
+    run "$BIN/dnf" -y install "$PACKAGE"
+    ;;
+"zypper rpm")
+    # Release packages are usually not signed.
+    read_package rpm
+    run "$BIN/zypper" --non-interactive install --allow-unsigned-rpm "$PACKAGE"
+    ;;
+"apt-get deb")
+    read_package deb
+    run "$BIN/apt-get" -y install "$PACKAGE"
+    ;;
+*) fail "unsupported package manager or type: $1 $2" ;;
+esac
