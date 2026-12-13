@@ -47,7 +47,7 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub const ALL: [Purpose; 5] = [
         Purpose::SelfUpdate,
         Purpose::PackagesInstall,
@@ -67,7 +67,7 @@ impl Purpose {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn action_id(self) -> String {
         format!("io.github.sirsnolte.tuxhub.{}", self.name())
     }
