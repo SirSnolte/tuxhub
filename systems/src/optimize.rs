@@ -316,6 +316,12 @@ impl Optimize {
     }
 }
 
+/// The program of Optimize's steps as root.
+#[cfg(unix)]
+pub(crate) fn root_script() -> String {
+    os::script()
+}
+
 #[cfg(unix)]
 mod os {
     use super::*;
@@ -830,32 +836,31 @@ done
         points: &[&Point],
         report: &dyn Fn(usize, Activity),
     ) -> BTreeMap<String, String> {
-        let mut args = vec!["/bin/sh".to_string(), "-c".into(), script(), "sh".into()];
+        let mut args = Vec::new();
         for (n, p) in points.iter().enumerate() {
             let (what, names) = orders(p);
             for name in names {
                 args.extend([n.to_string(), what.into(), name]);
             }
         }
-        let mut cmd = Command::new("/usr/bin/pkexec");
-        cmd.args(&args);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let detail = json!({ "steps": points.iter().map(|p| p.kind).collect::<Vec<_>>() });
         let mut now = (0, "work");
-        let out = crate::progress::run_lines(&mut cmd, b"", 4 * 3600, |l| {
+        let out = crate::elevate::run("optimize", &args, b"", 4 * 3600, detail, |l| {
             if let Some((n, a)) = activity(l, &mut now) {
                 report(n, a);
             }
         });
-        let (code, text) = match out {
-            Ok((_, code, stdout)) => {
-                // Only the answers of the script; "begin" says the order.
-                let answers = stdout.lines().filter(|l| !l.starts_with("begin "));
-                (code, answers.collect::<Vec<_>>().join("\n"))
-            }
-            Err(_) => (None, String::new()),
+        let text = match out {
+            // A closed dialog is no failure: the steps stay to do.
+            Ok(o) if o.cancelled() => return BTreeMap::new(),
+            // Only the answers of the script; "begin" says the order.
+            Ok(o) => (o.stdout.lines())
+                .filter(|l| !l.starts_with("begin "))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(_) => String::new(),
         };
-        // 126 and 127: the dialog was closed, or the password was wrong.
-        let cancelled = matches!(code, Some(126 | 127)) && text.is_empty();
-        let none = if cancelled { "cancelled" } else { "failed" };
         let result = |n: usize| {
             let mine: Vec<&str> = (text.lines())
                 .filter_map(|l| l.split_once(' '))
@@ -863,7 +868,7 @@ done
                 .map(|(r, _)| r)
                 .collect();
             let bad = mine.iter().find(|r| **r != "done");
-            bad.or(mine.first()).map_or(none, |r| r).to_string()
+            bad.or(mine.first()).map_or("failed", |r| r).to_string()
         };
         let list = points.iter().enumerate();
         list.map(|(n, p)| (p.id.clone(), result(n))).collect()

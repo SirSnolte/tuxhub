@@ -263,22 +263,22 @@ pub fn mok_request_script(root: &str) -> String {
 }
 
 /// The part of the setup script that sets up a driver. Arguments after the
-/// helper's: `$5` driver (`none` or one of the table), `$6` version, `$7`
-/// module, `$8` modules to block, `$9` module options. After the helper
+/// helper's: `$3` driver (`none` or one of the table), `$4` version, `$5`
+/// module, `$6` modules to block, `$7` module options. After the helper
 /// program, standard input holds a tar archive with `<driver>/<files>` and
 /// `mok-password`. The last line printed is `state=<…>`.
 pub const DRIVER_SCRIPT: &str = r#"
 R="@ROOT@"
+driver=$3 version=$4 module=$5 blacklist=$6 options=$7
 state=none
-if [ "$5" != none ]; then
-  case "$5" in nct6687d|it87) ;; *) echo "state=failed:driver"; exit 1 ;; esac
-  case "$6" in *[!0-9a-f]*|"") echo "state=failed:version"; exit 1 ;; esac
+if [ "$driver" != none ]; then
+  case "$driver" in nct6687d|it87) ;; *) echo "state=failed:driver"; exit 1 ;; esac
+  case "$version" in *[!0-9a-f]*|"") echo "state=failed:version"; exit 1 ;; esac
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   tar -x -C "$work"
   # The drivers of the kernel first: they ask the chip without risk.
   for m in nct6775 it87 nct6683 asus_ec_sensors; do modprobe -q "$m" 2>/dev/null || true; done
-  module="$7"
   board_writable() {
     for f in "$R"/sys/class/hwmon/*/pwm[1-9]; do
       [ -e "$f" ] || continue
@@ -317,24 +317,24 @@ if [ "$5" != none ]; then
         || { echo "state=failed:key"; exit 1; }
       chmod 0600 "$keydir/mok.key"
     fi
-    src="$R/usr/src/$5-$6"
+    src="$R/usr/src/$driver-$version"
     rm -rf "$src"
     mkdir -p "$src"
-    cp "$work/$5/"* "$src/"
-    printf 'PACKAGE_NAME="%s"\nPACKAGE_VERSION="%s"\nBUILT_MODULE_NAME[0]="%s"\nDEST_MODULE_LOCATION[0]="/updates"\nMAKE[0]="make -C ${kernel_source_dir} M=${dkms_tree}/${PACKAGE_NAME}/${PACKAGE_VERSION}/build modules"\nAUTOINSTALL="yes"\n' "$5" "$6" "$7" > "$src/dkms.conf"
-    dkms status -m "$5" -v "$6" 2>/dev/null | grep -q . || dkms add -m "$5" -v "$6" >/dev/null || { echo "state=failed:dkms"; exit 1; }
-    dkms build -m "$5" -v "$6" >/dev/null && dkms install -m "$5" -v "$6" --force >/dev/null || { echo "state=failed:build"; exit 1; }
+    cp "$work/$driver/"* "$src/"
+    printf 'PACKAGE_NAME="%s"\nPACKAGE_VERSION="%s"\nBUILT_MODULE_NAME[0]="%s"\nDEST_MODULE_LOCATION[0]="/updates"\nMAKE[0]="make -C ${kernel_source_dir} M=${dkms_tree}/${PACKAGE_NAME}/${PACKAGE_VERSION}/build modules"\nAUTOINSTALL="yes"\n' "$driver" "$version" "$module" > "$src/dkms.conf"
+    dkms status -m "$driver" -v "$version" 2>/dev/null | grep -q . || dkms add -m "$driver" -v "$version" >/dev/null || { echo "state=failed:dkms"; exit 1; }
+    dkms build -m "$driver" -v "$version" >/dev/null && dkms install -m "$driver" -v "$version" --force >/dev/null || { echo "state=failed:build"; exit 1; }
     # Loaded at every start by a unit of its own whose failure is ignored:
     # until the key is confirmed in MokManager the kernel refuses the module,
     # and systemd-modules-load would fail at every start.
     rm -f "$R/etc/modules-load.d/tuxhub-systems-fans.conf"
     mkdir -p "$R/etc/modprobe.d" "$R/etc/systemd/system"
-    printf '[Unit]\nDescription=Systems fan driver\nBefore=tuxhub-systems-fans.service\n\n[Service]\nType=oneshot\nExecStart=-/usr/sbin/modprobe %s\n\n[Install]\nWantedBy=multi-user.target\n' "$7" > "$R/etc/systemd/system/tuxhub-systems-fans-driver.service"
+    printf '[Unit]\nDescription=Systems fan driver\nBefore=tuxhub-systems-fans.service\n\n[Service]\nType=oneshot\nExecStart=-/usr/sbin/modprobe %s\n\n[Install]\nWantedBy=multi-user.target\n' "$module" > "$R/etc/systemd/system/tuxhub-systems-fans-driver.service"
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl enable tuxhub-systems-fans-driver.service >/dev/null 2>&1 || true
     : > "$R/etc/modprobe.d/tuxhub-systems-fans.conf"
-    for m in $8; do printf 'blacklist %s\n' "$m" >> "$R/etc/modprobe.d/tuxhub-systems-fans.conf"; done
-    [ -n "$9" ] && printf 'options %s %s\n' "$7" "$9" >> "$R/etc/modprobe.d/tuxhub-systems-fans.conf"
+    for m in $blacklist; do printf 'blacklist %s\n' "$m" >> "$R/etc/modprobe.d/tuxhub-systems-fans.conf"; done
+    [ -n "$options" ] && printf 'options %s %s\n' "$module" "$options" >> "$R/etc/modprobe.d/tuxhub-systems-fans.conf"
     if [ "$secure" = yes ] && ! mokutil --test-key "$keydir/mok.pub" 2>/dev/null | grep -qi "already enrolled"; then
       hash=$(mktemp)
       mokutil --generate-hash="$(cat "$work/mok-password")" > "$hash" && mokutil --import "$keydir/mok.pub" --hash-file "$hash" \
@@ -343,12 +343,12 @@ if [ "$5" != none ]; then
       mok_wait
       state=reboot
     else
-      for m in $8; do modprobe -r "$m" 2>/dev/null || true; done
-      modprobe "$7" && state=loaded || state=failed:load
+      for m in $blacklist; do modprobe -r "$m" 2>/dev/null || true; done
+      modprobe "$module" && state=loaded || state=failed:load
     fi
   fi
   mkdir -p -m 0700 "$R/var/lib/tuxhub-systems-fans"
-  printf '{"driver":"%s","version":"%s","module":"%s","state":"%s"}\n' "$5" "$6" "$7" "$state" > "$R/var/lib/tuxhub-systems-fans/setup.json"
+  printf '{"driver":"%s","version":"%s","module":"%s","state":"%s"}\n' "$driver" "$version" "$module" "$state" > "$R/var/lib/tuxhub-systems-fans/setup.json"
 fi
 echo "state=$state"
 "#;
@@ -776,8 +776,6 @@ mod tests {
             .unwrap();
         vec![
             "1000".into(),
-            "unit".into(),
-            "fans unit".into(),
             "0".into(),
             driver.into(),
             version(driver).unwrap().into(),
@@ -996,12 +994,12 @@ mod tests {
     fn only_drivers_of_the_table_and_plain_versions_are_accepted() {
         let s = Stubs::new("script-refuse", true, false);
         let mut args = driver_args("nct6687d");
-        args[4] = "../../etc".into();
+        args[2] = "../../etc".into();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (ok, out) = s.run(&driver_script(), &refs, b"");
         assert!(!ok && out.contains("failed:driver"));
         let mut args = driver_args("nct6687d");
-        args[5] = "1; rm -rf /".into();
+        args[3] = "1; rm -rf /".into();
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (ok, out) = s.run(&driver_script(), &refs, b"");
         assert!(!ok && out.contains("failed:version"));
@@ -1013,7 +1011,7 @@ mod tests {
         let s = Stubs::new("script-none", true, false);
         let (ok, out) = s.run(
             &driver_script(),
-            &["1000", "u", "f", "0", "none", "", "", "", ""],
+            &["1000", "0", "none", "", "", "", ""],
             b"",
         );
         assert!(ok && out.ends_with("state=none\n"), "{out}");

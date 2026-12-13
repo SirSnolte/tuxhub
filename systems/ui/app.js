@@ -53,6 +53,7 @@ function showPage() {
   if (shownPage !== shown && shownPage !== null) fadeIn(document.querySelector(`main > [data-section="${visible}"]`));
   shownPage = shown;
   if (query) renderResults(query);
+  renderPrompt();
 }
 
 // Loads what the visible page shows and asks for its live values.
@@ -193,6 +194,28 @@ function showError(e) {
   $("error").textContent = e ? String(e.message ?? e) : "";
 }
 
+// ------------------------------------------------------------ Passwords
+
+// The pages where a password dialog belongs to a task on the page; on any
+// other page the note stands on top.
+const PROMPT_PAGES = { setup: ["fans", "settings"], remove: ["fans", "settings"], mok: ["fans"], overdrive: ["fans"], cleanup: ["cleanup"], optimize: ["cleanup"] };
+
+function renderPrompt() {
+  const page = currentPage();
+  const home = asking ? (PROMPT_PAGES[asking.for] ?? []) : [];
+  const note = (show) => (show ? promptCallout(asking) : "");
+  $("prompt").replaceChildren(note(asking && !home.includes(page)));
+  $("fans-prompt").replaceChildren(note(home.includes("fans") && page === "fans"));
+  $("helper-prompt").replaceChildren(note(home.includes("settings") && page === "settings"));
+}
+
+tuxhub.on("password-prompt", (p) => {
+  asking = p?.for ? p : null;
+  renderPrompt();
+  // Cleaning up and Optimize show it as the current line of their progress.
+  if (currentPage() === "cleanup" && cl.result) renderCleanup();
+});
+
 function render() {
   translate();
   $("offline").classList.toggle("hidden", status.state !== "offline");
@@ -249,9 +272,10 @@ tuxhub.on("locale", ({ locale: l }) => {
 
 async function load() {
   try {
-    const [c, s] = await Promise.all([tuxhub.call("config.get"), tuxhub.call("status")]);
+    const [c, s, p] = await Promise.all([tuxhub.call("config.get"), tuxhub.call("status"), tuxhub.call("systems.prompt")]);
     settings = c;
     status = s;
+    asking = p?.for ? p : null;
     showError(null);
   } catch (e) {
     showError(e);

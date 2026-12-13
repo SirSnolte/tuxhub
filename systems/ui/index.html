@@ -37,6 +37,7 @@
             <span data-i18n="offline"></span>
           </wa-callout>
           <p class="error" id="error" role="alert"></p>
+          <div id="prompt" aria-live="polite"></div>
 
           <section data-section="results" hidden>
             <h1 data-i18n="search.title"></h1>
@@ -149,6 +150,7 @@
           </section>
 
           <section data-section="fans" hidden>
+            <div id="fans-prompt" aria-live="polite"></div>
             <div class="wa-stack" id="fans-page"></div>
             <div class="wa-stack" id="fan-detail" hidden></div>
           </section>
@@ -219,6 +221,7 @@
                 </div>
                 <div id="helper-button"></div>
               </div>
+              <div id="helper-prompt" aria-live="polite"></div>
             </wa-card>
           </section>
 

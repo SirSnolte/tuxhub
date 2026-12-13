@@ -974,7 +974,7 @@ function stopFans() {
 }
 
 tuxhub.on("fans-changed", async (p) => {
-  if (p?.failed) showError(p.failed);
+  if (realError(p?.failed)) showError(p.failed);
   if (currentPage() !== "fans") return;
   await loadSetup();
   refreshFans(true);

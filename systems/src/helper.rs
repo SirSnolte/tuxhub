@@ -247,17 +247,19 @@ WantedBy=multi-user.target
 
 /// The fixed script that installs the helper. The program comes on standard
 /// input, read before the password dialog, so it cannot be exchanged while
-/// the dialog is open; user id, the two units and the size of the program
-/// are arguments. The fan driver part follows (`fans::setup::DRIVER_SCRIPT`).
+/// the dialog is open; user id and the size of the program are arguments.
+/// The fan driver part follows (`fans::setup::DRIVER_SCRIPT`).
 #[cfg(unix)]
 const SETUP: &str = r#"set -eu
 mkdir -p /usr/local/libexec
 new=$(mktemp /usr/local/libexec/.tuxhub-systems-helper.XXXXXX)
-head -c "$4" > "$new"
+head -c "$2" > "$new"
 chmod 0755 "$new"
 mv -f "$new" /usr/local/libexec/tuxhub-systems-helper
-printf %s "$2" > /etc/systemd/system/tuxhub-systems-helper.service
-printf %s "$3" > /etc/systemd/system/tuxhub-systems-fans.service
+cat > /etc/systemd/system/tuxhub-systems-helper.service <<'UNIT'
+@UNIT@UNIT
+cat > /etc/systemd/system/tuxhub-systems-fans.service <<'UNIT'
+@FANS_UNIT@UNIT
 touch /etc/tuxhub-systems-helper.conf
 grep -qx -- "$1" /etc/tuxhub-systems-helper.conf || echo "$1" >> /etc/tuxhub-systems-helper.conf
 chmod 0644 /etc/tuxhub-systems-helper.conf /etc/systemd/system/tuxhub-systems-helper.service /etc/systemd/system/tuxhub-systems-fans.service
@@ -273,6 +275,8 @@ rm -f /etc/systemd/system/tuxhub-systems-helper.service /etc/systemd/system/tuxh
 rm -rf /var/lib/tuxhub-systems-fans
 nft delete table inet tuxhub_systems 2>/dev/null || true
 systemctl daemon-reload
+rm -f /usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.systems.policy
+rm -rf /usr/local/libexec/tuxhub-systems
 ";
 
 /// Installs the helper. Windows asks for the rights (UAC).
@@ -280,7 +284,7 @@ systemctl daemon-reload
 pub fn setup() -> Result<(), String> {
     let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
     let sid = crate::platform::own_sid_string().map_err(|e| e.to_string())?;
-    crate::platform::run_elevated(&program, &format!("install {sid}"))
+    crate::elevate::run_windows("setup", json!({}), &program, &format!("install {sid}"), 60)
 }
 
 #[cfg(windows)]
@@ -289,14 +293,17 @@ pub fn remove() -> Result<(), String> {
         return Ok(());
     }
     let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
-    crate::platform::run_elevated(&program, "uninstall")
+    crate::elevate::run_windows("remove", json!({}), &program, "uninstall", 60)
 }
 
 /// Script of the setup: helper, fan service, then the fan driver.
 #[cfg(unix)]
 pub fn setup_script() -> String {
+    let setup = SETUP
+        .replace("@UNIT@", UNIT)
+        .replace("@FANS_UNIT@", FANS_UNIT);
     format!(
-        "{SETUP}{}",
+        "{setup}{}",
         crate::fans::setup::driver_script().replace("@ROOT@", "")
     )
 }
@@ -305,11 +312,7 @@ pub fn setup_script() -> String {
 /// Returns `reboot`, or `enrolled` when it is confirmed already.
 #[cfg(unix)]
 pub fn mok_request(password: &str) -> Result<String, String> {
-    let out = as_root(
-        &crate::fans::setup::mok_request_script(""),
-        &[],
-        password.as_bytes(),
-    );
+    let out = as_root("mok", &[], password.as_bytes(), json!({}));
     let text = match &out {
         Ok(t) | Err((t, _)) => t.clone(),
     };
@@ -366,12 +369,11 @@ pub fn setup(driver: Option<&crate::fans::setup::Board>, password: &str) -> Resu
             String::new(),
         ),
     };
+    let detail = json!({ "driver": (name != "none").then_some(&name) });
     let out = as_root(
-        &setup_script(),
+        "setup",
         &[
             &own_uid(),
-            UNIT,
-            FANS_UNIT,
             &size,
             &name,
             &version,
@@ -380,6 +382,7 @@ pub fn setup(driver: Option<&crate::fans::setup::Board>, password: &str) -> Resu
             &options,
         ],
         &input,
+        detail,
     );
     let state = |text: &str| {
         text.lines()
@@ -399,9 +402,10 @@ pub fn setup(driver: Option<&crate::fans::setup::Board>, password: &str) -> Resu
 /// Switches the Overdrive bit of amdgpu on or back (one password dialog).
 #[cfg(unix)]
 pub fn overdrive(on: bool, mask: &str) -> Result<(), String> {
-    let script = crate::fans::setup::OVERDRIVE_SCRIPT.replace("@ROOT@", "");
     let args: &[&str] = if on { &["on", mask] } else { &["off"] };
-    as_root(&script, args, b"").map(|_| ()).map_err(|(_, e)| e)
+    as_root("overdrive", args, b"", json!({ "on": on }))
+        .map(|_| ())
+        .map_err(|(_, e)| e)
 }
 
 /// Removes the helper, its rules and its files, the fan driver and the
@@ -410,10 +414,14 @@ pub fn overdrive(on: bool, mask: &str) -> Result<(), String> {
 /// start).
 #[cfg(unix)]
 pub fn remove(password: &str) -> Result<(), String> {
-    if status()["state"] == "missing" && !Path::new("/etc/tuxhub-systems-helper.conf").exists() {
+    let left = ["/etc/tuxhub-systems-helper.conf", crate::elevate::DIR]
+        .iter()
+        .any(|p| Path::new(p).exists())
+        || crate::elevate::policy_path().exists();
+    if status()["state"] == "missing" && !left {
         return Ok(());
     }
-    as_root(&remove_script(), &[], password.as_bytes())
+    as_root("remove", &[], password.as_bytes(), json!({}))
         .map(|_| ())
         .map_err(|(_, e)| e)
 }
@@ -424,34 +432,20 @@ fn own_uid() -> String {
     unsafe { libc::getuid() }.to_string()
 }
 
-/// Runs a fixed script as root after the password dialog. Returns what it
-/// printed; on failure also that, with the error.
+/// Runs a task of Systems as root after its password dialog. Returns what
+/// it printed; on failure also that, with the error (`cancelled` when the
+/// dialog was closed).
 #[cfg(unix)]
-fn as_root(script: &str, args: &[&str], input: &[u8]) -> Result<String, (String, String)> {
-    use std::io::Write;
-    let mut child = std::process::Command::new("pkexec")
-        .args(["/bin/sh", "-c", script, "sh"])
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| (String::new(), e.to_string()))?;
-    // Writing in a thread: the script may print before it read everything.
-    let mut stdin = child.stdin.take().expect("piped");
-    let input = input.to_vec();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
-    let out = child
-        .wait_with_output()
-        .map_err(|e| (String::new(), e.to_string()))?;
-    let _ = writer.join();
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.success() {
-        Ok(text)
-    } else {
-        Err((text, "cancelled or failed".into()))
-    }
+fn as_root(
+    task: &str,
+    args: &[&str],
+    input: &[u8],
+    detail: Value,
+) -> Result<String, (String, String)> {
+    // Building a driver takes minutes; the dialog may wait as long.
+    crate::elevate::run(task, args, input, 4 * 3600, detail, |_| {})
+        .map_err(|e| (String::new(), e))?
+        .result()
 }
 
 #[cfg(all(test, unix))]
@@ -528,7 +522,17 @@ mod tests {
         // These would make /sys read-only.
         assert!(!unit.contains("ProtectKernelTunables"));
         assert!(!unit.contains("PrivateDevices"));
-        assert!(super::SETUP.contains("tuxhub-systems-fans.service"));
+        let setup = super::setup_script();
+        assert!(setup.contains(&format!("<<'UNIT'\n{unit}UNIT\n")));
+        assert!(setup.contains(&format!("<<'UNIT'\n{}UNIT\n", super::UNIT)));
+        for placeholder in ["@UNIT@", "@FANS_UNIT@", "@ROOT@"] {
+            assert!(!setup.contains(placeholder), "{placeholder} is filled");
+        }
         assert!(super::REMOVE_HELPER.contains("disable --now tuxhub-systems-fans.service"));
+        // Uninstalling takes the programs and the policy of the dialogs too.
+        assert!(super::REMOVE_HELPER.contains(&format!("rm -rf {}\n", crate::elevate::DIR)));
+        assert!(
+            super::REMOVE_HELPER.contains(&crate::elevate::policy_path().display().to_string())
+        );
     }
 }

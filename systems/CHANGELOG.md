@@ -4,6 +4,28 @@ All notable changes are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-12
+
+### Added
+
+- Every password dialog says what it is for. Right before it opens, the task
+  in the window shows one sentence about what is about to happen: on the fans
+  page, in the helper settings, or as the current line of Cleaning up and
+  Optimize. Under Windows the same note comes before UAC.
+
+### Changed
+
+- On Linux each task that needs the password has a polkit action of its own
+  (`io.github.sirsnolte.tuxhub.systems.setup`, `.remove`, `.mok`,
+  `.overdrive`, `.cleanup`, `.optimize`) with an English and a German text,
+  instead of a dialog that showed a shell command. pkexec starts a fixed
+  program per task from `/usr/local/libexec/tuxhub-systems/` that checks its
+  arguments; no shell code is passed to it any more. Programs and policy are
+  written with the first task that asks for the password, and `uninstall`
+  removes them.
+- Closing a password dialog is no error any more: Cleaning up, Optimize, the
+  fans setup and the helper go back to where they were.
+
 ## [0.5.2] - 2026-12-12
 
 ### Fixed

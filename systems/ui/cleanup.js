@@ -232,7 +232,10 @@ function jobCard() {
       el(
         "div",
         { className: "wa-split" },
-        el("strong", { textContent: t(`cleanup.job.${r.job}`), role: "status" }),
+        // The password dialog of the system's data is the current step.
+        asking?.for === "cleanup" && r.job === "delete"
+          ? el("span", { className: "prompt-line", role: "status" }, el("wa-icon", { src: "icons/lock.svg", ariaHidden: "true" }), el("strong", { textContent: promptText(asking) }))
+          : el("strong", { textContent: t(`cleanup.job.${r.job}`), role: "status" }),
         cancel ? clButton(t("program.cancel"), () => cleanupCall("cancel"), { appearance: "outlined", size: "s" }) : "",
       ),
       el("wa-progress-bar", {

@@ -1157,3 +1157,21 @@ button.tree-name:enabled,
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   }
 }
+
+/* What a password dialog of the system is for (core.js, promptCallout). */
+#prompt:empty,
+#fans-prompt:empty,
+#helper-prompt:empty {
+  display: none;
+}
+#helper-prompt {
+  margin-top: var(--wa-space-m);
+}
+.prompt-line {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--wa-space-xs);
+}
+#fans-prompt {
+  margin-bottom: var(--wa-space-m);
+}

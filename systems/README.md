@@ -215,6 +215,37 @@ On Windows the helper is a service that keeps outbound firewall rules in the
 group "tuxhub Systems". Each rule applies only to the programs of the user who
 asked for it. Windows asks for administrator rights once (UAC).
 
+## Password dialogs
+
+Systems never asks for your password without saying why. Right before the
+system dialog opens, the task in the window shows one sentence about what is
+about to happen, for example "Your system will ask for your password to
+delete downloaded package files and old system logs." Closing the dialog is
+no error: the task goes back to where it was.
+
+On Linux every task has a polkit action of its own, so the system dialog names
+the task instead of a command:
+
+| Action | Dialog text |
+| --- | --- |
+| `io.github.sirsnolte.tuxhub.systems.setup` | Systems: set up the helper and fan control |
+| `io.github.sirsnolte.tuxhub.systems.remove` | Systems: remove the helper and fan control |
+| `io.github.sirsnolte.tuxhub.systems.mok` | Systems: confirm the signing key of the fan driver again |
+| `io.github.sirsnolte.tuxhub.systems.overdrive` | Systems: switch Overdrive of the AMD graphics card |
+| `io.github.sirsnolte.tuxhub.systems.cleanup` | Systems: free up disk space (package cache, old logs) |
+| `io.github.sirsnolte.tuxhub.systems.optimize` | Systems: fix what Optimize found |
+
+pkexec starts a fixed program per action from
+`/usr/local/libexec/tuxhub-systems/`, which does only that task and checks
+every argument (package and unit names, fixed sub-commands) before it does
+anything. The programs and the policy
+(`/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.systems.policy`) are
+written along with the first task that asks for the password anyway; that
+first dialog still shows the general text, and the note in the window says
+so. `uninstall` and `tuxhub-systems helper remove` delete them again. Systems
+with a read-only `/usr` (Fedora Atomic, for example) keep the general text.
+On Windows, UAC asks.
+
 ## Fans
 
 Fans are controlled by their own small system service,

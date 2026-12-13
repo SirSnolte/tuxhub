@@ -59,6 +59,7 @@ function optLeft(share, since) {
 // What the current step does, in words.
 function optActivity(p) {
   const a = opt.data.activity;
+  if (!a && asking?.for === "optimize") return promptText(asking);
   if (!a) return p.needs.includes("password") ? t("opt.act.password") : t("opt.busy");
   const key = a.n != null && STRINGS.en[`opt.act.${a.key}.n`] ? `opt.act.${a.key}.n` : `opt.act.${a.key}`;
   const text = t(STRINGS.en[key] ? key : "opt.act.work", { n: a.n, of: a.of, name: a.name ?? "" }).replace(/: $/, "");

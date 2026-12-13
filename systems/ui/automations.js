@@ -592,7 +592,7 @@ $("helper-setup").addEventListener("click", () => {
   tuxhub.call("systems.helper.setup").catch(showError);
 });
 tuxhub.on("helper-changed", (s) => {
-  showError(s.failed ? new Error(t("helper.failed", { error: s.failed })) : null);
+  showError(realError(s.failed) ? new Error(t("helper.failed", { error: s.failed })) : null);
   renderHelper();
   loadAutomationList().catch(() => {});
 });

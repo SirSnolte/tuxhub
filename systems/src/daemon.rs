@@ -323,6 +323,9 @@ impl Service {
             fan_optimize: crate::fans::Optimizing::default(),
         };
         service.reload();
+        // The window names every password dialog before it opens.
+        let clients = service.clients.clone();
+        crate::elevate::watch(move |asking| clients.notify("password-prompt", asking));
         // Development builds and tests never open a password dialog.
         if cfg!(not(debug_assertions)) && crate::fans::first_start(&service.roots.config) {
             let (config, clients) = (service.roots.config.clone(), service.clients.clone());
@@ -1311,6 +1314,7 @@ impl Service {
                 Ok(json!({ "output": String::from_utf8_lossy(end) }))
             }
             "systems.helper.status" => Ok(crate::helper::status()),
+            "systems.prompt" => Ok(crate::elevate::current()),
             "systems.helper.setup" | "systems.helper.remove" => {
                 // The password dialog can take a while.
                 let (setup, clients) = (method.ends_with("setup"), self.clients.clone());

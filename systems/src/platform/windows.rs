@@ -558,12 +558,8 @@ impl ExitWatch {
     }
 }
 
-/// Runs a program with administrator rights (UAC) and waits for it.
-pub fn run_elevated(program: &Path, arguments: &str) -> Result<(), String> {
-    run_elevated_for(program, arguments, 60)
-}
-
-/// Like `run_elevated`, for programs that may take longer.
+/// Runs a program with administrator rights (UAC) and waits up to `seconds`
+/// for it. `cancelled` when the UAC dialog was declined.
 pub fn run_elevated_for(program: &Path, arguments: &str, seconds: u32) -> Result<(), String> {
     shell_execute("runas", program.as_os_str(), arguments, seconds)
 }
@@ -589,7 +585,12 @@ fn shell_execute(verb: &str, program: &OsStr, arguments: &str, wait_s: u32) -> R
         e.lpParameters = args.as_ptr();
         e.nShow = i32::from(wait_s == 0);
         if ShellExecuteExW(&mut e) == 0 {
-            return Err(last_error().to_string());
+            let error = last_error();
+            // ERROR_CANCELLED: the UAC dialog was declined.
+            if error.raw_os_error() == Some(1223) {
+                return Err(crate::elevate::CANCELLED.into());
+            }
+            return Err(error.to_string());
         }
         if wait_s == 0 || e.hProcess.is_null() {
             return Ok(());
@@ -605,7 +606,7 @@ fn shell_execute(verb: &str, program: &OsStr, arguments: &str, wait_s: u32) -> R
         if code == 0 || code == 3010 {
             Ok(())
         } else {
-            Err("cancelled or failed".into())
+            Err("failed".into())
         }
     }
 }

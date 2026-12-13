@@ -389,43 +389,51 @@ done
     })
 }
 
-/// Exit code of the script when every action worked; each failed one adds
+/// Exit code of the program when every action worked; each failed one adds
 /// its bit. Far from the codes of pkexec (126, 127) and the shell.
 #[cfg(unix)]
 const DONE: i32 = 32;
 
+/// The program of the cleanup: runs the actions named as arguments.
 #[cfg(unix)]
-fn combined(actions: &[&str]) -> String {
-    let parts = actions.iter().enumerate().filter_map(|(n, a)| {
-        let text = script(a)?;
-        Some(format!("(\n{text}) || code=$((code + {}))\n", 1 << n))
-    });
-    parts.collect()
+pub(crate) fn program() -> String {
+    let cases: String = ["packages", "journal", "snaps"]
+        .iter()
+        .map(|a| format!("    {a}) (\n{}) ;;\n", script(a).expect("a known action")))
+        .collect();
+    format!(
+        "code={DONE}\nn=0\nfor action in \"$@\"; do\n  case $action in\n{cases}  esac || code=$((code + (1 << n)))\n  n=$((n + 1))\ndone\nexit $code\n"
+    )
 }
 
 /// Cleans up data of the system. Asks for the password once. Returns the
-/// actions that did not work.
+/// actions that did not work, or `cancelled` when the dialog was closed.
 #[cfg(unix)]
 pub fn clean_system<'a>(actions: &[&'a str]) -> Result<Vec<&'a str>, String> {
-    let text = combined(actions);
-    if text.is_empty() {
+    let actions: Vec<&'a str> = (actions.iter().copied())
+        .filter(|a| script(a).is_some())
+        .collect();
+    if actions.is_empty() {
         return Ok(Vec::new());
     }
-    let status = Command::new("/usr/bin/pkexec")
-        .args(["/bin/sh", "-c", &format!("code={DONE}\n{text}exit $code")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()
-        .map_err(|_| "failed")?;
-    match status.code() {
+    let detail = serde_json::json!({ "actions": actions });
+    let out = crate::elevate::run("cleanup", &actions, b"", 3600, detail, |_| {})?;
+    if out.cancelled() {
+        return Err(crate::elevate::CANCELLED.into());
+    }
+    failed_of(&actions, out.code)
+}
+
+/// The actions whose bit is set in the exit code of the program.
+#[cfg(unix)]
+fn failed_of<'a>(actions: &[&'a str], code: Option<i32>) -> Result<Vec<&'a str>, String> {
+    match code {
         Some(code) if (DONE..DONE + 8).contains(&code) => Ok(actions
             .iter()
             .enumerate()
             .filter(|(n, _)| (code - DONE) & (1 << n) != 0)
             .map(|(_, a)| *a)
             .collect()),
-        // Closed the dialog, or the password was wrong.
-        Some(126 | 127) => Err("cancelled".into()),
         _ => Err("failed".into()),
     }
 }
@@ -436,13 +444,14 @@ pub fn clean_system<'a>(actions: &[&'a str]) -> Result<Vec<&'a str>, String> {
         return Ok(Vec::new());
     }
     let dism = system_folder().ok_or("failed")?.join("Dism.exe");
-    crate::platform::run_elevated_for(
+    crate::elevate::run_windows(
+        "cleanup",
+        serde_json::json!({ "actions": ["components"] }),
         &dism,
         "/Online /Cleanup-Image /StartComponentCleanup /Quiet /NoRestart",
         3600,
     )
     .map(|()| Vec::new())
-    .map_err(|_| "cancelled".into())
 }
 
 /// From Windows itself, not from the environment.
@@ -522,14 +531,38 @@ mod tests {
 
     #[test]
     fn root_commands_are_a_fixed_list() {
+        let ok = Command::new("sh").args(["-n", "-c", &program()]).status();
+        assert!(ok.unwrap().success());
         for a in ["packages", "journal", "snaps"] {
-            let ok = Command::new("sh")
-                .args(["-n", "-c", &combined(&[a])])
-                .status();
-            assert!(ok.unwrap().success(), "{a}");
+            assert!(program().contains(script(a).unwrap()), "{a}");
         }
         assert_eq!(script("packages; rm -rf /"), None);
         assert_eq!(clean_system(&["other"]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn each_failed_action_sets_its_bit() {
+        // The program with stand-ins for the actions: `journal` fails.
+        let text = program()
+            .replace(script("packages").unwrap(), "true\n")
+            .replace(script("journal").unwrap(), "false\n")
+            .replace(script("snaps").unwrap(), "true\n");
+        let code = |args: &[&str]| {
+            Command::new("sh")
+                .args(["-c", &text, "sh"])
+                .args(args)
+                .status()
+                .unwrap()
+                .code()
+        };
+        let all = ["packages", "journal", "snaps"];
+        assert_eq!(failed_of(&all, code(&all)), Ok(vec!["journal"]));
+        assert_eq!(failed_of(&["snaps"], code(&["snaps"])), Ok(vec![]));
+        assert_eq!(
+            failed_of(&["journal", "packages"], code(&["journal", "packages"])),
+            Ok(vec!["journal"])
+        );
+        assert_eq!(failed_of(&all, Some(1)), Err("failed".into()));
     }
 
     #[test]

@@ -19,7 +19,9 @@ use crate::service::Clients;
 use fs::{Outcome, Space};
 pub(crate) use outside::run;
 #[cfg(unix)]
-pub(crate) use outside::{script as system_script, system_sizes, update_waits};
+pub(crate) use outside::{
+    program as system_program, script as system_script, system_sizes, update_waits,
+};
 use rules::Places;
 use scan::{Cat, Found, Item, Kind, PersonalFile, Scan};
 use serde_json::{Value, json};
@@ -704,9 +706,27 @@ struct Report {
     partly: Vec<(usize, u64)>,
     freed: u64,
     skipped: Vec<Value>,
+    /// The password dialog for the system's data was closed.
+    declined: bool,
 }
 
 impl Report {
+    /// What the page shows about the deletion; nothing when the only step
+    /// was a password dialog that was closed: that is no failure.
+    fn last(&self, freed: u64, cancelled: bool) -> Option<Value> {
+        let nothing = self.done.is_empty() && self.partly.is_empty() && self.skipped.is_empty();
+        if self.declined && nothing && !cancelled {
+            return None;
+        }
+        Some(json!({
+            "freed": freed,
+            "expected": self.freed,
+            "deleted": self.done.len(),
+            "skipped": self.skipped,
+            "cancelled": cancelled,
+        }))
+    }
+
     fn skip(&mut self, name: &str, count: u64, reason: impl Into<String>) {
         let reason: String = reason.into();
         self.skipped
@@ -815,6 +835,7 @@ fn remove(mount: &Path, chosen: &[(usize, Item)], mut spare: Vec<Item>, shared: 
                     report.freed += item.size.unwrap_or(0);
                     report.done.push((n, item.size.unwrap_or(0)));
                 }
+                Err(e) if e == crate::elevate::CANCELLED => report.declined = true,
                 Err(e) => report.skip(&item.name, 1, e.clone()),
             }
         }
@@ -884,13 +905,10 @@ fn settle(mount: &Path, before: Space, expected: u64) -> Space {
 /// Takes what is gone out of the analysis and keeps the result.
 fn finish(shared: &Shared, report: Report, before: Space, after: Space) {
     let mut s = shared.lock();
-    s.last = Some(json!({
-        "freed": after.free.saturating_sub(before.free),
-        "expected": report.freed,
-        "deleted": report.done.len(),
-        "skipped": report.skipped,
-        "cancelled": shared.stop.load(Ordering::Relaxed),
-    }));
+    s.last = report.last(
+        after.free.saturating_sub(before.free),
+        shared.stop.load(Ordering::Relaxed),
+    );
     let Some(a) = s.analysis.as_mut() else {
         return;
     };
@@ -1399,6 +1417,32 @@ pub fn print() -> Result<(), String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_password_dialog_leaves_the_page_as_it_was() {
+        let declined = Report {
+            declined: true,
+            ..Report::default()
+        };
+        assert_eq!(declined.last(0, false), None);
+        // Other entries went: the page tells about them, not the dialog.
+        let mut more = Report {
+            declined: true,
+            done: vec![(0, 10)],
+            freed: 10,
+            ..Report::default()
+        };
+        let last = more.last(10, false).unwrap();
+        assert_eq!(
+            (last["deleted"].clone(), last["skipped"].clone()),
+            (json!(1), json!([]))
+        );
+        more.done.clear();
+        more.skip("x", 1, "in-use");
+        assert!(more.last(0, false).is_some());
+        // Nothing done at all, without a dialog: the page says so.
+        assert!(Report::default().last(0, false).is_some());
+    }
 
     #[test]
     fn the_bar_adds_up_to_the_used_space() {
