@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Bundles the Web Awesome components a tool interface uses into ui/vendor/,
-# so the interface works without a build step and without network access.
+# Bundles the Web Awesome components of the interfaces tuxhub ships (Systems)
+# into this folder. tuxhub builds them into its program and serves them as
+# /__tuxhub/webawesome.js and /__tuxhub/webawesome.css, so those interfaces
+# need no build step and load nothing from the network.
 #
-# Copy this script to scripts/ in the tool repository, list the components
-# the interface uses in COMPONENTS and run it again after every change.
+# List the components the interfaces use in COMPONENTS and run it again after
+# every change; keep WA_VERSION equal to the version in package.json.
 set -euo pipefail
 
 WA_VERSION=3.14.0
 ESBUILD_VERSION=0.28.2
 COMPONENTS=(badge button callout card checkbox details dialog divider icon input option progress-bar radio radio-group select slider spinner switch tab tab-group tag tooltip)
 
-root=$(cd "$(dirname "$0")/.." && pwd)
-out="$root/ui/vendor"
+out=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -43,5 +44,5 @@ npx esbuild entry.js --bundle --format=esm --minify --legal-comments=eof \
 npx esbuild entry.css --bundle --minify --legal-comments=eof \
   --outfile="$out/webawesome.css"
 cp node_modules/@awesome.me/webawesome/LICENSE.md "$out/LICENSE-webawesome.md"
-echo "Web Awesome $WA_VERSION: ${COMPONENTS[*]}" >"$out/VERSION"
+echo "Web Awesome $WA_VERSION: ${COMPONENTS[*]}" >"$out/VERSION-webawesome"
 ls -l "$out"

@@ -1,5 +1,5 @@
-// Interface of Systems. It runs inside tuxhub and in the tool's own window;
-// both provide window.tuxhub. All state lives in the background service,
+// Interface of Systems. It runs inside tuxhub, which provides window.tuxhub:
+// on the System page, and with `?part=settings` in the settings of tuxhub. All state lives in the background service,
 // which notifies every open interface about changes. Texts are in
 // strings.js, shared helpers in core.js, the pages in hardware.js,
 // cleanup.js, programs.js, fans.js and automations.js; this file routes
@@ -7,7 +7,8 @@
 
 "use strict";
 
-const PAGES = ["overview", "programs", "cleanup", "hardware", "fans", "automations", "settings", "logs"];
+const PART = SystemsPart.partOf(location.search);
+const PAGES = SystemsPart.pagesOf(PART);
 const SETTINGS = ["sample_interval_ms", "history_days", "start_at_login"];
 
 function translate() {
@@ -23,8 +24,7 @@ function translate() {
 
 // The page and the part after it: `#hardware/cpu` is ["hardware", "cpu"].
 function route() {
-  const [page, ...rest] = location.hash.slice(1).split("/");
-  return PAGES.includes(page) ? [page, rest.join("/") || null] : ["overview", null];
+  return SystemsPart.routeOf(location.hash, PART);
 }
 
 function currentPage() {
@@ -139,7 +139,7 @@ function searchIndex() {
 
 function renderResults(query) {
   const q = query.toLowerCase();
-  const hits = searchIndex().filter((e) => `${e.title} ${e.detail}`.toLowerCase().includes(q));
+  const hits = SystemsPart.searchable(searchIndex(), PART).filter((e) => `${e.title} ${e.detail}`.toLowerCase().includes(q));
   $("results").replaceChildren(
     ...hits.map((h) =>
       el(
@@ -283,11 +283,19 @@ async function load() {
   render();
   await loadPage();
   // The search also finds hardware and programs.
+  if (PART === "settings") return;
   if (!hw.overview) loadOverview().catch(() => {});
   if (!prog.list) loadPrograms(null).catch(() => {});
 }
 
-if (tuxhub.standalone) document.documentElement.dataset.standalone = "";
+// The settings part has neither tabs nor search; the main part has no
+// settings tab, tuxhub shows them in its own settings.
+document.documentElement.dataset.part = PART;
+if (PART === "settings") {
+  for (const id of ["tabs", "search-open"]) $(id).hidden = true;
+} else {
+  document.querySelector('wa-tab[panel="settings"]').remove();
+}
 applyTheme(matchMedia("(prefers-color-scheme: dark)").matches);
 render();
 load();

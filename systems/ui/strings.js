@@ -5,7 +5,7 @@
 const STRINGS = {
   en: {
     "nav.label": "Areas",
-    "nav.overview": "Systems",
+    "nav.overview": "Overview",
     "nav.programs": "Active programs",
     "nav.hardware": "Hardware",
     "nav.automations": "Automations",
@@ -1182,7 +1182,7 @@ const STRINGS = {
   },
   de: {
     "nav.label": "Bereiche",
-    "nav.overview": "Systems",
+    "nav.overview": "Übersicht",
     "nav.programs": "Aktive Programme",
     "nav.hardware": "Hardware",
     "nav.automations": "Automationen",

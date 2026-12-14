@@ -11,10 +11,6 @@ body {
 body {
   background: transparent;
 }
-/* The standalone window has no surrounding tuxhub page. */
-:root[data-standalone] body {
-  background: var(--wa-color-surface-lowered);
-}
 
 /* Layout classes set `display`; hidden elements stay hidden. */
 [hidden] {
@@ -62,12 +58,6 @@ main {
      card shadows. */
   padding: var(--wa-space-l) var(--wa-space-2xs) var(--wa-space-2xs);
   gap: var(--tuxhub-card-gap);
-}
-:root[data-standalone] .topbar {
-  padding: var(--wa-space-xs) var(--tuxhub-page-margin) 0;
-}
-:root[data-standalone] main {
-  padding: var(--wa-space-l) var(--tuxhub-page-margin) var(--tuxhub-page-margin);
 }
 section {
   display: flex;

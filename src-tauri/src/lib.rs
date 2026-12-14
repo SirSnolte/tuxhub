@@ -36,6 +36,28 @@ const WORKSHOP_PATH: &str = "registry/index.json";
 const WORKSHOP_BUNDLED: &str = include_str!("../../registry/index.json");
 /// JavaScript bridge that tool interfaces load with `<script src="/__tuxhub/bridge.js">`.
 const BRIDGE_JS: &str = include_str!("bridge.js");
+
+/// Files every tool interface may load from the hub (`/__tuxhub/<name>`):
+/// the bridge, the Web Awesome components of the interfaces tuxhub ships
+/// (bundled by `tool-kit/vendor-webawesome.sh`) and the shared theme.
+fn hub_file(path: &str) -> Option<(&'static [u8], &'static str)> {
+    Some(match path.strip_prefix("__tuxhub/")? {
+        "bridge.js" => (BRIDGE_JS.as_bytes(), "text/javascript"),
+        "webawesome.js" => (
+            include_bytes!("../tool-kit/webawesome.js").as_slice(),
+            "text/javascript",
+        ),
+        "webawesome.css" => (
+            include_bytes!("../tool-kit/webawesome.css").as_slice(),
+            "text/css",
+        ),
+        "theme.css" => (
+            include_bytes!("../../ui-kit/theme.css").as_slice(),
+            "text/css",
+        ),
+        _ => return None,
+    })
+}
 /// Time a live service started by tuxhub has to open its socket.
 const LIVE_START_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Time a service started elsewhere gets after tuxhub's own start ended.
@@ -2031,12 +2053,8 @@ fn serve_tool(app: &AppHandle, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
 
     let (id, path) = tool_target(uri);
     let id = id.as_str();
-    if path == "__tuxhub/bridge.js" {
-        return reply(
-            StatusCode::OK,
-            "text/javascript",
-            BRIDGE_JS.as_bytes().to_vec(),
-        );
+    if let Some((body, mime)) = hub_file(&path) {
+        return reply(StatusCode::OK, mime, body.to_vec());
     }
     let hub = app.state::<Hub>();
     let Ok(inst) = tools::load(&hub.tools_dir, id) else {
@@ -2385,6 +2403,30 @@ mod platform_tests {
         assert_eq!(percent_decode("a%20b.html"), "a b.html");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%2"), "%2");
+    }
+
+    #[test]
+    fn tool_interfaces_get_the_bridge_web_awesome_and_the_theme_from_the_hub() {
+        let (js, mime) = hub_file("__tuxhub/webawesome.js").unwrap();
+        assert_eq!(mime, "text/javascript");
+        assert!(js.len() > 100_000, "the component bundle");
+        let (css, mime) = hub_file("__tuxhub/webawesome.css").unwrap();
+        assert_eq!(mime, "text/css");
+        assert!(!css.is_empty());
+        let (theme, _) = hub_file("__tuxhub/theme.css").unwrap();
+        assert_eq!(theme, include_bytes!("../../ui-kit/theme.css"));
+        assert_eq!(
+            hub_file("__tuxhub/bridge.js").unwrap().0,
+            BRIDGE_JS.as_bytes()
+        );
+        for other in [
+            "__tuxhub/",
+            "__tuxhub/../tool.json",
+            "__tuxhub/VERSION-webawesome",
+            "ui/theme.css",
+        ] {
+            assert!(hub_file(other).is_none(), "{other}");
+        }
     }
 
     #[test]
