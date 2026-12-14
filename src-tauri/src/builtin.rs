@@ -404,8 +404,10 @@ mod tests {
             1,
             "the old service stops first"
         );
-        // The old folder is gone; the new program has that name now.
-        assert!(old_root.is_file() && !old_root.join("tuxhub.toml").exists());
+        // The old folder is gone; on Linux the new program has that name now
+        // (on Windows it is `tuxhub-systems.exe`).
+        assert!(!old_root.is_dir(), "the old folder stays");
+        assert_eq!(old_root.is_file(), cfg!(unix));
         assert_eq!(manifest_version(&f.files()).as_deref(), Some("0.18.0"));
         let inst = crate::tools::load(&f.tools, SYSTEMS).unwrap();
         assert!(matches!(inst.entry.source, Source::Builtin));
