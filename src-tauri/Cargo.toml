@@ -1,9 +1,9 @@
 [package]
 name = "tuxhub"
-version = "0.17.0"
+version.workspace = true
 description = "Modular hub for gaming on Linux and Windows"
-authors = ["SirSnolte"]
-edition = "2024"
+authors.workspace = true
+edition.workspace = true
 
 [lib]
 name = "tuxhub_lib"
@@ -16,8 +16,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 tokio = { version = "1", features = ["process", "io-util", "time", "sync", "macros", "rt-multi-thread", "net"] }
 toml = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -38,8 +38,8 @@ ashpd = { version = "0.13", default-features = false, features = ["tokio", "glob
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-global-shortcut = "2"
-windows-registry = "0.6"
-windows-sys = { version = "0.61", features = [
+windows-registry.workspace = true
+windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Diagnostics_ToolHelp",

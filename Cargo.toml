@@ -1,6 +1,19 @@
 [workspace]
-members = ["src-tauri"]
+members = ["src-tauri", "systems"]
 resolver = "3"
+
+[workspace.package]
+version = "0.18.0"
+edition = "2024"
+authors = ["SirSnolte"]
+license = "MIT"
+
+# Dependencies both the hub and Systems use.
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-registry = "0.6"
+windows-sys = "0.61"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
@@ -9,3 +22,9 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Systems catches panics of its background jobs (`catch_unwind`), so it is
+# built with this profile: `cargo build --profile systems -p tuxhub-systems`.
+[profile.systems]
+inherits = "release"
+panic = "unwind"
