@@ -492,14 +492,9 @@ impl Host for HubHost<'_> {
         let id = id.to_string();
         let want = want.map(str::to_string);
         async move {
-            if let Ok(inst) = tools::load(&self.hub.tools_dir, &id) {
-                let have = inst.version.clone().unwrap_or_default();
-                if !want
-                    .as_deref()
-                    .is_some_and(|w| restore::version_newer(w, &have))
-                {
-                    return Ok(());
-                }
+            let have = tools::load(&self.hub.tools_dir, &id).ok();
+            if !needs_install(have.as_ref(), want.as_deref()) {
+                return Ok(());
             }
             match crate::tool_install(self.app.clone(), id.clone(), true).await {
                 Ok(_) => Ok(()),
@@ -1106,10 +1101,58 @@ pub fn spawn_scheduler(app: AppHandle) {
     });
 }
 
+/// Whether restoring a tool of the store installs or updates it: when it
+/// is missing or older than in the backup. A tool shipped with tuxhub is
+/// never installed; only its data is restored.
+fn needs_install(have: Option<&tools::Installed>, want: Option<&str>) -> bool {
+    let Some(inst) = have else {
+        return true;
+    };
+    if matches!(inst.entry.source, tools::Source::Builtin) {
+        return false;
+    }
+    let have = inst.version.as_deref().unwrap_or_default();
+    want.is_some_and(|w| restore::version_newer(w, have))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::backup::collect::tests::installed;
+
+    fn tool(source: crate::tools::Source, version: &str) -> crate::tools::Installed {
+        let mut inst = crate::tools::Installed::new(
+            serde_json::from_value(serde_json::json!({
+                "id": "systems", "name": "Systems", "repo": "o/r",
+                "source": { "type": "github-release", "asset": "*.tar.gz" },
+            }))
+            .unwrap(),
+        );
+        inst.entry.source = source;
+        inst.version = Some(version.into());
+        inst
+    }
+
+    /// Randfall 15: a backup of tuxhub 0.17.0 holds Systems 0.6.0 from the
+    /// store; tuxhub 0.18.0 ships it, so only its data is restored, also when
+    /// a backup of a newer tuxhub names a newer Systems.
+    #[test]
+    fn a_shipped_tool_is_never_installed_from_a_backup() {
+        use crate::tools::Source;
+        let builtin = tool(Source::Builtin, "0.18.0");
+        assert!(!needs_install(Some(&builtin), Some("0.6.0")));
+        assert!(!needs_install(Some(&builtin), Some("0.19.0")));
+        assert!(!needs_install(Some(&builtin), None));
+        let store = tool(
+            Source::GithubRelease {
+                asset: "*.tar.gz".into(),
+            },
+            "0.5.0",
+        );
+        assert!(needs_install(Some(&store), Some("0.6.0")));
+        assert!(!needs_install(Some(&store), Some("0.5.0")));
+        assert!(needs_install(None, Some("0.6.0")));
+    }
 
     /// On a fresh computer the record's folder does not exist yet; an
     /// existing record keeps its installation and takes the sidebar choices.

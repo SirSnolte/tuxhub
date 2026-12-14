@@ -24,6 +24,7 @@ pub fn list(records: &[Installed], order: &[String], tools_dir: &Path) -> Value 
                 Source::External { .. } => "external",
                 Source::DistroPackage { .. } => "distro-package",
                 Source::Launcher { .. } => "launcher",
+                Source::Builtin => "builtin",
             };
             let command: Vec<String> = tools::launch_cmd(tools_dir, inst)
                 .map(|c| {

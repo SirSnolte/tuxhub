@@ -164,7 +164,7 @@ fn source_platforms(source: &Source) -> &'static [Platform] {
         Source::External {
             asset: Some(asset), ..
         } => asset.as_str(),
-        Source::Local { .. } | Source::External { .. } => return BOTH,
+        Source::Local { .. } | Source::External { .. } | Source::Builtin => return BOTH,
         Source::Flatpak { .. }
         | Source::SystemPackage { .. }
         | Source::DistroPackage { .. }
@@ -260,6 +260,10 @@ pub enum Source {
     },
     /// A local folder linked in developer mode.
     Local { path: String },
+    /// Shipped with tuxhub and copied to `tools/<id>/files` at every start
+    /// (Systems): never in the store or the sidebar, never removed or
+    /// updated on its own.
+    Builtin,
     /// Installed outside tuxhub and announced in a `tuxhub/apps/<id>.toml`.
     External {
         path: String,
@@ -590,6 +594,7 @@ impl Installed {
                     .join(&self.entry.id)
                     .join(self.root.as_deref().unwrap_or("files")),
             ),
+            Source::Builtin => Some(tools_dir.join(&self.entry.id).join("files")),
             Source::Flatpak { .. }
             | Source::SystemPackage { .. }
             | Source::DistroPackage { .. }
@@ -1224,6 +1229,7 @@ pub async fn install<R: Runtime>(
 ) -> Result<Installed, String> {
     entry.validate()?;
     match &entry.source {
+        Source::Builtin => Err(format!("{} ships with tuxhub", entry.name)),
         Source::GithubRelease { asset } => {
             install_github(app, tools_dir, entry, entry.repo.as_deref().unwrap(), asset).await
         }
@@ -1884,6 +1890,7 @@ fn flatpak_already_gone(stderr: &str) -> bool {
 /// belongs to its package manager or installer: tuxhub only forgets it.
 pub fn check_removable(inst: &Installed) -> Result<(), String> {
     match inst.entry.source {
+        Source::Builtin => Err(format!("{} is part of tuxhub", inst.entry.name)),
         Source::DistroPackage { .. } | Source::Launcher { .. } => Err(format!(
             "{} was added from this computer; remove it from tuxhub instead",
             inst.entry.name

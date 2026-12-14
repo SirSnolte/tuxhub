@@ -1,6 +1,7 @@
 mod admin;
 mod appstream;
 mod backup;
+mod builtin;
 mod embed;
 mod github;
 mod hub_apps;
@@ -96,6 +97,20 @@ pub struct Hub {
     autostart_dir: PathBuf,
     /// Backup and restore.
     backup: backup::commands::BackupState,
+    /// Whether Systems, shipped with tuxhub, is ready (System page).
+    system: std::sync::Mutex<SystemStatus>,
+}
+
+/// The state of Systems for the System page.
+#[derive(Debug, Clone, Default, Serialize)]
+struct SystemStatus {
+    /// Copied, set up and its service started.
+    ready: bool,
+    /// Why it is not ready, or why the shipped version could not be copied.
+    error: Option<String>,
+    /// The interface of Systems, relative to its folder, once there is a
+    /// copy (also an older one, when the shipped one could not be copied).
+    ui: Option<String>,
 }
 
 impl Hub {
@@ -120,6 +135,7 @@ impl Hub {
             updated_from: Default::default(),
             live: live::Live::new(None, std::sync::Arc::new(|_| {})),
             live_starts: Default::default(),
+            system: Default::default(),
             programs: Default::default(),
             local_apps: Default::default(),
             local_updates: Default::default(),
@@ -441,6 +457,16 @@ struct WorkshopItem {
 /// by side, so a hanging query delays the list by the timeout at most.
 async fn workshop_items(hub: &Hub, entries: Vec<Entry>) -> Vec<WorkshopItem> {
     let records = tools::load_all(&hub.tools_dir);
+    // Tools shipped with tuxhub are never offered, also when an older index
+    // still lists them.
+    let entries: Vec<Entry> = entries
+        .into_iter()
+        .filter(|e| {
+            !records
+                .iter()
+                .any(|r| r.entry.id == e.id && matches!(r.entry.source, Source::Builtin))
+        })
+        .collect();
     let pinned = sidebar_state(hub, &records).1;
     let installed: Vec<String> = records.iter().map(|t| t.entry.id.clone()).collect();
     let present = futures_util::future::join_all(entries.iter().map(|e| async {
@@ -543,6 +569,17 @@ where
 /// The record of an app that is updated where it is, never from the
 /// workshop: a tool installed outside tuxhub, and any app adopted from this
 /// computer (`local.*`), which only its own package manager updates.
+/// Tools shipped with tuxhub are neither installed nor updated from the
+/// store: tuxhub brings them along.
+fn check_installable(existing: Option<&Installed>) -> Result<(), String> {
+    match existing {
+        Some(inst) if matches!(inst.entry.source, Source::Builtin) => {
+            Err(format!("{} is part of tuxhub", inst.entry.name))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn updated_in_place(existing: Option<&Installed>) -> Option<&Installed> {
     existing.filter(|i| {
         local_apps::is_local_id(i.id())
@@ -583,6 +620,7 @@ async fn update_in_place<R: tauri::Runtime>(
 async fn tool_install(app: AppHandle, id: String, restart: bool) -> Result<InstallOutcome, String> {
     let hub = app.state::<Hub>();
     let existing = tools::load(&hub.tools_dir, &id).ok();
+    check_installable(existing.as_ref())?;
     let in_place = updated_in_place(existing.as_ref());
     let entry = match in_place {
         Some(_) => None,
@@ -950,6 +988,8 @@ fn sidebar_state(hub: &Hub, records: &[Installed]) -> (sidebar::Sidebar, Vec<Str
     let pinned: Vec<(String, String)> = records
         .iter()
         .filter(|r| r.pinned && !base.hidden.contains(&r.entry.id))
+        // Tools shipped with tuxhub have their own place (System).
+        .filter(|r| !matches!(r.entry.source, Source::Builtin))
         .map(|r| (r.entry.id.clone(), r.entry.name.clone()))
         .collect();
     let order = sidebar::arrange(saved.as_ref().map(|s| s.order.as_slice()), &pinned);
@@ -989,11 +1029,14 @@ fn pin_target<'a>(
             },
         );
     }
-    records
+    let record = records
         .iter()
         .find(|r| r.entry.id == id)
-        .map(|r| PinTarget::Tool(r.entry.id.clone()))
-        .ok_or_else(|| "unknown tool".to_string())
+        .ok_or_else(|| "unknown tool".to_string())?;
+    if matches!(record.entry.source, Source::Builtin) {
+        return Err(format!("{} is part of tuxhub", record.entry.name));
+    }
+    Ok(PinTarget::Tool(record.entry.id.clone()))
 }
 
 /// Pins tools (by id) and apps of this computer (`desktop:<desktop id>`, a
@@ -2034,6 +2077,116 @@ fn shortcut_status(app: AppHandle) -> shortcuts::Status {
     app.state::<Hub>().shortcuts.lock().unwrap().clone()
 }
 
+// ------------------------------------------------------------------ System
+
+/// The page `--page <name>` asks for; only `system` is known.
+fn page_arg(args: impl IntoIterator<Item = String>) -> Option<&'static str> {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let value = match arg.strip_prefix("--page") {
+            Some("") => args.next(),
+            Some(rest) => rest.strip_prefix('=').map(str::to_string),
+            None => continue,
+        };
+        return (value.as_deref() == Some("system")).then_some("system");
+    }
+    None
+}
+
+fn set_system(app: &AppHandle, status: SystemStatus) {
+    *app.state::<Hub>().system.lock().unwrap() = status.clone();
+    let _ = app.emit("system-status", status);
+}
+
+#[tauri::command]
+fn system_status(app: AppHandle) -> SystemStatus {
+    app.state::<Hub>().system.lock().unwrap().clone()
+}
+
+/// Puts the shipped Systems in place, removes an installation of its own
+/// from before 0.18.0 and starts its service. tuxhub runs on when any of it
+/// fails; the System page shows why.
+async fn start_system(app: AppHandle) {
+    let hub = app.state::<Hub>();
+    let shipped = builtin::Shipped::find(app.path().resource_dir().ok().as_deref());
+    let deployed = match shipped {
+        Some(shipped) => {
+            builtin::deploy_systems(&shipped, &hub.tools_dir, || async {
+                if let Ok(old) = tools::load(&hub.tools_dir, builtin::SYSTEMS)
+                    && let Err(e) = quit_running(&hub, &old, QUIT_WAIT).await
+                {
+                    eprintln!("system: stopping the old service: {e}");
+                }
+            })
+            .await
+        }
+        None => Err("this build of tuxhub ships no Systems".into()),
+    };
+    if let Err(e) = &deployed {
+        eprintln!("system: {e}");
+    }
+    let Ok(inst) = tools::load(&hub.tools_dir, builtin::SYSTEMS) else {
+        let error = deployed
+            .err()
+            .unwrap_or_else(|| "Systems is missing".into());
+        set_system(
+            &app,
+            SystemStatus {
+                error: Some(error),
+                ..Default::default()
+            },
+        );
+        return;
+    };
+    let ui = inst.manifest(&hub.tools_dir).ui;
+    if let Some(root) = inst.root_dir(&hub.tools_dir) {
+        if let Some(program) = builtin::hub_program()
+            && let Err(e) = builtin::write_hub_exe(&hub.tools_dir, &program)
+        {
+            eprintln!("system: {e}");
+        }
+        migrate_standalone(&root).await;
+    }
+    let started = ensure_live(&hub, builtin::SYSTEMS).await;
+    if let Err(e) = &started {
+        eprintln!("system: {e}");
+    }
+    let error = deployed.err().or(started.err());
+    set_system(
+        &app,
+        SystemStatus {
+            ready: error.is_none(),
+            error,
+            ui,
+        },
+    );
+}
+
+/// Runs `migrate-standalone` of the shipped Systems, which removes a copy
+/// installed with the former `tuxhub-systems install`. What it did goes to
+/// the log; a failure is tried again at the next start.
+async fn migrate_standalone(root: &Path) {
+    let program = root.join(format!("tuxhub-systems{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = tokio::process::Command::new(&program);
+    // Systems is a program without a console window on Windows.
+    cmd.arg("migrate-standalone")
+        .stdin(std::process::Stdio::null());
+    match cmd.output().await {
+        Ok(out) => {
+            for line in String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .chain(String::from_utf8_lossy(&out.stderr).lines())
+            {
+                eprintln!("system: {line}");
+            }
+            if !out.status.success() {
+                eprintln!("system: migrate-standalone ended with {}", out.status);
+            }
+        }
+        Err(e) => eprintln!("system: {}: {e}", program.display()),
+    }
+}
+
 // ------------------------------------------------------- tool://-Protokoll
 
 /// Serves files from the folder of a tool: `tool://<id>/<path>`.
@@ -2175,8 +2328,11 @@ fn percent_decode(s: &str) -> String {
 pub fn run() {
     let builder = tauri::Builder::default()
         // Must be the first plugin: a second launch only brings the window to the front.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            system::show_window(app)
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            system::show_window(app);
+            if let Some(page) = page_arg(args) {
+                let _ = app.emit("open-page", page);
+            }
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -2246,6 +2402,7 @@ pub fn run() {
                 updated_from: std::sync::Mutex::new(updated_from.clone()),
                 live,
                 live_starts: Default::default(),
+                system: Default::default(),
                 programs: Default::default(),
                 local_apps: Default::default(),
                 local_updates: Default::default(),
@@ -2279,6 +2436,7 @@ pub fn run() {
             }
             shortcuts::rebind(app.handle().clone());
             updates::spawn_checker(app.handle().clone());
+            tauri::async_runtime::spawn(start_system(app.handle().clone()));
             tauri::async_runtime::spawn(start_background_tools(app.handle().clone()));
             let embed_dir = app
                 .state::<Hub>()
@@ -2303,6 +2461,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            system_status,
             workshop_list,
             workshop_readme,
             tool_install,
@@ -2405,6 +2564,28 @@ mod platform_tests {
         assert_eq!(percent_decode("%2"), "%2");
     }
 
+    /// Randfall 9 and 4.6: `--page system` (also from a second start) opens
+    /// the System page; an unknown page or a missing value opens nothing.
+    #[test]
+    fn the_page_argument_knows_only_the_system_page() {
+        let page = |args: &[&str]| page_arg(args.iter().map(|s| s.to_string()));
+        assert_eq!(page(&["tuxhub", "--page", "system"]), Some("system"));
+        assert_eq!(
+            page(&["tuxhub", "--minimized", "--page=system"]),
+            Some("system")
+        );
+        for args in [
+            &["tuxhub"][..],
+            &["tuxhub", "--page"],
+            &["tuxhub", "--page", "store"],
+            &["tuxhub", "--page", "../system"],
+            &["tuxhub", "--page=SYSTEM"],
+            &["tuxhub", "system"],
+        ] {
+            assert_eq!(page(args), None, "{args:?}");
+        }
+    }
+
     #[test]
     fn tool_interfaces_get_the_bridge_web_awesome_and_the_theme_from_the_hub() {
         let (js, mime) = hub_file("__tuxhub/webawesome.js").unwrap();
@@ -2453,7 +2634,9 @@ mod platform_tests {
     #[test]
     fn bundled_workshop_names_the_systems_of_every_app() {
         let entries = parse_workshop(WORKSHOP_BUNDLED).unwrap();
-        assert_eq!(entries.len(), 7);
+        // Systems ships with tuxhub and is not in the store.
+        assert!(entries.iter().all(|e| e.id != builtin::SYSTEMS));
+        assert_eq!(entries.len(), 6);
         let on = |p| {
             entries
                 .iter()
@@ -2461,11 +2644,8 @@ mod platform_tests {
                 .map(|e| e.id.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(on(tools::Platform::Linux).len(), 7);
-        assert_eq!(
-            on(tools::Platform::Windows),
-            ["systems", "fliq", "gif-color-changer"]
-        );
+        assert_eq!(on(tools::Platform::Linux).len(), 6);
+        assert_eq!(on(tools::Platform::Windows), ["fliq", "gif-color-changer"]);
     }
 
     #[test]
@@ -4924,6 +5104,62 @@ while True:
         std::fs::write(dir.join("tool.json"), value.to_string()).unwrap();
         assert!(tools::load(&hub.tools_dir, "old").unwrap().pinned);
         assert_eq!(current_order(&hub), ids(&["old"]));
+    }
+
+    fn builtin_systems() -> Installed {
+        let mut inst = Installed::new(workshop_entry("systems", json!({ "type": "builtin" })));
+        inst.version = Some("0.18.0".into());
+        inst
+    }
+
+    /// Randfall 7: Systems is never in the sidebar, also not when an old
+    /// order or an old record still has it.
+    #[tokio::test]
+    async fn builtin_tools_are_never_in_the_sidebar() {
+        let (hub, _f) = hub_with_fakes("sidebar-builtin");
+        let mut systems = builtin_systems();
+        systems.pinned = true;
+        record(&hub, &systems);
+        record(&hub, &Installed::new(flatpak_app("alpha")));
+        let saved = sidebar::Sidebar {
+            order: ids(&["systems", "alpha"]),
+            ..Default::default()
+        };
+        sidebar::save(&sidebar_file(&hub), &saved).unwrap();
+        assert_eq!(current_order(&hub), ids(&["alpha"]));
+        let err = pin_tools(&hub, &[], vec![], &ids(&["systems"]), None).await;
+        assert!(err.unwrap_err().contains("part of tuxhub"));
+        assert_eq!(current_order(&hub), ids(&["alpha"]));
+    }
+
+    /// Randfall 8: a builtin record without a store entry is not offered in
+    /// the store, has no update and cannot be removed; an old store index
+    /// that still lists it changes nothing.
+    #[tokio::test]
+    async fn builtin_tools_are_not_in_the_store_and_cannot_be_removed() {
+        let (hub, _f) = hub_with_fakes("store-builtin");
+        let systems = builtin_systems();
+        record(&hub, &systems);
+        let old_entry = workshop_entry(
+            "systems",
+            json!({ "type": "github-release", "asset": "*x86_64-linux.tar.gz" }),
+        );
+        let items = workshop_items(&hub, vec![old_entry, flatpak_app("alpha")]).await;
+        let listed: Vec<&str> = items.iter().map(|i| i.entry.id.as_str()).collect();
+        assert_eq!(listed, ["alpha"]);
+        assert!(
+            tools::check_removable(&systems)
+                .unwrap_err()
+                .contains("part of tuxhub")
+        );
+        assert_eq!(tools::check_update(&systems, &hub.programs).await, Ok(None));
+        assert!(
+            check_installable(Some(&systems))
+                .unwrap_err()
+                .contains("part of tuxhub")
+        );
+        assert!(check_installable(Some(&Installed::new(flatpak_app("alpha")))).is_ok());
+        assert!(check_installable(None).is_ok());
     }
 
     #[tokio::test]
