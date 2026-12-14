@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "about": "Which fan driver a mainboard needs, when the drivers of the kernel cannot set its fans. Maintained in the repository; Systems builds it in. Spec: systems-fans.md §8.5.",
+  "boards": [
+    {
+      "vendor": "Micro-Star International",
+      "chips": "NCT6687D",
+      "driver": "nct6687d",
+      "module": "nct6687",
+      "blacklist": [
+        "nct6683"
+      ],
+      "options": ""
+    },
+    {
+      "vendor": "Gigabyte Technology",
+      "chips": "IT8689E, IT8696E, IT87952E",
+      "driver": "it87",
+      "module": "it87",
+      "blacklist": [],
+      "options": "ignore_resource_conflict=1"
+    },
+    {
+      "vendor": "ASRock",
+      "chips": "ITE",
+      "driver": "it87",
+      "module": "it87",
+      "blacklist": [],
+      "options": "ignore_resource_conflict=1"
+    }
+  ],
+  "kernel": [
+    "nct6775",
+    "it87",
+    "nct6683",
+    "asus_ec_sensors"
+  ]
+}

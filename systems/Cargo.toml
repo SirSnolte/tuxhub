@@ -1,0 +1,68 @@
+[package]
+name = "tuxhub-systems"
+version = "0.6.0"
+edition = "2024"
+description = "Monitors and controls the whole PC: programs, hardware and automations"
+license = "MIT"
+authors = ["SirSnolte"]
+repository = "https://github.com/SirSnolte/tuxhub-systems"
+
+[[bin]]
+name = "tuxhub-systems"
+path = "src/main.rs"
+
+[[bin]]
+name = "tuxhub-systems-helper"
+path = "helper/main.rs"
+
+[[bin]]
+name = "tuxhub-systems-gpuload"
+path = "gpuload/main.rs"
+
+[dependencies]
+# GPU load for the fan test; Vulkan is loaded at run time, if present.
+ash = "=0.38.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+notify-rust = "4.19"
+rusqlite = { version = "0.43", features = ["bundled"] }
+sysinfo = { version = "0.40", default-features = false, features = ["component", "disk", "gpu", "network", "system", "user"] }
+tao = "0.37"
+wry = "0.57"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+zbus = { version = "6.1", default-features = false, features = ["default-rt", "proxy", "service"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = [
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_Performance",
+  "Win32_System_Pipes",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_Services",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
