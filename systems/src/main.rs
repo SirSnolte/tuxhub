@@ -153,6 +153,14 @@ fn attach_console() {}
 fn run(cmd: Command) -> io::Result<()> {
     match cmd {
         Command::Daemon => {
+            // tuxhub was removed: no start at login without it.
+            if let Some(removed) = integration::withdraw_without_tuxhub()? {
+                eprintln!("tuxhub was removed; Systems no longer starts at login.");
+                for path in removed {
+                    eprintln!("Removed {}", path.display());
+                }
+                return Ok(());
+            }
             if !daemon::run()? {
                 eprintln!("The service is already running.");
             }

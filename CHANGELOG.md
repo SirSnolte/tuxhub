@@ -28,6 +28,9 @@ All notable changes to tuxhub are documented in this file. The format follows
   through Systems then point to the copy of tuxhub.
 - Removing the `.rpm`, `.deb` or Windows package of tuxhub also removes the
   helper System may have set up as root; updates keep it.
+- Once tuxhub is removed, System no longer starts at login: its service
+  takes back its login start and menu entry at the next start and ends.
+  Settings and history stay; a reinstalled tuxhub turns both on again.
 - Tool interfaces can load Web Awesome and the tuxhub theme from tuxhub
   (`/__tuxhub/webawesome.js`, `/__tuxhub/webawesome.css`,
   `/__tuxhub/theme.css`).

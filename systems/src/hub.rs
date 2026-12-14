@@ -31,6 +31,14 @@ pub fn find_hub(path: Option<&OsStr>, tool_root: Option<&Path>) -> Option<PathBu
     })
 }
 
+/// Whether the tuxhub that put this copy in place is gone: the copy carries
+/// [`HUB_EXE_FILE`], and neither that program nor a `tuxhub` in `path`
+/// exists. Copies without that file (development, tests) never count.
+pub fn tuxhub_removed(path: Option<&OsStr>, tool_root: Option<&Path>) -> bool {
+    tool_root.is_some_and(|root| root.join(HUB_EXE_FILE).is_file())
+        && find_hub(path, tool_root).is_none()
+}
+
 /// Starts tuxhub on its System page; a running tuxhub switches to it.
 pub fn open_system_page() -> io::Result<()> {
     let hub = find_hub(
@@ -99,5 +107,27 @@ mod tests {
         let path = std::env::join_paths([&empty]).unwrap();
         assert_eq!(find_hub(Some(&path), Some(&empty)), None);
         assert_eq!(find_hub(None, None), None);
+    }
+
+    #[test]
+    fn tuxhub_counts_as_removed_only_for_a_copy_it_put_in_place() {
+        let (copy, bin, empty) = (
+            dir("removed-copy"),
+            dir("removed-bin"),
+            dir("removed-empty"),
+        );
+        std::fs::write(bin.join(HUB_EXE), "").unwrap();
+        let with_hub = std::env::join_paths([&bin]).unwrap();
+        let without_hub = std::env::join_paths([&empty]).unwrap();
+        // A copy without the file tuxhub leaves (development, tests) never
+        // counts tuxhub as removed.
+        assert!(!tuxhub_removed(Some(&without_hub), Some(&copy)));
+        assert!(!tuxhub_removed(Some(&without_hub), None));
+        // The program tuxhub left is gone and none is in PATH: removed.
+        std::fs::write(copy.join(HUB_EXE_FILE), "/nonexistent/tuxhub").unwrap();
+        assert!(tuxhub_removed(Some(&without_hub), Some(&copy)));
+        assert!(tuxhub_removed(None, Some(&copy)));
+        // Another tuxhub in PATH still counts.
+        assert!(!tuxhub_removed(Some(&with_hub), Some(&copy)));
     }
 }

@@ -66,6 +66,20 @@ pub fn refresh(settings: &Settings) -> io::Result<()> {
     }
 }
 
+/// When tuxhub was removed, takes back the login start and the launcher of
+/// the running copy, so it no longer starts on its own; settings and history
+/// stay. Returns the removed files, or `None` while tuxhub is there. A
+/// reinstalled tuxhub starts the service, which writes both again.
+pub fn withdraw_without_tuxhub() -> io::Result<Option<Vec<PathBuf>>> {
+    let Some(root) = tool_root() else {
+        return Ok(None);
+    };
+    if !crate::hub::tuxhub_removed(std::env::var_os("PATH").as_deref(), Some(&root)) {
+        return Ok(None);
+    }
+    withdraw_at(&root, &Desktop::current()?).map(Some)
+}
+
 /// What [`migrate_standalone`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Migration {
@@ -262,6 +276,58 @@ fn refresh_at(root: &Path, settings: &Settings) -> io::Result<()> {
     Ok(())
 }
 
+/// The launcher and login start [`refresh_at`] writes.
+#[cfg(unix)]
+struct Desktop {
+    launcher: PathBuf,
+    icon: PathBuf,
+    unit: PathBuf,
+    wants: PathBuf,
+}
+
+#[cfg(unix)]
+impl Desktop {
+    fn current() -> io::Result<Self> {
+        Ok(Self {
+            launcher: launcher_file()?,
+            icon: icon_file()?,
+            unit: unit_file()?,
+            wants: unit_wants_link()?,
+        })
+    }
+}
+
+/// Removes launcher and login start, but only those that start the program
+/// in `root`; another copy's stay.
+#[cfg(unix)]
+fn withdraw_at(root: &Path, desktop: &Desktop) -> io::Result<Vec<PathBuf>> {
+    let exe = root.join(EXE_NAME);
+    let starts =
+        |file: &Path, quoted: &str| std::fs::read_to_string(file).is_ok_and(|s| s.contains(quoted));
+    let mut removed = Vec::new();
+    if starts(&desktop.unit, &format!("ExecStart={} ", unit_quote(&exe))) {
+        if std::fs::read_link(&desktop.wants).is_ok_and(|t| t == desktop.unit) {
+            std::fs::remove_file(&desktop.wants)?;
+            removed.push(desktop.wants.clone());
+        }
+        if remove_if_exists(&desktop.unit)? {
+            removed.push(desktop.unit.clone());
+        }
+    }
+    if starts(
+        &desktop.launcher,
+        &format!("Exec={}\n", desktop_quote(&exe)),
+    ) {
+        if remove_if_exists(&desktop.launcher)? {
+            removed.push(desktop.launcher.clone());
+        }
+        if remove_if_exists(&desktop.icon)? {
+            removed.push(desktop.icon.clone());
+        }
+    }
+    Ok(removed)
+}
+
 /// Where an installation of its own kept its files.
 #[cfg(unix)]
 struct Places {
@@ -387,6 +453,34 @@ fn refresh_at(root: &Path, settings: &Settings) -> io::Result<()> {
     Ok(())
 }
 
+/// The login start [`refresh_at`] writes.
+#[cfg(windows)]
+struct Desktop;
+
+#[cfg(windows)]
+impl Desktop {
+    fn current() -> io::Result<Self> {
+        Ok(Self)
+    }
+}
+
+/// Removes the login start, but only one that starts the program in `root`.
+#[cfg(windows)]
+fn withdraw_at(root: &Path, _desktop: &Desktop) -> io::Result<Vec<PathBuf>> {
+    let key = windows_registry::CURRENT_USER
+        .create(RUN_KEY)
+        .map_err(io::Error::other)?;
+    let ours = format!("\"{}\" daemon", root.join(EXE_NAME).display());
+    if key.get_string("tuxhub-systems").ok().as_deref() != Some(ours.as_str()) {
+        return Ok(Vec::new());
+    }
+    key.remove_value("tuxhub-systems")
+        .map_err(io::Error::other)?;
+    Ok(vec![PathBuf::from(format!(
+        r"HKCU\{RUN_KEY}\tuxhub-systems"
+    ))])
+}
+
 /// Where an installation of its own kept its files.
 #[cfg(windows)]
 struct Places {
@@ -506,6 +600,73 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    /// The launcher and login start `refresh_at` writes for a copy.
+    fn desktop_of(root: &Path, name: &str) -> (PathBuf, Desktop) {
+        let base =
+            std::env::temp_dir().join(format!("systems-withdraw-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let config = base.join("config");
+        let share = base.join("share");
+        let desktop = Desktop {
+            launcher: share.join(format!("applications/{APP_ID}.desktop")),
+            icon: share.join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg")),
+            unit: config.join("systemd/user/tuxhub-systems.service"),
+            wants: config.join("systemd/user/default.target.wants/tuxhub-systems.service"),
+        };
+        for file in [&desktop.launcher, &desktop.icon, &desktop.wants] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        let exe = root.join(EXE_NAME);
+        std::fs::write(&desktop.launcher, format!("Exec={}\n", desktop_quote(&exe))).unwrap();
+        std::fs::write(&desktop.icon, "<svg/>").unwrap();
+        std::fs::write(
+            &desktop.unit,
+            format!("ExecStart={} daemon\n", unit_quote(&exe)),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&desktop.unit, &desktop.wants).unwrap();
+        (base, desktop)
+    }
+
+    #[test]
+    fn without_tuxhub_the_login_start_and_the_launcher_go() {
+        let root =
+            std::env::temp_dir().join(format!("systems-withdraw-copy-{}", std::process::id()));
+        let (base, d) = desktop_of(&root, "own");
+        let data = base.join("share/tuxhub-systems/history.sqlite");
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+        std::fs::write(&data, "history").unwrap();
+        let removed = withdraw_at(&root, &d).unwrap();
+        for path in [&d.launcher, &d.icon, &d.unit, &d.wants] {
+            assert!(
+                std::fs::symlink_metadata(path).is_err(),
+                "{} stays",
+                path.display()
+            );
+            assert!(removed.contains(path), "{} not reported", path.display());
+        }
+        assert_eq!(std::fs::read_to_string(&data).unwrap(), "history");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn without_tuxhub_files_of_another_copy_stay() {
+        // The other copy's folder starts with the name of this one's.
+        let mine =
+            std::env::temp_dir().join(format!("systems-withdraw-mine-{}", std::process::id()));
+        let other = PathBuf::from(format!("{}-new", mine.display()));
+        let (base, d) = desktop_of(&other, "other");
+        assert!(withdraw_at(&mine, &d).unwrap().is_empty());
+        for path in [&d.launcher, &d.icon, &d.unit, &d.wants] {
+            assert!(
+                std::fs::symlink_metadata(path).is_ok(),
+                "{} removed",
+                path.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

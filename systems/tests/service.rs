@@ -406,6 +406,86 @@ fn without_a_command_it_opens_the_system_page_of_tuxhub() {
     assert_eq!(std::fs::read_to_string(&called).unwrap(), "--page system\n");
 }
 
+/// Once tuxhub is removed, the copy it put in place no longer starts at
+/// login: `daemon` takes back its login start and launcher and ends, while
+/// settings and history stay. A reinstalled tuxhub writes both again.
+#[test]
+fn without_tuxhub_the_service_takes_back_its_login_start() {
+    let env = Env::new("no-tuxhub");
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (data, config) = (env.root.join("data"), env.root.join("config"));
+    let copy = env.root.join("hub-data/tools/systems/files");
+    std::fs::create_dir_all(copy.join("assets")).unwrap();
+    std::fs::copy(common::EXE, copy.join("tuxhub-systems")).unwrap();
+    std::fs::copy(repo.join("tuxhub.toml"), copy.join("tuxhub.toml")).unwrap();
+    std::fs::copy(repo.join("assets/icon.svg"), copy.join("assets/icon.svg")).unwrap();
+    let hub = env.root.join("opt/tuxhub");
+    std::fs::create_dir_all(hub.parent().unwrap()).unwrap();
+    std::fs::write(&hub, "").unwrap();
+    std::fs::write(copy.join("hub-exe"), hub.to_string_lossy().as_bytes()).unwrap();
+    let empty_path = env.root.join("empty-path");
+    std::fs::create_dir_all(&empty_path).unwrap();
+    let exe = copy.join("tuxhub-systems");
+
+    // With tuxhub the service runs and writes launcher and login start.
+    let launcher = data.join("applications/io.github.sirsnolte.TuxhubSystems.desktop");
+    let unit = config.join("systemd/user/tuxhub-systems.service");
+    let wants = config.join("systemd/user/default.target.wants/tuxhub-systems.service");
+    {
+        let _service = common::Guard(
+            env.command_at(&exe)
+                .env("PATH", &empty_path)
+                .arg("daemon")
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::os::unix::net::UnixStream::connect(env.socket()).is_err() || !unit.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the service did not start"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        env.connect()
+            .call("set", json!({ "key": "history_days", "value": 7 }))
+            .unwrap();
+        env.connect().call("quit", json!({})).ok();
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(launcher.exists() && unit.exists() && wants.exists());
+    let settings = std::fs::read_to_string(config.join("tuxhub-systems/config.json")).unwrap();
+
+    // tuxhub is removed: the next start at login ends at once.
+    std::fs::remove_file(&hub).unwrap();
+    let out = env
+        .command_at(&exe)
+        .env("PATH", &empty_path)
+        .arg("daemon")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for path in [&launcher, &unit, &wants] {
+        assert!(
+            std::fs::symlink_metadata(path).is_err(),
+            "{} stays",
+            path.display()
+        );
+    }
+    assert!(
+        std::os::unix::net::UnixStream::connect(env.socket()).is_err(),
+        "the service still runs"
+    );
+    assert_eq!(
+        std::fs::read_to_string(config.join("tuxhub-systems/config.json")).unwrap(),
+        settings
+    );
+}
+
 /// `package-remove` refuses to run without root and changes nothing. The
 /// test never runs it as root: that would remove the real helper.
 #[test]
