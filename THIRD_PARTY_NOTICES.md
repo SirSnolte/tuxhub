@@ -8,6 +8,11 @@ component is used under the terms of its own license.
 | Component | Location | License |
 |---|---|---|
 | [xpra HTML5 client](https://github.com/Xpra-org/xpra-html5) v20, including its bundled libraries | `static/xpra` | Mozilla Public License 2.0, see `static/xpra/LICENSE`; bundled libraries keep the notices in their source files |
+| [uPlot](https://github.com/leeoniya/uPlot), graphs of System | `systems/ui/vendor` | MIT, see `systems/ui/vendor/LICENSE-uplot.txt` |
+| [Lucide](https://lucide.dev) icons of System | `systems/ui/icons` | ISC |
+| Fan drivers [nct6687d](https://github.com/Fred78290/nct6687d) and the [it87 fork](https://github.com/frankcrawford/it87), source for DKMS | `systems/drivers` | GPL-2.0, see the license files in their folders |
+| [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (Windows packages) | `systems/lhm` in the installation | MPL-2.0 |
+| [PawnIO](https://github.com/namazso/PawnIO.Setup) setup 2.2.0 (Windows packages) | `systems/PawnIO_setup.exe` in the installation | its own license, see the PawnIO project |
 
 ## Main dependencies
 

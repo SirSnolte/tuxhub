@@ -22,10 +22,10 @@
   </action>
 
   <action id="io.github.sirsnolte.tuxhub.packages-install">
-    <description>Install apps from the workshop</description>
-    <description xml:lang="de">Apps aus dem Workshop installieren</description>
-    <message>Install apps from the workshop</message>
-    <message xml:lang="de">Apps aus dem Workshop installieren</message>
+    <description>Install apps from the store</description>
+    <description xml:lang="de">Apps aus dem Store installieren</description>
+    <message>Install apps from the store</message>
+    <message xml:lang="de">Apps aus dem Store installieren</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

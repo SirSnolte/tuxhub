@@ -4,6 +4,40 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.18.0] - 2026-12-14
+
+### Added
+
+- **System is part of tuxhub.** The former tool Systems ships with every
+  package of tuxhub and opens at the top left of the sidebar as "System",
+  which is now the start page: live graphs and specs, cleanup, fans, limits
+  and internet blocks per program, and automations. Its settings are a new
+  tab "System" in tuxhub's settings.
+- `tuxhub --page system` opens the System page, also in a running tuxhub.
+  `tuxhub-systems` without a command does the same.
+
+### Changed
+
+- The workshop is called **Store** and sits at the bottom of the sidebar,
+  above the settings, with the number of available updates.
+- At every start tuxhub copies the shipped System to its tools folder when
+  the version there differs. An installed Systems from the store is
+  replaced; settings, history, programs and automations stay.
+- A copy installed with the former `tuxhub-systems install` is removed
+  without asking (its settings and data stay); menu entries started
+  through Systems then point to the copy of tuxhub.
+- Removing the `.rpm`, `.deb` or Windows package of tuxhub also removes the
+  helper System may have set up as root; updates keep it.
+- Tool interfaces can load Web Awesome and the tuxhub theme from tuxhub
+  (`/__tuxhub/webawesome.js`, `/__tuxhub/webawesome.css`,
+  `/__tuxhub/theme.css`).
+
+### Removed
+
+- Systems as a separate tool: it is no longer in the store, has no window,
+  no repository and no version of its own. Its `install` and `uninstall`
+  commands are gone.
+
 ## [0.17.0] - 2026-12-12
 
 ### Changed

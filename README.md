@@ -25,7 +25,7 @@
 
 <p align="center">
   <a href="assets/readme/tuxhub-preview.mp4">
-    <img src="assets/readme/tuxhub-preview.webp" alt="tuxhub preview: workshop, tool page and settings" width="880">
+    <img src="assets/readme/tuxhub-preview.webp" alt="tuxhub preview: store, tool page and settings" width="880">
   </a>
   <br>
   <sub>▶ <a href="assets/readme/tuxhub-preview.mp4">Watch the full-quality video</a> (1080p, 20 s)</sub>
@@ -34,15 +34,16 @@
 <br>
 
 **tuxhub** installs, updates and launches gaming tools from a curated
-workshop, on **Linux and Windows**. Each tool is an independent application
+store, on **Linux and Windows**. Each tool is an independent application
 with its own repository. tuxhub downloads it from its official source, keeps
 it up to date and lets you use it in its own window or right inside tuxhub,
-with settings rendered natively in tuxhub's own design.
+with settings rendered natively in tuxhub's own design. **System**, built in
+and tuxhub's start page, watches and controls your whole PC.
 
 <table>
   <tr>
     <td width="33%" valign="top">
-      <h3>🧩 One workshop</h3>
+      <h3>🧩 One store</h3>
       Curated tuxhub tools on top, every other app of your system below,
       grouped by area. One click to install from GitHub releases,
       distribution packages or Flathub.
@@ -72,8 +73,16 @@ with settings rendered natively in tuxhub's own design.
     </td>
     <td width="33%" valign="top">
       <h3>🐧 + 🪟 Cross-platform</h3>
-      The workshop lists the apps for your system. One setting also shows
+      The store lists the apps for your system. One setting also shows
       the apps of the other system, clearly marked.
+    </td>
+  </tr>
+  <tr>
+    <td colspan="3" valign="top">
+      <h3>🖥️ System built in</h3>
+      The start page shows your whole PC: live graphs, full specs, cleanup,
+      fans, limits and internet blocks per program, and automations that run
+      scripts when a program starts. Its settings sit in tuxhub's settings.
     </td>
   </tr>
   <tr>
@@ -90,8 +99,8 @@ with settings rendered natively in tuxhub's own design.
 
 <table>
   <tr>
-    <td width="46%"><a href="https://github.com/SirSnolte/tuxhub-systems"><img src="https://raw.githubusercontent.com/SirSnolte/tuxhub-systems/HEAD/assets/readme/hero.svg" alt="Systems"></a></td>
-    <td valign="middle"><b><a href="https://github.com/SirSnolte/tuxhub-systems">Systems</a></b> · Linux, Windows<br>Watch and control your whole PC: live graphs, full specs, limits, internet blocks, scripts and automations per program.</td>
+    <td width="46%"><img src="systems/assets/readme/hero.svg" alt="System"></td>
+    <td valign="middle"><b>System</b> · Linux, Windows · built in<br>Watch and control your whole PC: live graphs, full specs, limits, internet blocks, scripts and automations per program. Part of tuxhub since 0.18.0 (formerly the tool Systems); it opens at the top left of the sidebar.</td>
   </tr>
   <tr>
     <td width="46%"><a href="https://github.com/SirSnolte/tuxhub-push-to-mute"><img src="https://raw.githubusercontent.com/SirSnolte/tuxhub-push-to-mute/HEAD/assets/readme/hero.svg" alt="Push-to-Mute"></a></td>
@@ -107,7 +116,7 @@ with settings rendered natively in tuxhub's own design.
   </tr>
 </table>
 
-Each tool also works on its own, without tuxhub.
+Each tool in the store also works on its own, without tuxhub.
 
 ## 📥 Download
 
@@ -159,7 +168,12 @@ prompt changes nothing and is not reported as an error.
 
 ## ✨ Features
 
-- **One workshop for every app:** the curated tuxhub tools on top, every
+- **System as the start page:** at the top left of the sidebar. It shows
+  live graphs and full specs, cleans up the drive, sets fan curves, limits
+  programs or blocks their internet access and runs automations when a
+  program starts. It comes with every package of tuxhub; its background
+  service keeps working while tuxhub is closed.
+- **One store for every app:** the curated tuxhub tools on top, every
   other app of the start menu below, grouped by area (gaming tools, games,
   communication, media, office, graphics, tools, development, system). Start
   menu entries of one program, such as LibreOffice or Wine, show as one
@@ -190,14 +204,14 @@ prompt changes nothing and is not reported as an error.
 
 <table>
   <tr>
-    <td colspan="2"><img src="assets/readme/workshop.png" alt="The workshop with tuxhub tools and their integration level"></td>
+    <td colspan="2"><img src="assets/readme/workshop.png" alt="The store with tuxhub tools and their integration level"></td>
   </tr>
   <tr>
     <td width="50%"><img src="assets/readme/tool.png" alt="The page of an app with its tabs and the button to start it inside tuxhub"></td>
     <td width="50%"><img src="assets/readme/settings.png" alt="Settings with the tabs General, Backup, Hotkeys and Developer"></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><sub>Workshop · Tool page · Settings (tuxhub 0.14.0 on Windows 11)</sub></td>
+    <td colspan="2" align="center"><sub>Store · Tool page · Settings (tuxhub 0.14.0 on Windows 11)</sub></td>
   </tr>
 </table>
 
@@ -205,14 +219,14 @@ prompt changes nothing and is not reported as an error.
 
 ```mermaid
 flowchart TB
-    R["Workshop index"] --> H((tuxhub))
+    R["Store index"] --> H((tuxhub))
     S["Official sources"] --> H
     H -->|install, update, launch| T["Your tools"]
     T <-.->|live interface| H
     H --> U["Native settings, hotkeys, tray"]
 ```
 
-The **workshop index** ([`registry/index.json`](registry/index.json)) names each tool and its **official source**: GitHub releases, Flathub, dnf or apt, or a Windows setup program. Tools that speak the **live interface** (one JSON object per line over a Unix socket or a Windows named pipe) get a native settings page, hotkeys and tray actions in tuxhub.
+The **store index** ([`registry/index.json`](registry/index.json)) names each tool and its **official source**: GitHub releases, Flathub, dnf or apt, or a Windows setup program. Tools that speak the **live interface** (one JSON object per line over a Unix socket or a Windows named pipe) get a native settings page, hotkeys and tray actions in tuxhub.
 
 <details>
 <summary><b>The main page in detail</b></summary>
@@ -288,7 +302,7 @@ rage -d tuxhub-backup-2026-12-06-2000-pc.tuxhub-backup | tar xz
 ## 🧑‍💻 For app developers
 
 tuxhub is meant to be the place where gaming software feels at home. Any
-application can appear in the workshop, and with a few lines of code it can
+application can appear in the store, and with a few lines of code it can
 do much more than start and stop:
 
 - **Live settings:** a running application describes its settings and
@@ -309,7 +323,7 @@ do much more than start and stop:
 
 1. Implement the live interface (protocol 1) in your application, or we
    propose it to you as a pull request.
-2. You or we open a pull request that adds the workshop entry: source
+2. You or we open a pull request that adds the store entry: source
    (GitHub release, distribution package or Flathub), icon, description and
    `"live": true`.
 3. We review the entry and test it with the current release of your
@@ -319,9 +333,9 @@ The live interface is available from tuxhub 0.5.0, its optional additions
 (protocol 1.1) from tuxhub 0.6.0.
 
 <details>
-<summary><b>Workshop entry format</b></summary>
+<summary><b>Store entry format</b></summary>
 
-The workshop index is [`registry/index.json`](registry/index.json). Entries
+The store index is [`registry/index.json`](registry/index.json). Entries
 are reviewed before they are added. Third-party tools are developed by their
 respective authors; tuxhub installs them only from their official sources and
 does not modify them.
@@ -362,16 +376,23 @@ sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
 
 ```bash
 npm ci
-npm run tauri dev      # development build with live reload
-npm run tauri build    # release build and packages
+npm run tauri dev      # development build with live reload, System included
+npm run package        # release build and packages, System included
 ```
+
+System lives in [`systems/`](systems/) as its own crate of the cargo
+workspace (`tuxhub-systems`). `npm run package` builds it with the profile
+`systems` and bundles it through `src-tauri/tauri.systems.conf.json`; on
+Windows use `src-tauri/tauri.systems.windows.conf.json` after
+`systems/scripts/stage-windows.sh`.
 
 Tests and checks:
 
 ```bash
-cargo test
+cargo test -p tuxhub
+cargo test -p tuxhub-systems -- --test-threads=1
 cargo clippy --all-targets -- -D warnings
-npm run check
+npm run check && npm test
 ```
 
 ## 🔒 Security
@@ -388,7 +409,7 @@ on Debian `/usr/lib/tuxhub/`) that pkexec runs:
 | Action | Helper | What it does |
 |---|---|---|
 | `io.github.sirsnolte.tuxhub.self-update` | `self-update` | installs a tuxhub update, only a package named `tuxhub` |
-| `io.github.sirsnolte.tuxhub.packages-install` | `packages-install` | installs an app's package from the workshop |
+| `io.github.sirsnolte.tuxhub.packages-install` | `packages-install` | installs an app's package from the store |
 | `io.github.sirsnolte.tuxhub.packages-update` | `packages-update` | installs updates of installed packages |
 | `io.github.sirsnolte.tuxhub.packages-remove` | `packages-remove` | removes packages |
 | `io.github.sirsnolte.tuxhub.restore-packages` | `restore-packages` | installs the packages of a backup from the repositories |
@@ -398,8 +419,15 @@ manager by its full path and never passes an argument to a shell. Packages
 arrive on standard input and are checked in a folder only root can read.
 Every action requires an administrator's password each time. Without the
 policy (AppImage, development build) tuxhub runs the package manager
-through pkexec directly, with the same note in the app. Please report vulnerabilities as described in
-[SECURITY.md](SECURITY.md).
+through pkexec directly, with the same note in the app.
+
+System sets up its own helper for network rules and fans only when you ask
+for it, with its own polkit actions below `/usr/local/libexec/tuxhub-systems`.
+Removing the `.rpm` or `.deb` package of tuxhub removes that helper too
+(updates keep it); with the AppImage, remove it in Settings › System first.
+Settings and history of System stay in your home folder.
+
+Please report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
 ## 🤝 Contributing
 
@@ -414,4 +442,4 @@ components and their licenses are listed in
 <sub>Linux is a registered trademark of Linus Torvalds. Windows is a
 trademark of Microsoft. All other product names are trademarks of their
 respective owners. tuxhub is not affiliated with the projects listed in its
-workshop.</sub>
+store.</sub>

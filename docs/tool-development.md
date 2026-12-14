@@ -15,7 +15,7 @@ without any changes to its repository.
 ## Releases
 
 For GitHub-based tools, tuxhub downloads an asset of the latest release. The
-workshop entry selects the asset with a pattern such as `*x86_64.AppImage`.
+store entry selects the asset with a pattern such as `*x86_64.AppImage`.
 
 Supported asset formats:
 
@@ -29,7 +29,7 @@ Tools released only as distribution packages (`.rpm`, `.deb`) are installed
 system-wide with the package manager of the system: dnf, zypper or apt.
 pkexec asks for the password. Updates install the package of the newer
 release, and removal removes the package. Such a tool has no tool root, so
-its manifest comes from the workshop entry.
+its manifest comes from the store entry.
 
 Release binaries should run on older distributions. Building on Ubuntu 22.04
 (glibc 2.35) or a similar baseline is recommended.
@@ -216,7 +216,7 @@ with its own components and sends every change back immediately. Because
 the description comes from the installed version of the application at
 runtime, the page always matches that version.
 
-Enable it in the manifest or the workshop entry:
+Enable it in the manifest or the store entry:
 
 ```toml
 live = true
@@ -244,7 +244,7 @@ start the application itself (`[run]`).
 ### Connection
 
 - The application listens on the Unix socket
-  `$XDG_RUNTIME_DIR/tuxhub/<id>.sock`, where `<id>` is the workshop id.
+  `$XDG_RUNTIME_DIR/tuxhub/<id>.sock`, where `<id>` is the store id.
 - It creates the folder with mode `0700` and the socket with mode `0600`,
   and replaces a socket file that nobody listens on.
 - tuxhub connects while the application runs. Several connections at the
@@ -358,7 +358,7 @@ without breaking older versions of tuxhub.
 ### Behavior in tuxhub
 
 - While the application runs, its page shows only the settings. While it
-  is stopped, the page shows the README of the workshop entry with a Start
+  is stopped, the page shows the README of the store entry with a Start
   button above it. Quit and the application's actions are in the tool menu
   of the sidebar.
 - Switches, selections and colors are sent immediately; sliders, numbers
@@ -526,7 +526,7 @@ id = "example-tool"                       # must match the file name
 path = "/home/user/.local/share/example-tool"   # folder with the tuxhub.toml
 repo = "owner/example-tool"               # optional: update checks
 asset = "*x86_64-linux.tar.gz"            # optional: updates through tuxhub
-category = "input"                        # optional: workshop category
+category = "input"                        # optional: store category
 ```
 
 tuxhub reads these files whenever it lists the installed tools, so a tool
@@ -549,9 +549,9 @@ System-wide installations are managed by the package manager; tuxhub shows
 them but does not change them. If a tool is installed both through tuxhub
 and outside of it, the installation made through tuxhub is used.
 
-## Workshop entries
+## Store entries
 
-Workshop entries live in [`registry/index.json`](../registry/index.json):
+Store entries live in [`registry/index.json`](../registry/index.json):
 
 ```json
 {
@@ -576,7 +576,7 @@ Workshop entries live in [`registry/index.json`](../registry/index.json):
 | `category` | `input`, `compatibility`, `overlay`, `launcher` or `creative` |
 | `icon` | HTTPS URL of a square image, at least 128 pixels |
 | `manifest` | Optional. Replaces the tool's own `tuxhub.toml`, so third-party tools can be integrated without changes to their repository. |
-| `integration` | From tuxhub 0.10.0. How deeply tuxhub integrates the app, shown as a tag on the workshop card while it is not installed: `socket` (tuxhub menu, live over the socket), `embedded` (runs inside tuxhub or in its own window) or `standalone` (always its own window; tuxhub installs, starts and updates it). Once installed, the manifest decides: `live` → `socket`, otherwise `embed = false` → `standalone`, otherwise `embedded`. An unknown value shows no tag; older tuxhub versions ignore the field. |
+| `integration` | From tuxhub 0.10.0. How deeply tuxhub integrates the app, shown as a tag on the store card while it is not installed: `socket` (tuxhub menu, live over the socket), `embedded` (runs inside tuxhub or in its own window) or `standalone` (always its own window; tuxhub installs, starts and updates it). Once installed, the manifest decides: `live` → `socket`, otherwise `embed = false` → `standalone`, otherwise `embedded`. An unknown value shows no tag; older tuxhub versions ignore the field. |
 | `translations` | Optional localized descriptions by language code |
 
 A system package names the package, an asset pattern per package format and

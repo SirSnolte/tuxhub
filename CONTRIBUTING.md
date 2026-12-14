@@ -10,7 +10,7 @@ Open an issue and include:
 - the distribution and desktop environment,
 - the steps to reproduce the problem and what you expected instead.
 
-## Proposing workshop entries
+## Proposing store entries
 
 Open an issue with the repository of the tool, its source (GitHub release or
 Flathub) and a short description. See

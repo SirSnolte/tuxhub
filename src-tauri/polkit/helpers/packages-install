@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs an app's package from the workshop.
+# Installs an app's package from the store.
 # Usage: packages-install dnf|zypper rpm < package
 #        packages-install apt-get deb < package
 set -u

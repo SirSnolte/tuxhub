@@ -1,135 +1,34 @@
-<h1 align="center">
-  <img src="assets/readme/hero.svg" alt="Systems" width="100%">
-</h1>
+# Systems (System in tuxhub)
 
-<p align="center">
-  Watch and control your whole PC: programs, hardware, drives and automations.
-</p>
+The crate `tuxhub-systems` of the tuxhub workspace: the background service,
+command line and interface behind the **System** page of tuxhub. Since tuxhub
+0.18.0 it ships with every package of tuxhub; it has no window, repository or
+version of its own. For users it is described in the
+[README of tuxhub](../README.md); its history up to 0.6.0, when it was a
+separate tool, is in [CHANGELOG.md](CHANGELOG.md).
 
-<p align="center">
-  <a href="https://github.com/SirSnolte/tuxhub-systems/releases/latest"><img src="https://img.shields.io/github/v/release/SirSnolte/tuxhub-systems?style=for-the-badge&color=36a466&labelColor=15181d&label=release" alt="Latest release"></a>
-  <a href="https://github.com/SirSnolte/tuxhub-systems/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SirSnolte/tuxhub-systems/ci.yml?style=for-the-badge&labelColor=15181d&label=tests" alt="Test status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/SirSnolte/tuxhub-systems?style=for-the-badge&color=36a466&labelColor=15181d" alt="License: MIT"></a>
-  <br>
-  <img src="https://img.shields.io/badge/Linux-supported-5fd08e?style=flat-square&logo=linux&logoColor=white&labelColor=15181d" alt="Linux supported">
-  <img src="https://img.shields.io/badge/Windows%2010%20%7C%2011-supported-5fd08e?style=flat-square&logo=windows&logoColor=white&labelColor=15181d" alt="Windows 10 and 11 supported">
-  <a href="https://github.com/SirSnolte/tuxhub"><img src="https://img.shields.io/badge/Part%20of-tuxhub-5fd08e?style=flat-square&labelColor=15181d" alt="Part of tuxhub"></a>
-</p>
+## How tuxhub ships it
 
-<p align="center">
-  <b><a href="#installation">Installation</a></b> ·
-  <a href="#usage">Usage</a> ·
-  <a href="#building">Building</a> ·
-  <a href="CHANGELOG.md">Changelog</a>
-</p>
+- The packages bring `tuxhub.toml`, `ui/`, `assets/`, `drivers/` and the
+  programs `tuxhub-systems`, `tuxhub-systems-helper` and
+  `tuxhub-systems-gpuload` (Windows also `lhm/` and `PawnIO_setup.exe`) in
+  the resource folder `systems/` (`src-tauri/tauri.systems.conf.json`).
+- At every start tuxhub copies them to `<tuxhub data>/tools/systems/files`
+  when the version there differs (`src-tauri/src/builtin.rs`), runs
+  `tuxhub-systems migrate-standalone` and starts the service. A fixed path
+  matters: menu entries started through Systems, the login start and the
+  helper point to it, and the AppImage runs from a new folder every time.
+- `ui/index.html` loads Web Awesome and the theme from tuxhub
+  (`/__tuxhub/webawesome.js`, `/__tuxhub/webawesome.css`,
+  `/__tuxhub/theme.css`). Without a parameter it shows every page but the
+  settings (System page); `?part=settings` shows only the settings
+  (Settings › System), see `ui/part.js`.
 
-<p align="center">
-  <img src="assets/readme/overview.png" alt="The Systems window" width="880">
-</p>
-
-Systems shows what runs on your PC right now, helps you keep its drives clean
-and gives every program and every piece of hardware a page with live graphs,
-history and **rules**: ready-made automations such as
-"block internet", "run a script before start", "RAM limit" or "time limit".
-Free automations work like in Home Assistant: *when* something happens, *then*
-do something, or *while* a condition holds, *keep* a state. A full summary of
-your PC lists the mainboard, processor, graphics cards, memory, drives with
-free space and network adapters.
-
-Systems is part of the [tuxhub](https://github.com/SirSnolte/tuxhub) family
-of tools. It runs on Linux and Windows, on its own and inside tuxhub, with the
-same interface and the same state.
-
-> **Windows is new:** Systems is still young. The Windows version passes
-> its automated tests, but has had little use on real PCs so far. Some values
-> are [not available on Windows yet](#not-on-windows-yet).
-
-## Features
-
-<table>
-  <tr>
-    <td width="33%" valign="top">
-      <h3>📈 Live and history</h3>
-      Processor, graphics, memory, drives and network, per device and per
-      program, from the last minute to the last week.
-    </td>
-    <td width="33%" valign="top">
-      <h3>🧩 Rules</h3>
-      Block the internet, limit memory or processor, set allowed hours or a
-      time limit: one click on the page of a program.
-    </td>
-    <td width="33%" valign="top">
-      <h3>⚡ Automations</h3>
-      <i>When</i> a program starts, crashes or a value gets too high,
-      <i>then</i> run a script, show a message or close a program.
-    </td>
-  </tr>
-  <tr>
-    <td width="33%" valign="top">
-      <h3>📜 Your own scripts</h3>
-      Drop a script on a program and it runs before the program starts, with
-      its output kept.
-    </td>
-    <td width="33%" valign="top">
-      <h3>🖥️ Full specs</h3>
-      Mainboard, processor, graphics cards, memory modules, drives with free
-      space, network adapters and sensors. Copy them as text.
-    </td>
-    <td width="33%" valign="top">
-      <h3>🔒 Private</h3>
-      Everything stays on your PC. Systems only connects to the host of a
-      ping monitor you add yourself.
-    </td>
-  </tr>
-  <tr>
-    <td width="33%" valign="top">
-      <h3>🧹 Clean up drives</h3>
-      See everything on a drive, by category, as a map or as a tree. Free
-      caches with one click, then look through games, large files and
-      duplicates. Nothing personal is ever preselected.
-    </td>
-    <td width="33%" valign="top">
-      <h3>🌀 Fans</h3>
-      Every fan and pump with curves, groups and profiles, its measured
-      characteristic, and "Optimize automatically" for the quietest curves
-      that keep your limits. Safety rules always apply.
-    </td>
-  </tr>
-</table>
-
-## Installation
-
-### With tuxhub
-
-Open the Workshop in tuxhub and install **Systems**.
-
-### Without tuxhub (Linux)
-
-Download the archive from the
-[latest release](https://github.com/SirSnolte/tuxhub-systems/releases/latest),
-extract it and run from the extracted folder:
-
-```bash
-./tuxhub-systems install
-```
-
-This copies Systems to `~/.local/share/tuxhub-systems/app/`, adds it to the
-application menu and starts its background service at login (systemd user
-unit). tuxhub finds this installation later by itself. Remove it with
-`tuxhub-systems uninstall`, or `uninstall --purge` to also delete settings,
-automations, scripts and history.
-
-## Usage
-
-`tuxhub-systems` without arguments opens the window. The service keeps
-running in the background, so automations and the history work without an
-open window.
-
-### Command line
+## Command line
 
 | Command | What it does |
 |---|---|
-| `tuxhub-systems` | Open the window |
+| `tuxhub-systems` | Open tuxhub on its System page |
 | `tuxhub-systems status` | Show whether the service runs |
 | `tuxhub-systems specs [--json]` | Print the specs of this PC: system, mainboard, processor, graphics, memory modules, drives, network, sensors |
 | `tuxhub-systems cleanup` | Show what uses the space of your home drive, without deleting anything |
@@ -141,24 +40,28 @@ open window.
 | `tuxhub-systems backup export <dir> [--groups …]` | Write settings, programs, automations and scripts to a private folder |
 | `tuxhub-systems backup import <dir> [--groups …]` | Restore them from such a folder, all or nothing |
 | `tuxhub-systems daemon` | Run the service in the foreground |
-| `tuxhub-systems install` / `uninstall [--purge]` | Install or remove without tuxhub |
 
 Backup groups: `settings`, `programs`, `automations`, `scripts`, `fans` and
 `history` (left out unless chosen, as it can be large).
 
+Hidden commands for tuxhub itself: `migrate-standalone` removes a copy
+installed with the former `install` command (only inside the user's own
+folders, settings and data stay); `package-remove` removes the helper as root
+for the package scripts of tuxhub.
+
 ## How it works
 
 ```
- window (wry)          tuxhub (ui/ in a frame)          command line
-        \                       |                       /
+ tuxhub: System page and Settings › System (ui/ in a frame)    command line
+                                |                                  /
          └── Linux:   $XDG_RUNTIME_DIR/tuxhub/systems.sock (0600)
              Windows: \\.\pipe\tuxhub-systems (own account only)
                                 |
                    tuxhub-systems daemon (one per user)
 ```
 
-- One background service per user owns all state; the window, tuxhub and the
-  command line are its clients and receive every change at once.
+- One background service per user owns all state; tuxhub and the command
+  line are its clients and receive every change at once.
 - Messages are JSON, one object per line (tuxhub live protocol 1).
 - Files: settings, programs, automations and dropped scripts in
   `~/.config/tuxhub-systems/` (Windows: `%APPDATA%\tuxhub-systems\`), the
@@ -181,7 +84,7 @@ Backup groups: `settings`, `programs`, `automations`, `scripts`, `fans` and
   file name, process name, menu entry or Steam app id) and includes the
   child processes it starts. Every start and end is kept as a run.
 - In the background Systems reads only new processes once and the values
-  of watched programs; all processes are measured only while a window shows
+  of watched programs; all processes are measured only while a page shows
   them. Measured: below 0.5 % of one core and 50 MB with ~680 processes.
 - Automations either act (*when … then …*) or keep a state (*while … keep …*)
   that is undone when the conditions end. Two that disagree: the strictest
@@ -209,7 +112,9 @@ administrator password once. It
 - writes only the nftables table `inet tuxhub_systems` and has no other right
   than network administration.
 
-`tuxhub-systems helper remove` and `uninstall` remove it completely.
+`tuxhub-systems helper remove` (Settings › System › Remove helper) removes it
+completely, and so does removing the `.rpm`, `.deb` or Windows package of
+tuxhub (`tuxhub-systems package-remove`, run by the package scripts).
 
 On Windows the helper is a service that keeps outbound firewall rules in the
 group "tuxhub Systems". Each rule applies only to the programs of the user who
@@ -218,7 +123,7 @@ asked for it. Windows asks for administrator rights once (UAC).
 ## Password dialogs
 
 Systems never asks for your password without saying why. Right before the
-system dialog opens, the task in the window shows one sentence about what is
+system dialog opens, the task in the interface shows one sentence about what is
 about to happen, for example "Your system will ask for your password to
 delete downloaded package files and old system logs." Closing the dialog is
 no error: the task goes back to where it was.
@@ -241,8 +146,9 @@ every argument (package and unit names, fixed sub-commands) before it does
 anything. The programs and the policy
 (`/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.systems.policy`) are
 written along with the first task that asks for the password anyway; that
-first dialog still shows the general text, and the note in the window says
-so. `uninstall` and `tuxhub-systems helper remove` delete them again. Systems
+first dialog still shows the general text, and the note in the interface
+says so. `tuxhub-systems helper remove` and removing the package of tuxhub
+delete them again. Systems
 with a read-only `/usr` (Fedora Atomic, for example) keep the general text.
 On Windows, UAC asks.
 
@@ -290,27 +196,29 @@ card fans can be set.
 Data usage and what each program sends and receives, do not disturb, tuxhub
 tools, temperatures and drive health.
 
-## Building
+## Building and testing
 
-Requires Rust 1.88 or newer, and on Linux `webkit2gtk-4.1` and `gtk3`
-development files.
+From the root of the tuxhub workspace:
 
 ```bash
-cargo build --release
-cargo test -- --test-threads=1
-cargo clippy --all-targets -- -D warnings
+cargo build -p tuxhub-systems                    # development build, used by `npm run tauri dev`
+cargo build --profile systems -p tuxhub-systems  # the build the packages ship
+cargo test -p tuxhub-systems -- --test-threads=1
+cargo clippy -p tuxhub-systems --all-targets -- -D warnings
 ```
 
-The interface needs no build step. Its Web Awesome components and Lucide
-icons are bundled into `ui/vendor/` and `ui/icons/` with
-`scripts/vendor-webawesome.sh` and `scripts/vendor-icons.sh` (fixed
-versions). `scripts/test-windows.sh` runs the tests as Windows programs under
-Wine. The Windows fan companion builds with the .NET SDK
-(`dotnet build windows/lhm -c Release`); its fake mode on .NET 8 is used by the
-tests. `scripts/build-shader.sh` compiles the shader of the graphics load.
+The interface needs no build step. Its Lucide icons are bundled into
+`ui/icons/` with `scripts/vendor-icons.sh`, uPlot into `ui/vendor/` with
+`scripts/vendor-uplot.sh`; the Web Awesome components come from tuxhub
+(`src-tauri/tool-kit/vendor-webawesome.sh`). `scripts/test-windows.sh` runs
+the tests as Windows programs under Wine. The Windows fan companion builds
+with the .NET SDK (`dotnet build windows/lhm -c Release`); its fake mode on
+.NET 8 is used by the tests. `scripts/stage-windows.sh` prepares it and the
+PawnIO setup for the Windows installer. `scripts/build-shader.sh` compiles the
+shader of the graphics load.
 
 ## License
 
-[MIT](LICENSE). Bundled: Web Awesome (MIT), Lucide icons (ISC). The fan
-drivers in `drivers/` keep their own license (GPL-2.0); on Windows
-LibreHardwareMonitorLib (MPL-2.0) and PawnIO come with the release.
+[MIT](LICENSE). Bundled: Lucide icons (ISC), uPlot (MIT). The fan drivers in
+`drivers/` keep their own license (GPL-2.0); on Windows
+LibreHardwareMonitorLib (MPL-2.0) and PawnIO come with tuxhub.

@@ -630,7 +630,7 @@ async fn tool_install(app: AppHandle, id: String, restart: bool) -> Result<Insta
                 entries
                     .into_iter()
                     .find(|e| e.id == id)
-                    .ok_or_else(|| format!("{id} is not in the workshop"))?,
+                    .ok_or_else(|| format!("{id} is not in the store"))?,
             )
         }
     };
@@ -655,7 +655,7 @@ async fn tool_install(app: AppHandle, id: String, restart: bool) -> Result<Insta
             (None, Some(entry)) => {
                 install_entry(&app, &hub, entry).await?;
             }
-            (None, None) => return Err(format!("{id} is not in the workshop")),
+            (None, None) => return Err(format!("{id} is not in the store")),
         }
         updates::forget(&app, &id);
         shortcuts::rebind(app.clone());
@@ -740,7 +740,7 @@ async fn adopt_entry(hub: &Hub, entries: Vec<Entry>, id: &str) -> Result<Install
     let entry = entries
         .into_iter()
         .find(|e| e.id == id)
-        .ok_or_else(|| format!("{id} is not in the workshop"))?;
+        .ok_or_else(|| format!("{id} is not in the store"))?;
     // Also when it was added from the start menu under its own id.
     let records = tools::load_all(&hub.tools_dir);
     if records
@@ -3572,7 +3572,7 @@ while True:
         let err = adopt_entry(&hub, vec![flatpak_app("demo")], "other")
             .await
             .unwrap_err();
-        assert!(err.contains("not in the workshop"), "{err}");
+        assert!(err.contains("not in the store"), "{err}");
         assert!(f.calls().is_empty());
         assert!(!hub.tools_dir.join("other").exists());
     }
