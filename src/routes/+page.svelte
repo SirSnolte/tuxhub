@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { fly } from "svelte/transition";
-  import { ArrowUp, CircleAlert, CircleCheck, PinOff, Settings, X } from "@lucide/svelte";
+  import { ArrowUp, CircleAlert, CircleCheck, PinOff, Settings, Store, X } from "@lucide/svelte";
   import { api, errText, type ShortcutStatus, type Tool, type Updates } from "$lib/api";
   import { dismissToast, hub, startListening, toast } from "$lib/state.svelte";
   import { t } from "$lib/i18n.svelte";
@@ -22,8 +22,13 @@
   import WelcomeView from "$lib/WelcomeView.svelte";
   import { backupApi } from "$lib/backup-api";
   import { dropState, listenDrops } from "$lib/drop.svelte";
+  import SystemPage from "$lib/SystemPage.svelte";
+  import { followSystem } from "$lib/system.svelte";
+  // One icon for Systems: the one it ships with.
+  import systemIcon from "../../systems/assets/icon.svg";
 
   type View =
+    | { kind: "system" }
     | { kind: "workshop" }
     | { kind: "settings" }
     | { kind: "tool"; id: string }
@@ -32,7 +37,8 @@
 
   let tools = $state<Tool[]>([]);
   let shortcuts = $state<ShortcutStatus | null>(null);
-  let view = $state<View>({ kind: "workshop" });
+  // System is the start page.
+  let view = $state<View>({ kind: "system" });
   let updates = $state<Updates>({});
 
   const currentId = $derived(view.kind === "tool" ? view.id : null);
@@ -56,7 +62,7 @@
       apps.tools = tools;
       sidebar.order = tools.map((tool) => tool.entry.id);
       if (currentId && !tools.some((tool) => tool.entry.id === currentId)) {
-        view = { kind: "workshop" };
+        view = { kind: "system" };
       }
     } catch (e) {
       toast(errText(e));
@@ -136,12 +142,12 @@
     refresh().then(async () => {
       // A fresh tuxhub offers to restore a backup first.
       if (!tools.length && (await backupApi.firstRun().catch(() => false))) view = { kind: "welcome" };
-      else if (tools.length && view.kind === "workshop") view = { kind: "tool", id: tools[0].entry.id };
     });
     // A backup file dropped on the window opens the restore.
     const stopDrops = listenDrops((file) => (view = { kind: "restore", file }));
     loadPlatform();
     const stopAdminPrompts = followAdminPrompts();
+    const stopSystem = followSystem();
     loadApps();
     const stopWatching = watchApps();
     api.shortcuts().then((s) => (shortcuts = s));
@@ -153,6 +159,10 @@
       // A restore changed the hub's own files.
       listen("hub-reloaded", () => refresh()),
       listen<ShortcutStatus>("shortcuts-changed", ({ payload }) => (shortcuts = payload)),
+      // `tuxhub --page system`, also from `tuxhub-systems` or a second start.
+      listen<string>("open-page", ({ payload }) => {
+        if (payload === "system") view = { kind: "system" };
+      }),
       // Keep the running state current when a tool process starts or exits.
       listen<{ addon: string; method: string }>("addon-event", ({ payload }) => {
         const tool = tools.find((x) => x.entry.id === payload.addon);
@@ -161,6 +171,7 @@
     ];
     return () => {
       stopAdminPrompts();
+      stopSystem();
       document.removeEventListener("dragstart", noNativeDrag);
       stopWatching();
       stopDrops.then((f) => f());
@@ -171,20 +182,15 @@
 
 <div class="app">
   <nav aria-label="tuxhub" bind:this={nav}>
-    <!-- The logo is the home button: tuxhub's main page lists every app. -->
+    <!-- System is the home button: the start page shows this PC. -->
     <button
       class="bare brand"
-      title={t("nav.home")}
-      aria-current={view.kind === "workshop" ? "page" : undefined}
-      onclick={() => (view = { kind: "workshop" })}
+      title={t("nav.system")}
+      aria-current={view.kind === "system" ? "page" : undefined}
+      onclick={() => (view = { kind: "system" })}
     >
-      <img src="/logo.svg" alt="" width="28" height="28" />
-      <span class="wordmark">tuxhub</span>
-      {#if updateCount > 0}
-        <span class="count" title={t("nav.updates", { count: updateCount })}>
-          {updateCount}<span class="wa-visually-hidden"> {t("nav.updates", { count: updateCount })}</span>
-        </span>
-      {/if}
+      <img src={systemIcon} alt="" width="28" height="28" />
+      <span class="wordmark">{t("nav.system")}</span>
     </button>
 
     <ol class="pins" bind:this={pinList} aria-label={t("nav.pins")} class:dragging={drag.active} class:settling={drag.settling}>
@@ -243,6 +249,20 @@
 
     <div class="spacer"></div>
     <button
+      class="bare nav store"
+      title={t("nav.store")}
+      aria-current={view.kind === "workshop" ? "page" : undefined}
+      onclick={() => (view = { kind: "workshop" })}
+    >
+      <Store size={18} strokeWidth={1.75} aria-hidden="true" />
+      <span class="label">{t("nav.store")}</span>
+      {#if updateCount > 0}
+        <span class="count" title={t("nav.updates", { count: updateCount })}>
+          {updateCount}<span class="wa-visually-hidden"> {t("nav.updates", { count: updateCount })}</span>
+        </span>
+      {/if}
+    </button>
+    <button
       class="bare nav settings"
       title={t("nav.settings")}
       aria-current={view.kind === "settings" ? "page" : undefined}
@@ -255,7 +275,9 @@
 
   <main>
     <SelfUpdate />
-    {#if view.kind === "workshop"}
+    {#if view.kind === "system"}
+      <SystemPage onchanged={refresh} />
+    {:else if view.kind === "workshop"}
       <Workshop onopen={open} onchanged={refresh} />
     {:else if view.kind === "settings"}
       <HubSettings {shortcuts} onopen={open} onchanged={refresh} onrestore={() => (view = { kind: "restore", file: null })} />
@@ -405,6 +427,10 @@
   .nav:focus-visible {
     outline: 2px solid var(--wa-color-focus);
     outline-offset: 1px;
+  }
+  /* The update count sits on the Store entry; narrow, on its icon. */
+  .store {
+    position: relative;
   }
   .count {
     margin-left: auto;

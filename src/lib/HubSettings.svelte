@@ -13,6 +13,7 @@
   import { apps } from "./apps.svelte";
   import BackupCard from "./BackupCard.svelte";
   import PageShell from "./PageShell.svelte";
+  import SystemPage from "./SystemPage.svelte";
 
   let {
     shortcuts,
@@ -29,6 +30,7 @@
   let tab = $state(lastTab);
   const tabs = $derived([
     { id: "general", label: t("hub.general") },
+    { id: "system", label: t("nav.system") },
     { id: "backup", label: t("backup.title") },
     { id: "hotkeys", label: t("hub.hotkeys") },
     { id: "dev", label: t("hub.tab.dev") },
@@ -155,6 +157,14 @@
       </div>
     </wa-card>
 
+  </section>
+
+  <section hidden={tab !== "system"}>
+    <!-- The settings of Systems, from its own interface. Loaded only while
+         the tab is open. -->
+    {#if tab === "system"}
+      <SystemPage query="?part=settings" {onchanged} />
+    {/if}
   </section>
 
   <section hidden={tab !== "backup"}>

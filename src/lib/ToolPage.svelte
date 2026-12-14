@@ -1,7 +1,4 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
-  import { platform } from "./platform.svelte";
-  import { toolUrl } from "./tool-url";
   import {
     AppWindow,
     CircleStop,
@@ -14,12 +11,13 @@
     X,
     Zap,
   } from "@lucide/svelte";
-  import { api, describe, errText, type LiveNote, type LiveSchema, type ShortcutStatus, type Tool } from "./api";
-  import { hub, onLiveEvent, onToolEvent, progressText, toast } from "./state.svelte";
-  import { i18n, t, type Key } from "./i18n.svelte";
+  import { api, describe, errText, type LiveSchema, type ShortcutStatus, type Tool } from "./api";
+  import { hub, progressText, toast } from "./state.svelte";
+  import { t, type Key } from "./i18n.svelte";
   import Readme from "./Readme.svelte";
   import SettingsForm from "./SettingsForm.svelte";
   import WebPanel from "./WebPanel.svelte";
+  import ToolFrame from "./ToolFrame.svelte";
   import EmbedPanel from "./EmbedPanel.svelte";
   import { launchedKey, needsRestartDialog, runningUnknown, systemUpdateOf, updateWithConsent, type SystemUpdate } from "./installed-apps";
   import SystemUpdateDialog from "./SystemUpdateDialog.svelte";
@@ -35,8 +33,7 @@
   import AdminPrompt from "./AdminPrompt.svelte";
   import { adminPrompts } from "./admin-prompts.svelte";
   import { isCancelled } from "./admin-prompt";
-  import { isBackupPath, itemKey } from "./backup-model";
-  import { dropTarget } from "./drop.svelte";
+  import { itemKey } from "./backup-model";
 
   let {
     tool,
@@ -311,75 +308,7 @@
   function hotkeyFor(action: string) {
     return shortcuts?.bindings.find((b) => b.tool === id && b.action === action)?.trigger;
   }
-
-  // Bridge for tool-provided interfaces (iframe, see bridge.js).
-  let frame = $state<HTMLIFrameElement>();
-  /** The frame stays hidden until its page has loaded, so it never flashes white. */
-  let frameLoaded = $state(false);
-
-  function post(msg: Record<string, unknown>) {
-    frame?.contentWindow?.postMessage({ tuxhub: 1, ...msg }, "*");
-  }
-
-  /** Files dropped on the tool's page go to the page as `files-dropped` (only regular files
-   * that exist; the backend checks them). */
-  async function filesDropped(paths: string[], x: number, y: number) {
-    try {
-      const files = await api.filesCheck(paths);
-      if (files.length) post({ event: "files-dropped", params: { paths: files, x: Math.round(x), y: Math.round(y) } });
-    } catch (e) {
-      toast(errText(e));
-    }
-  }
-
-  function onmessage(ev: MessageEvent) {
-    if (!frame || ev.source !== frame.contentWindow) return;
-    const msg = ev.data;
-    if (!msg || msg.tuxhub !== 1) return;
-    if (msg.op === "ready") {
-      post({ event: "theme", params: { dark: matchMedia("(prefers-color-scheme: dark)").matches } });
-      post({ event: "locale", params: { locale: i18n.locale } });
-      if (status) post({ event: "status", params: status });
-      return;
-    }
-    const ops: Record<string, () => Promise<unknown>> = {
-      call: () => api.call(id, String(msg.method), msg.params ?? {}),
-      action: () => api.action(id, String(msg.action)),
-      getSettings: () => api.getSettings(id),
-      saveSettings: () => api.saveSettings(id, msg.values ?? {}),
-      launch: () => api.launch(id),
-    };
-    const op = ops[msg.op];
-    const result = op ? op() : Promise.reject(t("tool.unknownOp", { op: String(msg.op) }));
-    result
-      .then((value) => post({ reply: msg.id, result: value ?? null }))
-      .catch((e) => post({ reply: msg.id, error: errText(e) }))
-      // A request to the tool changes nothing tuxhub lists; refreshing the
-      // tools after each one would query every installation per edit.
-      .finally(() => {
-        if (msg.op !== "call") onchanged();
-      });
-  }
-
-  $effect(() => {
-    post({ event: "locale", params: { locale: i18n.locale } });
-  });
-
-  const off = onToolEvent((ev) => {
-    if (ev.addon === id) post({ event: ev.method, params: ev.params });
-  });
-  // The page of a live tool hears its service through the live interface.
-  const offLive = onLiveEvent((ev) => {
-    const note = ev as LiveNote;
-    if (liveApp && note.tool === id) post({ event: note.method, params: note.params });
-  });
-  onDestroy(() => {
-    off();
-    offLive();
-  });
 </script>
-
-<svelte:window {onmessage} />
 
 <!-- The sidebar already shows the tool's name, icon, state and version and
      holds its menu, so the page leaves the room to the tool. Buttons that need
@@ -508,27 +437,7 @@
     {#if hasBar}<div class="buttons">{@render bar()}</div>{/if}
     {@render notes()}
     {#if m.ui}
-      <!--
-        The page has its own origin (tool://<id>), separate from tuxhub and from
-        other tools, so it can only reach tuxhub through the bridge (postMessage).
-        On Windows all tool pages share the origin http://tool.localhost, still
-        separate from tuxhub.
-        allow-same-origin keeps that origin: with an opaque origin WebKitGTK does
-        not load the page's scripts and stylesheets from the tool: scheme.
-        The page background is transparent, so its cards sit on the tuxhub page.
-        For a live tool, `call` and `action` go over its live service, which
-        tuxhub starts when needed.
-      -->
-      <iframe
-        bind:this={frame}
-        class="tool-ui"
-        class:loading={!frameLoaded}
-        title={tool.entry.name}
-        src={toolUrl(platform.os, id, m.ui)}
-        onload={() => (frameLoaded = true)}
-        use:dropTarget={{ accepts: (p) => p.some((x) => !isBackupPath(x)), drop: filesDropped }}
-        sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
-      ></iframe>
+      <ToolFrame {id} title={tool.entry.name} ui={m.ui} live={liveApp} {onchanged} />
     {:else}
       <WebPanel {tool} bind:this={webPanel} />
     {/if}
@@ -721,21 +630,6 @@
   }
   .actions kbd {
     margin-inline-start: var(--wa-space-2xs);
-  }
-  /* The page of a tool keeps room for card shadows around its content: pull
-     the frame out by that much, so its cards line up with the hub's own. */
-  .tool-ui {
-    flex: 1;
-    min-height: 320px;
-    margin: calc(-1 * var(--wa-space-2xs));
-    width: calc(100% + 2 * var(--wa-space-2xs));
-    border: 0;
-    background: transparent;
-  }
-  /* Until the page has applied its styles and theme, WebKitGTK paints the
-     frame with a light default background. */
-  .tool-ui.loading {
-    visibility: hidden;
   }
   .dialog-buttons {
     display: flex;

@@ -44,12 +44,24 @@ export type Manifest = {
   actions?: Action[];
 };
 
+/** Systems, shipped with tuxhub, on the System page (`system-status` event). */
+export type SystemStatus = {
+  /** Copied, set up and its service started. */
+  ready: boolean;
+  /** Why it is not ready. */
+  error: string | null;
+  /** Its interface, relative to its folder, once there is a copy. */
+  ui: string | null;
+};
+
 export type Source =
   | { type: "github-release"; asset: string }
   | { type: "flatpak"; flatpak_id: string; remote?: string }
   /** A distribution package installed with dnf, zypper or apt. */
   | { type: "system-package"; package: string; rpm?: string; deb?: string; command: string }
   | { type: "local"; path: string }
+  /** Shipped with tuxhub (Systems): never in the store or the sidebar. */
+  | { type: "builtin" }
   /** Installed outside tuxhub; `user` marks an installation in the user's home. */
   | { type: "external"; path: string; asset?: string; user: boolean }
   /** A package of the distribution, found on this computer; `command` starts it. */
@@ -297,6 +309,8 @@ export const api = {
   /** Saves a new order of the pinned tools (each of them once). */
   sidebarSetOrder: (order: string[]) => invoke<void>("sidebar_set_order", { order }),
   tools: () => invoke<Tool[]>("tool_list"),
+  /** Whether Systems, shipped with tuxhub, is ready for the System page. */
+  systemStatus: () => invoke<SystemStatus>("system_status"),
   /** Starts the app in its own window; `false` when it already runs and
    * nothing was started. */
   launch: (id: string) => invoke<boolean>("tool_launch", { id }),
