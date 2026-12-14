@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "npm run build && cargo build --profile systems -p tuxhub-systems"
+  },
+  "bundle": {
+    "resources": {
+      "../systems/tuxhub.toml": "systems/tuxhub.toml",
+      "../systems/ui/": "systems/ui/",
+      "../systems/assets/": "systems/assets/",
+      "../systems/drivers/": "systems/drivers/",
+      "../target/systems/tuxhub-systems.exe": "systems/tuxhub-systems.exe",
+      "../target/systems/tuxhub-systems-helper.exe": "systems/tuxhub-systems-helper.exe",
+      "../target/systems/tuxhub-systems-gpuload.exe": "systems/tuxhub-systems-gpuload.exe",
+      "../target/systems-windows/lhm/": "systems/lhm/",
+      "../target/systems-windows/PawnIO_setup.exe": "systems/PawnIO_setup.exe"
+    }
+  }
+}

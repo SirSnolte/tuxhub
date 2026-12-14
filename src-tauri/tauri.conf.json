@@ -4,7 +4,7 @@
   "version": "0.18.0",
   "identifier": "io.github.sirsnolte.tuxhub",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "cargo build -p tuxhub-systems && npm run dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../build"
@@ -63,6 +63,7 @@
     "longDescription": "tuxhub installs, updates and launches gaming tools for Linux and Windows from a curated workshop. Tools can run in their own window or inside tuxhub.",
     "linux": {
       "rpm": {
+        "preRemoveScript": "packaging/pre-remove.sh",
         "files": {
           "/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.policy": "polkit/io.github.sirsnolte.tuxhub.policy",
           "/usr/libexec/tuxhub/self-update": "polkit/helpers/self-update",
@@ -74,6 +75,7 @@
         }
       },
       "deb": {
+        "preRemoveScript": "packaging/pre-remove.sh",
         "files": {
           "/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.policy": "polkit/deb/io.github.sirsnolte.tuxhub.policy",
           "/usr/lib/tuxhub/self-update": "polkit/helpers/self-update",

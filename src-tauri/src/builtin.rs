@@ -509,6 +509,44 @@ mod tests {
         assert!(write_hub_exe(&f.tools, Path::new("tuxhub")).is_err());
     }
 
+    /// The packages bring everything `deploy_systems` copies.
+    #[test]
+    fn the_package_configurations_bundle_all_of_systems() {
+        for (file, exe, extra) in [
+            (include_str!("../tauri.systems.conf.json"), "", &[][..]),
+            (
+                include_str!("../tauri.systems.windows.conf.json"),
+                ".exe",
+                &WINDOWS_FILES[..],
+            ),
+        ] {
+            let conf: serde_json::Value = serde_json::from_str(file).unwrap();
+            let targets: Vec<String> = conf["bundle"]["resources"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|v| v.as_str().unwrap().trim_end_matches('/').to_string())
+                .collect();
+            let wanted = FILES
+                .iter()
+                .chain(extra)
+                .map(|f| f.to_string())
+                .chain(PROGRAMS.iter().map(|p| format!("{p}{exe}")));
+            for name in wanted {
+                assert!(
+                    targets.contains(&format!("systems/{name}")),
+                    "{name} in {targets:?}"
+                );
+            }
+            assert!(
+                conf["build"]["beforeBuildCommand"]
+                    .as_str()
+                    .unwrap()
+                    .contains("cargo build --profile systems -p tuxhub-systems")
+            );
+        }
+    }
+
     #[test]
     fn a_packaged_systems_wins_over_the_workspace() {
         let f = Fixture::new("find");
