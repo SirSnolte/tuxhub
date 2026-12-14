@@ -45,6 +45,10 @@
     padding: 0;
     min-height: 480px;
   }
+  /* The error names a path, which is long and has no spaces. */
+  wa-callout {
+    overflow-wrap: anywhere;
+  }
   .starting {
     display: flex;
     align-items: center;
