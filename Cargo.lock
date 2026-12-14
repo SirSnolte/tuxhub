@@ -5985,10 +5985,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
- "tao",
  "windows-registry",
  "windows-sys 0.61.2",
- "wry",
  "zbus 6.6.0",
 ]
 

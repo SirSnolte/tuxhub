@@ -1,15 +1,17 @@
-//! Installation and desktop integration: launcher, start at login and the
-//! registration with tuxhub.
+//! Desktop integration: launcher and start at login, and the cleanup of an
+//! installation made before Systems became part of tuxhub.
 //!
 //! | | Linux | Windows |
 //! |---|---|---|
-//! | installation | `~/.local/share/tuxhub-systems/app/` | `%LOCALAPPDATA%\tuxhub-systems\app\` |
+//! | program | `<tuxhub data>/tools/systems/files/` (copied there by tuxhub) | same |
 //! | start at login | systemd user unit `tuxhub-systems.service` | `Run` key `tuxhub-systems` |
 //! | launcher | `~/.local/share/applications/<APP_ID>.desktop` | (through tuxhub) |
-//! | registration | `~/.local/share/tuxhub/apps/systems.toml` | (through tuxhub) |
 //!
-//! The data next to `app/` (history) and the settings stay when the tool is
-//! removed, unless `--purge` is given.
+//! Before 0.18.0, `tuxhub-systems install` could install a copy of its own
+//! below `~/.local/share/tuxhub-systems/app/` (Windows:
+//! `%LOCALAPPDATA%\tuxhub-systems\app\`), registered for tuxhub in
+//! `~/.local/share/tuxhub/apps/systems.toml`. [`migrate_standalone`] removes
+//! that copy; settings, history and automations stay.
 
 use crate::config::Settings;
 use crate::{client, paths};
@@ -23,12 +25,6 @@ pub const EXE_NAME: &str = if cfg!(windows) {
 } else {
     "tuxhub-systems"
 };
-#[cfg(unix)]
-const REPO: &str = "SirSnolte/tuxhub-systems";
-#[cfg(unix)]
-const RELEASE_ASSET: &str = "*x86_64-linux.tar.gz";
-/// Data folder of tuxhub, to detect an installation made through it.
-const HUB_DATA_DIR: &str = "io.github.sirsnolte.tuxhub";
 
 /// Folder of the running installation: the folder of the executable, if it
 /// contains the tool files. Development builds have none.
@@ -38,6 +34,7 @@ pub fn tool_root() -> Option<PathBuf> {
     dir.join("tuxhub.toml").is_file().then(|| dir.to_path_buf())
 }
 
+#[cfg(windows)]
 fn standalone_dir() -> io::Result<PathBuf> {
     Ok(paths::data_dir()?.join("app"))
 }
@@ -69,99 +66,68 @@ pub fn refresh(settings: &Settings) -> io::Result<()> {
     }
 }
 
-/// Path of the installation made through tuxhub, if there is one.
-fn hub_installation() -> Option<PathBuf> {
-    let record = paths::data_home()
-        .ok()?
-        .join(HUB_DATA_DIR)
-        .join("tools")
-        .join(TOOL_ID)
-        .join("tool.json");
-    record.is_file().then_some(record)
+/// What [`migrate_standalone`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Migration {
+    /// There is no copy of its own.
+    Nothing,
+    /// The copy and these files of its integration are gone.
+    Removed(Vec<PathBuf>),
+    /// The registration is not trusted; nothing was touched.
+    Kept(String),
 }
 
-fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else if ty.is_file() {
-            std::fs::copy(entry.path(), &target)?;
-        }
-    }
-    Ok(())
+/// Removes an installation made with the former `tuxhub-systems install`,
+/// after its service stopped: its folder, command link, launcher, login
+/// start and, last, its registration, so a failure is tried again at the
+/// next start of tuxhub. Settings, history and automations stay.
+pub fn migrate_standalone() -> io::Result<Migration> {
+    let places = Places::current()?;
+    let own = tool_root();
+    migrate_at(&places, own.as_deref(), client::stop_service)
 }
 
-/// Installs the tool for the current user from an extracted release folder.
-pub fn install(force: bool) -> io::Result<PathBuf> {
-    let src = tool_root().ok_or_else(|| {
-        io::Error::other(
-            "run `install` from the extracted release folder, which contains tuxhub.toml",
-        )
-    })?;
-    if !force && let Some(record) = hub_installation() {
-        return Err(io::Error::other(format!(
-            "Systems is already installed through tuxhub ({}). Update it there, or pass --force \
-             to install a second copy.",
-            record.parent().unwrap().display()
-        )));
-    }
-    let dest = standalone_dir()?;
-    client::stop_service();
-    if src != dest {
-        // Copy to a staging folder first, so an interrupted installation
-        // never leaves a broken copy behind.
-        let staging = dest.with_extension("new");
-        let old = dest.with_extension("old");
-        let _ = std::fs::remove_dir_all(&staging);
-        copy_dir(&src, &staging)?;
-        if dest.exists() {
-            let _ = std::fs::remove_dir_all(&old);
-            std::fs::rename(&dest, &old)?;
-        }
-        std::fs::rename(&staging, &dest)?;
-        let _ = std::fs::remove_dir_all(&old);
-    }
-    install_extras(&dest)?;
-    refresh_at(&dest, &Settings::load(&paths::config_dir()?))?;
-    client::start_service_at(&dest.join(EXE_NAME))?;
-    Ok(dest)
+/// Whether `dir` holds a copy of Systems.
+fn holds_systems(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("tuxhub.toml"))
+        .is_ok_and(|s| s.lines().any(|l| l.trim() == format!("id = \"{TOOL_ID}\"")))
 }
 
-/// Removes the integration of this installation. An installation made with
-/// `install` is removed completely; one made through tuxhub keeps its
-/// files, which tuxhub removes afterwards.
-pub fn uninstall(purge: bool) -> io::Result<Vec<PathBuf>> {
-    let root = tool_root();
-    let standalone = standalone_dir()?;
-    client::stop_service();
-    if let Err(e) = crate::fans::run_remove(&paths::config_dir()?) {
-        eprintln!(
-            "The helper stays installed ({e}); remove it with `tuxhub-systems helper remove`."
-        );
-    }
-    // Menu entries that start through Systems get their originals back.
+/// Removes the helper, its services, the polkit actions and the programs
+/// below `/usr/local/libexec/tuxhub-systems`. For the package scripts of
+/// tuxhub, which run it as root when tuxhub is removed; the home folders
+/// are not touched.
+pub fn package_remove() -> io::Result<()> {
     #[cfg(unix)]
-    crate::redirect::sync(&[], Path::new(""))?;
-    #[cfg(windows)]
-    crate::shortcuts::sync(&[], Path::new(""), &paths::data_dir()?)?;
-    let mut removed = remove_integration(root.as_deref(), &standalone)?;
-    if root.as_deref() == Some(standalone.as_path()) {
-        std::fs::remove_dir_all(&standalone)?;
-        removed.push(standalone);
-    }
-    if purge {
-        for dir in [paths::config_dir()?, paths::data_dir()?] {
-            if dir.exists() {
-                std::fs::remove_dir_all(&dir)?;
-                removed.push(dir);
+    {
+        // SAFETY: geteuid cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        package_remove_as(euid, |script| {
+            let status = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("the removal ended with {status}")))
             }
-        }
+        })
     }
-    Ok(removed)
+    #[cfg(windows)]
+    {
+        crate::helper::remove().map_err(io::Error::other)
+    }
+}
+
+#[cfg(unix)]
+fn package_remove_as(euid: u32, run: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
+    if euid != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "package-remove must run as root; it is meant for the package scripts of tuxhub",
+        ));
+    }
+    run(crate::helper::REMOVE_HELPER)
 }
 
 // ------------------------------------------------------------------ Linux
@@ -296,66 +262,109 @@ fn refresh_at(root: &Path, settings: &Settings) -> io::Result<()> {
     Ok(())
 }
 
+/// Where an installation of its own kept its files.
 #[cfg(unix)]
-fn install_extras(dest: &Path) -> io::Result<()> {
-    let registration = format!(
-        "# Written by {EXE_NAME}. tuxhub uses this file to find the installation.\n\
-         id = \"{TOOL_ID}\"\n\
-         path = {}\n\
-         repo = \"{REPO}\"\n\
-         asset = \"{RELEASE_ASSET}\"\n\
-         category = \"system\"\n",
-        serde_json::to_string(&dest.to_string_lossy()).unwrap()
-    );
-    write_if_changed(&registration_file()?, registration.as_bytes())?;
-    let link = bin_link()?;
-    if link
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        std::fs::remove_file(&link)?;
-    }
-    if !link.exists() {
-        std::fs::create_dir_all(link.parent().unwrap())?;
-        std::os::unix::fs::symlink(dest.join(EXE_NAME), &link)?;
-    }
-    Ok(())
+struct Places {
+    /// The user's own folders: home and data folder. Nothing outside them
+    /// is ever removed.
+    roots: Vec<PathBuf>,
+    registration: PathBuf,
+    launcher: PathBuf,
+    unit: PathBuf,
+    wants: PathBuf,
+    bin_link: PathBuf,
 }
 
 #[cfg(unix)]
-fn remove_integration(root: Option<&Path>, standalone: &Path) -> io::Result<Vec<PathBuf>> {
+impl Places {
+    fn current() -> io::Result<Self> {
+        Ok(Self {
+            roots: vec![paths::home()?, paths::data_home()?],
+            registration: registration_file()?,
+            launcher: launcher_file()?,
+            unit: unit_file()?,
+            wants: unit_wants_link()?,
+            bin_link: bin_link()?,
+        })
+    }
+}
+
+/// The `path` of a registration written by the former `install`:
+/// `path = "<JSON string>"`.
+#[cfg(unix)]
+fn registered_path(text: &str) -> Option<PathBuf> {
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        if key.trim() != "path" {
+            return None;
+        }
+        serde_json::from_str::<String>(value.trim())
+            .ok()
+            .map(PathBuf::from)
+    })
+}
+
+#[cfg(unix)]
+fn migrate_at(places: &Places, own: Option<&Path>, stop: impl FnOnce()) -> io::Result<Migration> {
+    let registration = &places.registration;
+    let text = match std::fs::read_to_string(registration) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Migration::Nothing),
+        Err(e) => return Err(e),
+    };
+    let kept = |why: &str| {
+        Ok(Migration::Kept(format!(
+            "{}: {why}",
+            registration.display()
+        )))
+    };
+    let Some(dir) = registered_path(&text) else {
+        return kept("no valid path");
+    };
+    // Never follow a path outside the user's own folders, nor one that
+    // climbs out of them.
+    let inside_home = dir.is_absolute()
+        && places
+            .roots
+            .iter()
+            .any(|root| dir.starts_with(root) && dir != *root)
+        && !dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+    if !inside_home {
+        return kept("the path is not inside the home folder");
+    }
+    if own == Some(dir.as_path()) {
+        return Ok(Migration::Nothing);
+    }
+    if dir.exists() && !holds_systems(&dir) {
+        return kept("the path holds no copy of Systems");
+    }
+    stop();
     let mut removed = Vec::new();
-    for path in [
-        unit_wants_link()?,
-        unit_file()?,
-        launcher_file()?,
-        icon_file()?,
-    ] {
-        if remove_if_exists(&path)? {
-            removed.push(path);
+    let points_into = |file: &Path| {
+        std::fs::read_to_string(file).is_ok_and(|s| s.contains(&*dir.to_string_lossy()))
+    };
+    for file in [&places.launcher, &places.unit] {
+        if points_into(file) && remove_if_exists(file)? {
+            removed.push(file.clone());
         }
     }
-    // Only remove the registration and the command link if they belong to
-    // this installation.
-    let belongs = |p: &Path| p.starts_with(standalone) || root.is_some_and(|r| p.starts_with(r));
-    let registration = registration_file()?;
-    let registered = std::fs::read_to_string(&registration)
-        .ok()
-        .is_some_and(|s| {
-            let quoted = |p: &Path| serde_json::to_string(&p.to_string_lossy()).unwrap();
-            s.contains(&quoted(standalone)) || root.is_some_and(|r| s.contains(&quoted(r)))
-        });
-    if registered && remove_if_exists(&registration)? {
-        removed.push(registration);
+    if std::fs::read_link(&places.wants).is_ok_and(|t| t == places.unit) && !places.unit.exists() {
+        std::fs::remove_file(&places.wants)?;
+        removed.push(places.wants.clone());
     }
-    let link = bin_link()?;
-    if let Ok(target) = std::fs::read_link(&link)
-        && belongs(&target)
-    {
-        std::fs::remove_file(&link)?;
-        removed.push(link);
+    if std::fs::read_link(&places.bin_link).is_ok_and(|t| t.starts_with(&dir)) {
+        std::fs::remove_file(&places.bin_link)?;
+        removed.push(places.bin_link.clone());
     }
-    Ok(removed)
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+        removed.push(dir);
+    }
+    std::fs::remove_file(registration)?;
+    removed.push(registration.clone());
+    Ok(Migration::Removed(removed))
 }
 
 // ---------------------------------------------------------------- Windows
@@ -378,18 +387,33 @@ fn refresh_at(root: &Path, settings: &Settings) -> io::Result<()> {
     Ok(())
 }
 
+/// Where an installation of its own kept its files.
 #[cfg(windows)]
-fn install_extras(_dest: &Path) -> io::Result<()> {
-    Ok(())
+struct Places {
+    standalone: PathBuf,
 }
 
 #[cfg(windows)]
-fn remove_integration(_root: Option<&Path>, _standalone: &Path) -> io::Result<Vec<PathBuf>> {
-    let key = windows_registry::CURRENT_USER
-        .create(RUN_KEY)
-        .map_err(io::Error::other)?;
-    let _ = key.remove_value("tuxhub-systems");
-    Ok(Vec::new())
+impl Places {
+    fn current() -> io::Result<Self> {
+        Ok(Self {
+            standalone: standalone_dir()?,
+        })
+    }
+}
+
+/// Windows has no registration: the copy of its own is the folder of the
+/// former `install`. Its login start points to the copy of tuxhub once the
+/// new service runs.
+#[cfg(windows)]
+fn migrate_at(places: &Places, own: Option<&Path>, stop: impl FnOnce()) -> io::Result<Migration> {
+    let dir = &places.standalone;
+    if own == Some(dir.as_path()) || !holds_systems(dir) {
+        return Ok(Migration::Nothing);
+    }
+    stop();
+    std::fs::remove_dir_all(dir)?;
+    Ok(Migration::Removed(vec![dir.clone()]))
 }
 
 #[cfg(all(test, unix))]
@@ -401,5 +425,208 @@ mod tests {
         assert_eq!(desktop_quote(Path::new("/opt/a b/x")), "\"/opt/a b/x\"");
         assert_eq!(desktop_quote(Path::new("/a$b")), "\"/a\\\\$b\"");
         assert_eq!(unit_quote(Path::new("/a b/%x\"")), "\"/a b/%%x\\\"\"");
+    }
+
+    /// A home folder with an installation of its own, as the former
+    /// `install` left it, and the data Systems keeps next to it.
+    struct Fixture {
+        root: PathBuf,
+        places: Places,
+        app: PathBuf,
+        data: PathBuf,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("systems-migrate-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let home = root.join("home");
+            let share = home.join(".local/share");
+            let config = home.join(".config");
+            let places = Places {
+                registration: share.join("tuxhub/apps/systems.toml"),
+                launcher: share.join(format!("applications/{APP_ID}.desktop")),
+                unit: config.join("systemd/user/tuxhub-systems.service"),
+                wants: config.join("systemd/user/default.target.wants/tuxhub-systems.service"),
+                bin_link: home.join(".local/bin/tuxhub-systems"),
+                roots: vec![home, root.join("data")],
+            };
+            let app = share.join("tuxhub-systems/app");
+            let data = share.join("tuxhub-systems/history.db");
+            for dir in [
+                &app,
+                &places.registration.parent().unwrap().to_path_buf(),
+                &places.launcher.parent().unwrap().to_path_buf(),
+                &places.wants.parent().unwrap().to_path_buf(),
+                &places.bin_link.parent().unwrap().to_path_buf(),
+            ] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(
+                app.join("tuxhub.toml"),
+                "id = \"systems\"\nversion = \"0.6.0\"\n",
+            )
+            .unwrap();
+            std::fs::write(app.join(EXE_NAME), "old").unwrap();
+            std::fs::write(&data, "history").unwrap();
+            let exe = app.join(EXE_NAME);
+            std::fs::write(&places.launcher, format!("Exec={}\n", desktop_quote(&exe))).unwrap();
+            std::fs::write(
+                &places.unit,
+                format!("ExecStart={} daemon\n", unit_quote(&exe)),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&places.unit, &places.wants).unwrap();
+            std::os::unix::fs::symlink(&exe, &places.bin_link).unwrap();
+            let f = Self {
+                root,
+                places,
+                app,
+                data,
+            };
+            f.register(&serde_json::to_string(&f.app.to_string_lossy()).unwrap());
+            f
+        }
+
+        fn register(&self, path: &str) {
+            std::fs::write(
+                &self.places.registration,
+                format!("id = \"systems\"\npath = {path}\nrepo = \"SirSnolte/tuxhub-systems\"\n"),
+            )
+            .unwrap();
+        }
+
+        fn gone(&self, path: &Path) -> bool {
+            std::fs::symlink_metadata(path).is_err()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn an_installation_of_its_own_is_removed_and_the_data_stays() {
+        let f = Fixture::new("own");
+        let own = f.root.join("tools/systems/files");
+        let mut stopped = false;
+        let r = migrate_at(&f.places, Some(&own), || stopped = true).unwrap();
+        assert!(stopped, "the old service is stopped first");
+        let Migration::Removed(removed) = r else {
+            panic!("{r:?}");
+        };
+        let p = &f.places;
+        for path in [
+            &f.app,
+            &p.registration,
+            &p.launcher,
+            &p.unit,
+            &p.wants,
+            &p.bin_link,
+        ] {
+            assert!(f.gone(path), "{} stays", path.display());
+            assert!(removed.contains(path), "{} not reported", path.display());
+        }
+        assert_eq!(std::fs::read_to_string(&f.data).unwrap(), "history");
+    }
+
+    #[test]
+    fn files_that_belong_to_another_copy_stay() {
+        let f = Fixture::new("other");
+        let p = &f.places;
+        let newer = "/elsewhere/tuxhub-systems";
+        std::fs::write(&p.launcher, format!("Exec={newer}\n")).unwrap();
+        std::fs::write(&p.unit, format!("ExecStart={newer} daemon\n")).unwrap();
+        std::fs::remove_file(&p.bin_link).unwrap();
+        std::os::unix::fs::symlink(newer, &p.bin_link).unwrap();
+        assert!(matches!(
+            migrate_at(p, None, || ()).unwrap(),
+            Migration::Removed(_)
+        ));
+        for path in [&p.launcher, &p.unit, &p.wants, &p.bin_link] {
+            assert!(!f.gone(path), "{} removed", path.display());
+        }
+        assert!(f.gone(&f.app) && f.gone(&p.registration));
+    }
+
+    #[test]
+    fn an_installation_in_the_data_folder_outside_home_is_removed() {
+        let f = Fixture::new("data-home");
+        let app = f.places.roots[1].join("tuxhub-systems/app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::copy(f.app.join("tuxhub.toml"), app.join("tuxhub.toml")).unwrap();
+        f.register(&serde_json::to_string(&app.to_string_lossy()).unwrap());
+        assert!(matches!(
+            migrate_at(&f.places, None, || ()).unwrap(),
+            Migration::Removed(_)
+        ));
+        assert!(f.gone(&app) && f.gone(&f.places.registration));
+    }
+
+    #[test]
+    fn without_a_registration_nothing_happens() {
+        let f = Fixture::new("none");
+        std::fs::remove_file(&f.places.registration).unwrap();
+        let r = migrate_at(&f.places, None, || panic!("stopped the service"));
+        assert_eq!(r.unwrap(), Migration::Nothing);
+        assert!(f.app.exists());
+    }
+
+    #[test]
+    fn the_running_copy_is_never_removed() {
+        let f = Fixture::new("self");
+        let r = migrate_at(&f.places, Some(&f.app), || panic!("stopped the service"));
+        assert_eq!(r.unwrap(), Migration::Nothing);
+        assert!(f.app.exists() && f.places.registration.exists());
+    }
+
+    #[test]
+    fn a_broken_or_foreign_registration_is_left_alone() {
+        let f = Fixture::new("broken");
+        let home = f.places.roots[0].display().to_string();
+        let outside = f.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("tuxhub.toml"), "id = \"systems\"\n").unwrap();
+        let foreign = f.places.roots[0].join("Documents");
+        std::fs::create_dir_all(&foreign).unwrap();
+        for path in [
+            "[broken".to_string(),
+            "\"relative/app\"".to_string(),
+            format!("\"{}\"", outside.display()),
+            format!("\"{home}/../outside\""),
+            format!("\"{home}\""),
+            format!("\"{}\"", f.places.roots[1].display()),
+            format!("\"{}\"", foreign.display()),
+        ] {
+            f.register(&path);
+            let before = std::fs::read(&f.places.registration).unwrap();
+            let r = migrate_at(&f.places, None, || panic!("stopped the service for {path}"));
+            assert!(matches!(r.unwrap(), Migration::Kept(_)), "{path}");
+            assert_eq!(std::fs::read(&f.places.registration).unwrap(), before);
+            assert!(outside.exists() && foreign.exists() && f.app.exists());
+        }
+        f.register("");
+        assert!(matches!(
+            migrate_at(&f.places, None, || ()).unwrap(),
+            Migration::Kept(_)
+        ));
+    }
+
+    #[test]
+    fn package_remove_needs_root() {
+        let r = package_remove_as(1000, |_| panic!("ran the removal"));
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let mut script = String::new();
+        package_remove_as(0, |s| {
+            script = s.to_string();
+            Ok(())
+        })
+        .unwrap();
+        assert!(script.contains("rm -rf /usr/local/libexec/tuxhub-systems"));
+        assert!(script.contains("disable --now tuxhub-systems-fans.service"));
+        assert!(!script.contains("$HOME") && !script.contains("/home"));
     }
 }

@@ -214,6 +214,9 @@ mod tests {
         assert!(manifest.contains(&format!("version = \"{}\"", env!("CARGO_PKG_VERSION"))));
         assert!(manifest.contains(&format!("id = \"{TOOL_ID}\"")));
         assert!(manifest.contains("[backup]\nmode = \"live\""));
+        // Shipped with tuxhub: no own window, never removed on its own.
+        assert!(manifest.contains("\nbuiltin = true\n"));
+        assert!(!manifest.contains("[run]") && !manifest.contains("[uninstall]"));
     }
 
     #[test]

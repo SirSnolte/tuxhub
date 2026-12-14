@@ -1,5 +1,5 @@
 //! The background service. It owns the settings, programs and automations,
-//! and the window, tuxhub and the command line are its clients.
+//! and tuxhub and the command line are its clients.
 //!
 //! Lifetime: **permanent**. Automations and the history work without an open
 //! interface, so the service keeps running without clients and starts at
@@ -323,7 +323,7 @@ impl Service {
             fan_optimize: crate::fans::Optimizing::default(),
         };
         service.reload();
-        // The window names every password dialog before it opens.
+        // The interface names every password dialog before it opens.
         let clients = service.clients.clone();
         crate::elevate::watch(move |asking| clients.notify("password-prompt", asking));
         // Development builds and tests never open a password dialog.

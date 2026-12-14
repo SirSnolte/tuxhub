@@ -6,7 +6,7 @@
 //! policy are written along with the first request that needs a password
 //! anyway; `uninstall` removes them. On Windows, UAC asks.
 //!
-//! Before every request the window learns what it is for
+//! Before every request the interface learns what it is for
 //! (`password-prompt`), and again when it is over.
 
 use serde_json::{Value, json};
@@ -34,7 +34,7 @@ pub fn current() -> Value {
 pub(crate) struct Asking;
 
 impl Asking {
-    /// `purpose` is one of the tasks; `detail` holds what the window needs
+    /// `purpose` is one of the tasks; `detail` holds what the interface needs
     /// to name it (an object).
     pub(crate) fn new(purpose: &str, mut detail: Value) -> Self {
         if !detail.is_object() {
@@ -64,7 +64,7 @@ fn set(v: Option<Value>) {
 }
 
 /// Runs a program with administrator rights (UAC) and waits for it, after
-/// telling the window what for.
+/// telling the interface what for.
 #[cfg(windows)]
 pub fn run_windows(
     purpose: &str,

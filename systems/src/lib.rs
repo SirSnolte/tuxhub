@@ -17,6 +17,7 @@ pub mod folders;
 pub mod helper;
 pub mod history;
 pub(crate) mod holds;
+pub mod hub;
 pub mod integration;
 pub mod launch;
 pub mod limits;
@@ -34,4 +35,3 @@ pub(crate) mod runner;
 pub mod service;
 #[cfg(windows)]
 pub mod shortcuts;
-pub mod window;

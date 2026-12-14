@@ -242,86 +242,57 @@ fn a_broken_settings_file_is_repaired() {
     );
 }
 
-/// `install` from a release folder sets up launcher, login start, command
-/// link and the registration for tuxhub; the setting "Start at login"
-/// changes the unit; `uninstall --purge` removes exactly that and the
-/// settings.
+/// Randfall 5: a copy installed with the former `install` is removed by
+/// `migrate-standalone` of the copy tuxhub ships; its running service stops,
+/// the settings stay and the new service then owns launcher and login start.
 #[test]
-fn install_and_uninstall_without_tuxhub() {
-    let env = Env::new("install");
+fn migrate_standalone_removes_the_former_installation() {
+    let env = Env::new("migrate");
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let pkg = env.root.join("pkg");
-    std::fs::create_dir_all(pkg.join("assets")).unwrap();
-    std::fs::copy(common::EXE, pkg.join("tuxhub-systems")).unwrap();
-    std::fs::copy(repo.join("tuxhub.toml"), pkg.join("tuxhub.toml")).unwrap();
-    std::fs::copy(repo.join("assets/icon.svg"), pkg.join("assets/icon.svg")).unwrap();
-
-    let out = env
-        .command_at(&pkg.join("tuxhub-systems"))
-        .arg("install")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let (home, data, config) = (
-        env.root.join("home"),
-        env.root.join("data"),
-        env.root.join("config"),
-    );
-    let exe = data.join("tuxhub-systems/app/tuxhub-systems");
-    let unit = config.join("systemd/user/tuxhub-systems.service");
-    let wants = config.join("systemd/user/default.target.wants/tuxhub-systems.service");
-    let launcher = data.join("applications/io.github.sirsnolte.TuxhubSystems.desktop");
-    let icon = data.join("icons/hicolor/scalable/apps/io.github.sirsnolte.TuxhubSystems.svg");
+    let (data, config) = (env.root.join("data"), env.root.join("config"));
+    let place = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::copy(common::EXE, dir.join("tuxhub-systems")).unwrap();
+        std::fs::copy(repo.join("tuxhub.toml"), dir.join("tuxhub.toml")).unwrap();
+        std::fs::copy(repo.join("assets/icon.svg"), dir.join("assets/icon.svg")).unwrap();
+        dir.join("tuxhub-systems")
+    };
+    let old = place(&data.join("tuxhub-systems/app"));
+    let new = place(&env.root.join("hub-data/tools/systems/files"));
     let registration = data.join("tuxhub/apps/systems.toml");
-    let link = home.join(".local/bin/tuxhub-systems");
-    assert!(exe.is_file());
-    assert!(
-        std::fs::read_to_string(&unit)
-            .unwrap()
-            .contains(&format!("ExecStart=\"{}\" daemon", exe.display()))
-    );
-    assert_eq!(std::fs::read_link(&wants).unwrap(), unit);
-    assert!(
-        std::fs::read_to_string(&launcher)
-            .unwrap()
-            .contains("Name=Systems")
-    );
-    assert!(icon.is_file());
-    assert!(
-        std::fs::read_to_string(&registration)
-            .unwrap()
-            .contains("id = \"systems\"")
-    );
-    assert_eq!(std::fs::read_link(&link).unwrap(), exe);
+    std::fs::create_dir_all(registration.parent().unwrap()).unwrap();
+    std::fs::write(
+        &registration,
+        format!(
+            "id = \"systems\"\npath = {}\n",
+            serde_json::to_string(&old.parent().unwrap().to_string_lossy()).unwrap()
+        ),
+    )
+    .unwrap();
+    let link = env.root.join("home/.local/bin/tuxhub-systems");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&old, &link).unwrap();
 
-    // `install` started the service of the new installation.
+    // The old service runs and writes launcher and login start for itself.
+    let mut service = common::Guard(env.command_at(&old).arg("daemon").spawn().unwrap());
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while std::os::unix::net::UnixStream::connect(env.socket()).is_err() {
+    let launcher = data.join("applications/io.github.sirsnolte.TuxhubSystems.desktop");
+    while std::os::unix::net::UnixStream::connect(env.socket()).is_err() || !launcher.exists() {
         assert!(
             std::time::Instant::now() < deadline,
-            "the service did not start"
+            "the old service did not start"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut c = env.connect();
-    c.call("set", json!({ "key": "start_at_login", "value": false }))
+    // Settings the user made with the old copy stay.
+    env.connect()
+        .call("set", json!({ "key": "history_days", "value": 7 }))
         .unwrap();
-    assert!(!unit.exists() && std::fs::symlink_metadata(&wants).is_err());
-    c.call("set", json!({ "key": "start_at_login", "value": true }))
-        .unwrap();
-    assert!(unit.is_file());
-    drop(c);
+    let settings = std::fs::read(env.config_file()).unwrap();
 
     let out = env
-        .command_at(&exe)
-        // Never asks for the password to remove a real helper.
-        .env("PATH", "/nonexistent")
-        .args(["uninstall", "--purge"])
+        .command_at(&new)
+        .arg("migrate-standalone")
         .output()
         .unwrap();
     assert!(
@@ -329,15 +300,124 @@ fn install_and_uninstall_without_tuxhub() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    for path in [&unit, &wants, &launcher, &icon, &registration, &link, &exe] {
+    assert!(
+        service.exits_within(Duration::from_secs(5)).is_some(),
+        "the old service still runs"
+    );
+    let unit = config.join("systemd/user/tuxhub-systems.service");
+    for path in [
+        old.parent().unwrap(),
+        &registration,
+        &link,
+        &launcher,
+        &unit,
+    ] {
         assert!(
             std::fs::symlink_metadata(path).is_err(),
-            "{}",
+            "{} stays",
             path.display()
         );
     }
-    assert!(!config.join("tuxhub-systems").exists());
-    assert!(std::os::unix::net::UnixStream::connect(env.socket()).is_err());
+    assert_eq!(std::fs::read(env.config_file()).unwrap(), settings);
+
+    // The new service points launcher and login start to itself.
+    let _new_service = common::Guard(env.command_at(&new).arg("daemon").spawn().unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !unit.exists() || !launcher.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the new service wrote no launcher"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for file in [&launcher, &unit] {
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(text.contains(&*new.to_string_lossy()), "{text}");
+    }
+
+    // A second run finds nothing to do.
+    let out = env
+        .command_at(&new)
+        .arg("migrate-standalone")
+        .output()
+        .unwrap();
+    assert!(out.status.success() && out.stdout.is_empty());
+}
+
+/// Randfall 6: a broken registration stays and is reported.
+#[test]
+fn migrate_standalone_keeps_a_broken_registration() {
+    let env = Env::new("migrate-broken");
+    let registration = env.root.join("data/tuxhub/apps/systems.toml");
+    std::fs::create_dir_all(registration.parent().unwrap()).unwrap();
+    std::fs::write(&registration, "id = \"systems\"\npath = [\n").unwrap();
+    let (ok, _, err) = env.run(&["migrate-standalone"]);
+    assert!(ok, "{err}");
+    assert!(err.contains("Kept the registration"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&registration).unwrap(),
+        "id = \"systems\"\npath = [\n"
+    );
+}
+
+/// Randfall 10: without tuxhub, starting Systems without a command fails
+/// with a message instead of opening a window.
+#[test]
+fn without_a_command_and_without_tuxhub_it_fails() {
+    let env = Env::new("no-hub");
+    let out = env
+        .command()
+        .env("PATH", env.root.join("empty"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("tuxhub was not found"));
+}
+
+/// Without a command, Systems starts tuxhub on its System page.
+#[test]
+fn without_a_command_it_opens_the_system_page_of_tuxhub() {
+    let env = Env::new("open-hub");
+    let bin = env.root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let called = env.root.join("called");
+    let hub = bin.join("tuxhub");
+    std::fs::write(
+        &hub,
+        format!("#!/bin/sh\necho \"$@\" > '{}'\n", called.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = env.command().env("PATH", &bin).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !called.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tuxhub was not started"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(std::fs::read_to_string(&called).unwrap(), "--page system\n");
+}
+
+/// `package-remove` refuses to run without root and changes nothing. The
+/// test never runs it as root: that would remove the real helper.
+#[test]
+fn package_remove_refuses_without_root() {
+    // SAFETY: geteuid cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        panic!("run the tests as a normal user: package-remove would remove the real helper");
+    }
+    let env = Env::new("package-remove");
+    let (ok, _, err) = env.run(&["package-remove"]);
+    assert!(!ok);
+    assert!(err.contains("must run as root"), "{err}");
 }
 
 /// M2: hardware list and details, live values for subscribers, history,
@@ -722,5 +802,31 @@ fn optimize_checks_first_and_runs_known_points() {
     for file in ["../a.desktop", "a", "missing.desktop"] {
         let bad = json!({ "file": file, "on": true });
         c.call("systems.optimize.autostart", bad).unwrap_err();
+    }
+}
+
+/// Randfall 13: the helper of Systems 0.6.0 serves the service of tuxhub
+/// 0.18.0, because the helper speaks the same protocol: Systems compares the
+/// protocol, not the version, and calls only an older protocol outdated.
+#[test]
+fn a_helper_of_an_older_version_with_the_same_protocol_is_ready() {
+    use std::io::{BufRead, BufReader};
+    let env = Env::new("old-helper");
+    for (protocol, state) in [(1, "ready"), (0, "outdated")] {
+        let socket = env.root.join("no-helper");
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let fake = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let answer = json!({ "result": { "protocol": protocol, "version": "0.6.0" } });
+            writeln!(&stream, "{answer}").unwrap();
+            line
+        });
+        let (ok, out, err) = env.run(&["helper", "status"]);
+        assert!(ok, "{err}");
+        assert_eq!(out.trim(), state);
+        assert!(fake.join().unwrap().contains("status"));
     }
 }

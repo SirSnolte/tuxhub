@@ -33,8 +33,8 @@ pub fn connect_or_start() -> io::Result<Stream> {
     }
 }
 
-/// Starts the service as an independent process, so it outlives whichever of
-/// the window and tuxhub is closed first.
+/// Starts the service as an independent process, so it outlives tuxhub and
+/// the command that started it.
 pub fn start_service() -> io::Result<()> {
     start_service_at(&std::env::current_exe()?)
 }

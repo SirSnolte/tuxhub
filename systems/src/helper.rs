@@ -270,7 +270,7 @@ systemctl restart tuxhub-systems-helper.service tuxhub-systems-fans.service
 "#;
 
 #[cfg(unix)]
-const REMOVE_HELPER: &str = "systemctl disable --now tuxhub-systems-fans.service tuxhub-systems-helper.service || true
+pub(crate) const REMOVE_HELPER: &str = "systemctl disable --now tuxhub-systems-fans.service tuxhub-systems-helper.service || true
 rm -f /etc/systemd/system/tuxhub-systems-helper.service /etc/systemd/system/tuxhub-systems-fans.service /etc/tuxhub-systems-helper.conf /usr/local/libexec/tuxhub-systems-helper
 rm -rf /var/lib/tuxhub-systems-fans
 nft delete table inet tuxhub_systems 2>/dev/null || true

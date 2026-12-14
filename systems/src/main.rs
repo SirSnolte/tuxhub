@@ -1,4 +1,4 @@
-// No console window when the window or the service starts on Windows.
+// No console window when the service starts on Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use clap::{Parser, Subcommand};
@@ -7,10 +7,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use tuxhub_systems::backup::{self, Roots};
 use tuxhub_systems::platform::{self, InstanceLock};
-use tuxhub_systems::{client, daemon, integration, window};
+use tuxhub_systems::{client, daemon, hub, integration};
 
 /// Monitors and controls the whole PC: programs, hardware and automations.
-/// Without a command, the window opens.
+/// Without a command, tuxhub opens on its System page.
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
@@ -67,18 +67,14 @@ enum Command {
         #[command(subcommand)]
         action: BackupAction,
     },
-    /// Install for the current user from the extracted release folder
-    Install {
-        /// Install even if tuxhub already manages an installation
-        #[arg(long)]
-        force: bool,
-    },
-    /// Remove the installation, the launcher and the login start
-    Uninstall {
-        /// Also remove the settings, automations, scripts and history
-        #[arg(long)]
-        purge: bool,
-    },
+    /// Remove a copy installed with the former `install` command (run by
+    /// tuxhub at its start)
+    #[command(hide = true)]
+    MigrateStandalone,
+    /// Remove the helper, its services and the polkit actions (run as root
+    /// by the package scripts of tuxhub when tuxhub is removed)
+    #[command(hide = true)]
+    PackageRemove,
 }
 
 #[derive(Subcommand)]
@@ -131,7 +127,7 @@ fn main() {
     attach_console();
     let cli = Cli::parse();
     let result = match cli.command {
-        None => window::run(),
+        None => hub::open_system_page(),
         Some(cmd) => run(cmd),
     };
     if let Err(e) = result {
@@ -235,18 +231,19 @@ fn run(cmd: Command) -> io::Result<()> {
             Ok(())
         }
         Command::Backup { action } => backup_command(action),
-        Command::Install { force } => {
-            let dir = integration::install(force)?;
-            println!("Installed to {}.", dir.display());
-            println!("Systems is in the application menu and starts at login.");
-            Ok(())
-        }
-        Command::Uninstall { purge } => {
-            for path in integration::uninstall(purge)? {
-                println!("Removed {}", path.display());
+        Command::MigrateStandalone => {
+            match integration::migrate_standalone()? {
+                integration::Migration::Nothing => {}
+                integration::Migration::Removed(paths) => {
+                    for path in paths {
+                        println!("Removed {}", path.display());
+                    }
+                }
+                integration::Migration::Kept(why) => eprintln!("Kept the registration, {why}"),
             }
             Ok(())
         }
+        Command::PackageRemove => integration::package_remove(),
     }
 }
 

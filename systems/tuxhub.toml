@@ -1,30 +1,23 @@
-# Integration with tuxhub (live interface, requires tuxhub 0.15.0 or newer).
-# See https://github.com/SirSnolte/tuxhub
-#
-# Programs, hardware and automations live in the tool's own background
-# service, so tuxhub, the tool's window and the command line always show the
-# same state. tuxhub starts the service when needed and talks to it over its
-# live socket (Linux) or named pipe (Windows). The interface in ui/ is
-# localized and runs both in tuxhub and in the window.
+# Systems is part of tuxhub: tuxhub ships this folder, copies it to its
+# tools folder at every start and shows the interface in ui/ on its System
+# page. Programs, hardware and automations live in the background service,
+# so tuxhub and the command line always show the same state; tuxhub starts
+# the service and talks to it over its live socket (Linux) or named pipe
+# (Windows).
 
 id = "systems"
 name = "Systems"
 version = "0.18.0"
 description = "Monitors and controls your PC: programs, hardware, drives and automations."
 icon = "assets/icon.svg"
+# Shipped with tuxhub: never in the store, never removed on its own.
+builtin = true
 
 ui = "ui/index.html"
-
-[run]
-command = "tuxhub-systems"
 
 [live]
 command = "tuxhub-systems"
 args = ["daemon"]
-
-[uninstall]
-command = "tuxhub-systems"
-args = ["uninstall"]
 
 [backup]
 mode = "live"
