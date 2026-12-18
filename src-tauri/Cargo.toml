@@ -50,3 +50,8 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+
+# Runs the GTK event loop on the main thread, which the test harness cannot.
+[[test]]
+name = "handle_threads"
+harness = false

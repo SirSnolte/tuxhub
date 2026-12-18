@@ -4,6 +4,16 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- tuxhub could crash on Linux after running for hours ("double free or
+  corruption"). Answers to tool pages such as System go back through a
+  background thread, which changed a reference count of the window system that
+  is not thread safe. tuxhub now ships tauri-runtime-wry with that count
+  shared safely (`vendor/tauri-runtime-wry`).
+
 ## [0.18.0] - 2026-12-14
 
 ### Added

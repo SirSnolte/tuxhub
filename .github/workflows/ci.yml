@@ -22,7 +22,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb
 
       - uses: actions/setup-node@v5
         with:
@@ -41,6 +41,10 @@ jobs:
       - run: npm run build
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
+      # The test handle_threads opens the app and needs a display.
+      - run: xvfb-run -a cargo test -p tuxhub
+        if: runner.os == 'Linux'
       - run: cargo test -p tuxhub
+        if: runner.os != 'Linux'
       # The tests of Systems start services with their own folders, one at a time.
       - run: cargo test -p tuxhub-systems -- --test-threads=1
