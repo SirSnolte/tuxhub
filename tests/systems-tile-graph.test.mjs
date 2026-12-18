@@ -16,7 +16,7 @@ test("the line spans the graph in pixels, newest value at the right edge", () =>
   const pts = pointsOf(s.line);
   assert.equal(pts.length, 3);
   assert.equal(pts.at(-1)[0], 120);
-  assert.equal(s.step, 120 / 59);
+  assert.equal(pts[1][0], Number((120 - 120 / 59).toFixed(2)));
   for (const [x, y] of pts) {
     assert.ok(x >= 0 && x <= 120, `x ${x}`);
     assert.ok(y >= 0 && y <= 32, `y ${y}`);
@@ -44,12 +44,14 @@ test("fewer than two values or no room draw nothing", () => {
 
 // WebKitGTK 2.54 leaks one GPU texture per frame when an SVG whose stroke uses
 // `vector-effect: non-scaling-stroke` is repainted by an animation inside it:
-// the hidden tuxhub window grew by about 10 MB a minute (2026-12-16). The
-// graph is drawn in pixels instead and moves as a whole element, which the
-// compositor shifts without painting it again.
+// the hidden tuxhub window grew by about 10 MB a minute (2026-12-16). Moving
+// the graph every second as a whole element, SVG or HTML around it, still
+// kept about 1 MB a minute. The graph is drawn in pixels and does not move.
 test("the tile graph avoids what leaks memory in WebKitGTK", () => {
   assert.doesNotMatch(read("style.css"), /non-scaling-stroke/);
   const hardware = read("hardware.js");
-  assert.doesNotMatch(hardware, /firstChild\.animate/);
   assert.doesNotMatch(hardware, /preserveAspectRatio/);
+  const draw = hardware.slice(hardware.indexOf("function drawTileGraph"), hardware.indexOf("// Starts with the minute"));
+  assert.ok(draw.length > 0);
+  assert.doesNotMatch(draw, /animate\(/);
 });

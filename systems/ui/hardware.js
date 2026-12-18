@@ -198,9 +198,9 @@ const TILE_METRIC = { cpu: "usage", gpu: "usage", network: "rx", battery: "level
 const TILE_POINTS = 60;
 const tileHistory = new Map();
 
-// The graph is drawn in pixels of its box and moves as a whole: WebKitGTK
-// keeps a GPU texture of every frame of an animation inside an SVG with a
-// non-scaling stroke, which grew a hidden tuxhub by gigabytes a day.
+// The graph is drawn in pixels of its box and does not slide: WebKitGTK 2.54
+// keeps memory of the frames of such an animation, every second, which grew a
+// hidden tuxhub by gigabytes a day (see tests/systems-tile-graph.test.mjs).
 function tileGraph() {
   const box = el("span", { className: "tile-graph", ariaHidden: "true" });
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -209,7 +209,7 @@ function tileGraph() {
   return box;
 }
 
-function drawTileGraph(box, item, moved) {
+function drawTileGraph(box, item) {
   const svg = box.firstChild;
   const width = Math.round(box.clientWidth);
   const height = Math.round(box.clientHeight);
@@ -220,7 +220,6 @@ function drawTileGraph(box, item, moved) {
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
   svg.querySelector(".line").setAttribute("d", shape.line);
   svg.querySelector(".area").setAttribute("d", shape.area);
-  if (moved && !still()) svg.animate([{ transform: `translateX(${shape.step}px)` }, { transform: "none" }], MOVE);
 }
 
 // Starts with the minute the service remembers.
@@ -384,13 +383,13 @@ function renderMemory(o) {
 }
 
 // Updates the values in place, without rebuilding the page.
-function updateTiles(moved = false) {
+function updateTiles() {
   for (const node of document.querySelectorAll("#tiles .tile")) {
     const item = hw.overview.items.find((i) => i.id === node.dataset.id);
     if (!item) continue;
     const [main, detail] = tileValues(item);
     setValue(node.querySelector(".tile-value"), main);
-    drawTileGraph(node.querySelector(".tile-graph"), item, moved);
+    drawTileGraph(node.querySelector(".tile-graph"), item);
     setValue(node.querySelector(".tile-detail"), detail);
   }
 }
@@ -613,7 +612,7 @@ function onSamples(s) {
       list.push(v);
       if (list.length > TILE_POINTS) list.shift();
     }
-    if (currentPage() === "overview") updateTiles(true);
+    if (currentPage() === "overview") updateTiles();
     for (const row of document.querySelectorAll("#hw-items .row")) {
       const item = hw.summary?.items.find((i) => i.id === row.dataset.id);
       if (item) setValue(row.querySelector(".row-value"), rowValue(item));

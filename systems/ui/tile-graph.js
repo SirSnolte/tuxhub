@@ -18,7 +18,7 @@ const TileGraph = (() => {
     ]);
     const line = `M${xy.map((p) => p.join(",")).join("L")}`;
     const area = `${line}L${width},${height}L${xy[0][0]},${height}Z`;
-    return { line, area, step };
+    return { line, area };
   }
 
   return { shape };
