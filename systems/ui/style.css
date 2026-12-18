@@ -127,12 +127,16 @@ h1 {
   height: 32px;
   overflow: hidden;
 }
+.tile-graph svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 .tile-graph .line {
   fill: none;
   stroke: var(--wa-color-brand-fill-loud);
   stroke-width: 1.75;
   stroke-linejoin: round;
-  vector-effect: non-scaling-stroke;
 }
 .tile-graph .area {
   fill: var(--wa-color-brand-fill-loud);

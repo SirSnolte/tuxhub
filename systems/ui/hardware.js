@@ -198,26 +198,29 @@ const TILE_METRIC = { cpu: "usage", gpu: "usage", network: "rx", battery: "level
 const TILE_POINTS = 60;
 const tileHistory = new Map();
 
+// The graph is drawn in pixels of its box and moves as a whole: WebKitGTK
+// keeps a GPU texture of every frame of an animation inside an SVG with a
+// non-scaling stroke, which grew a hidden tuxhub by gigabytes a day.
 function tileGraph() {
+  const box = el("span", { className: "tile-graph", ariaHidden: "true" });
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "tile-graph");
-  svg.setAttribute("viewBox", "0 0 100 32");
-  svg.setAttribute("preserveAspectRatio", "none");
-  svg.setAttribute("aria-hidden", "true");
-  svg.innerHTML = '<g><path class="area"/><path class="line"/></g>';
-  return svg;
+  svg.innerHTML = '<path class="area"/><path class="line"/>';
+  box.append(svg);
+  return box;
 }
 
-function drawTileGraph(svg, item, moved) {
-  const values = tileHistory.get(item.subject) ?? [];
-  if (values.length < 2) return;
+function drawTileGraph(box, item, moved) {
+  const svg = box.firstChild;
+  const width = Math.round(box.clientWidth);
+  const height = Math.round(box.clientHeight);
   // Percentages keep a floor, so an idle PC does not look busy.
-  const max = Math.max(item.kind === "network" ? 1024 : 20, ...values) * 1.05;
-  const step = 100 / (TILE_POINTS - 1);
-  const points = values.map((v, i) => `${(100 - (values.length - 1 - i) * step).toFixed(2)},${(31 - (v / max) * 29).toFixed(2)}`);
-  svg.querySelector(".line").setAttribute("d", `M${points.join("L")}`);
-  svg.querySelector(".area").setAttribute("d", `M${points.join("L")}L100,32L${points[0].split(",")[0]},32Z`);
-  if (moved && !still()) svg.firstChild.animate([{ transform: `translateX(${step}px)` }, { transform: "none" }], MOVE);
+  const floor = item.kind === "network" ? 1024 : 20;
+  const shape = TileGraph.shape(tileHistory.get(item.subject) ?? [], { width, height, points: TILE_POINTS, floor });
+  if (!shape) return;
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.querySelector(".line").setAttribute("d", shape.line);
+  svg.querySelector(".area").setAttribute("d", shape.area);
+  if (moved && !still()) svg.animate([{ transform: `translateX(${shape.step}px)` }, { transform: "none" }], MOVE);
 }
 
 // Starts with the minute the service remembers.

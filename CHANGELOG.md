@@ -4,6 +4,15 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- tuxhub no longer grows by gigabytes of memory while the System overview is
+  open, also in the tray. The small graphs of the overview tiles made
+  WebKitGTK 2.54 keep a GPU texture of every animation frame (about 10 MB a
+  minute); they are now drawn and moved in a way that does not.
+
 ## [0.18.0] - 2026-12-14
 
 ### Added
