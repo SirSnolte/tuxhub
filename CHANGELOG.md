@@ -12,6 +12,8 @@ All notable changes to tuxhub are documented in this file. The format follows
   open, also in the tray. The small graphs of the overview tiles made
   WebKitGTK 2.54 keep a GPU texture of every animation frame (about 10 MB a
   minute); they are now drawn and moved in a way that does not.
+- The System page no longer starts animations while its window is minimized.
+  Without frames they never ended and piled up, about 3 MB a minute.
 
 ## [0.18.0] - 2026-12-14
 
