@@ -14,6 +14,12 @@ component is used under the terms of its own license.
 | [LibreHardwareMonitorLib](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (Windows packages) | `systems/lhm` in the installation | MPL-2.0 |
 | [PawnIO](https://github.com/namazso/PawnIO.Setup) setup 2.2.0 (Windows packages) | `systems/PawnIO_setup.exe` in the installation | its own license, see the PawnIO project |
 
+## Bundled with modifications
+
+| Component | Location | License |
+|---|---|---|
+| [tauri-runtime-wry](https://github.com/tauri-apps/tauri) 2.12.2, patched for thread safety (see `PATCHED.md` there) | `vendor/tauri-runtime-wry` | MIT or Apache-2.0, see the license files in that folder |
+
 ## Main dependencies
 
 | Component | License |
