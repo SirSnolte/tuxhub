@@ -4,7 +4,7 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.18.1] - 2026-12-21
 
 ### Fixed
 
@@ -579,6 +579,13 @@ First public release.
 - System tray, autostart and single-instance behavior.
 - English and German user interface.
 
+[0.18.1]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.18.1
+[0.18.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.18.0
+[0.17.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.17.0
+[0.16.1]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.16.1
+[0.16.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.16.0
+[0.15.1]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.15.1
+[0.15.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.15.0
 [0.14.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.14.0
 [0.13.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.13.0
 [0.12.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.12.0
@@ -586,6 +593,7 @@ First public release.
 [0.10.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.10.0
 [0.9.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.9.0
 [0.8.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.8.0
+[0.7.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.7.0
 [0.6.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.6.0
 [0.5.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.5.0
 [0.4.1]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.4.1

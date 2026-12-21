@@ -5942,7 +5942,7 @@ dependencies = [
 
 [[package]]
 name = "tuxhub"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "age",
  "ashpd",
@@ -5972,7 +5972,7 @@ dependencies = [
 
 [[package]]
 name = "tuxhub-systems"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "ash",
  "clap",
