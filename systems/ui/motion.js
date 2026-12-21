@@ -1,12 +1,14 @@
 // Motion: what changes on a page moves there instead of jumping. Every
 // animation is short, only decorates the finished page, and stays off when
-// the system asks for reduced motion or nobody sees the page.
+// the system asks for reduced motion or nobody sees the page: also while the
+// page gets no frames, as in a minimized window.
 
 "use strict";
 
 const MOVE = { duration: 260, easing: "cubic-bezier(0.2, 0, 0, 1)" };
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const still = () => reducedMotion.matches || document.hidden;
+const frames = Frames.watch({ request: (done) => requestAnimationFrame(done), now: () => performance.now(), limit: 500 });
+const still = () => reducedMotion.matches || document.hidden || frames.stalled();
 
 function fadeIn(node, y = 6) {
   if (!still()) node.animate([{ opacity: 0, transform: `translateY(${y}px)` }, {}], MOVE);
