@@ -15,6 +15,11 @@ All notable changes to tuxhub are documented in this file. The format follows
   new value, which still kept about 1 MB a minute.
 - The System page no longer starts animations while its window is minimized.
   Without frames they never ended and piled up, about 3 MB a minute.
+- tuxhub could crash on Linux after running for hours ("double free or
+  corruption"). Answers to tool pages such as System go back through a
+  background thread, which changed a reference count of the window system that
+  is not thread safe. tuxhub now ships tauri-runtime-wry with that count
+  shared safely (`vendor/tauri-runtime-wry`).
 
 ## [0.18.0] - 2026-12-14
 

@@ -28,3 +28,10 @@ strip = true
 [profile.systems]
 inherits = "release"
 panic = "unwind"
+
+# tauri-runtime-wry 2.12.2 with one fix: the main thread context is shared
+# behind an `Arc`, so clones of app handles on many threads no longer race on
+# a non-atomic `Rc` (heap corruption, tauri-apps/tauri#15408). Remove once an
+# upstream release fixes it; see vendor/tauri-runtime-wry/PATCHED.md.
+[patch.crates-io]
+tauri-runtime-wry = { path = "vendor/tauri-runtime-wry" }
