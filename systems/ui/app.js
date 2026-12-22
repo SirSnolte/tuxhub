@@ -71,6 +71,8 @@ async function loadPage() {
     if (page === "settings") await renderHelper();
     if (page === "logs") await (sub ? loadLog(decodeURIComponent(sub)) : loadLogs());
     if (page !== "hardware" && page !== "programs") closeGraph();
+    // An open editor is not saved yet. The window of Systems has no `hold`.
+    if (page === "automations" && sub) tuxhub.hold?.(true);
     await subscribeFor(page, sub);
   } catch (e) {
     showError(e);

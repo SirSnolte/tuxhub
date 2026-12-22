@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "./i18n.svelte";
   import { onDestroy } from "svelte";
+  import { hold } from "./unload";
   import { api, errText, type Tool } from "./api";
   import { toast } from "./state.svelte";
   import { launchedKey } from "./installed-apps";
@@ -48,6 +49,8 @@
     if (!reachable) timer = setTimeout(poll, 2000);
   }
   poll();
+  // The page shown here may hold text that is not saved.
+  onDestroy(hold());
   onDestroy(() => clearTimeout(timer));
 
   async function start() {

@@ -99,6 +99,7 @@ pub struct Hub {
     backup: backup::commands::BackupState,
     /// Whether Systems, shipped with tuxhub, is ready (System page).
     system: std::sync::Mutex<SystemStatus>,
+    hidden: std::sync::Mutex<system::Hidden>,
 }
 
 /// The state of Systems for the System page.
@@ -136,6 +137,7 @@ impl Hub {
             live: live::Live::new(None, std::sync::Arc::new(|_| {})),
             live_starts: Default::default(),
             system: Default::default(),
+            hidden: Default::default(),
             programs: Default::default(),
             local_apps: Default::default(),
             local_updates: Default::default(),
@@ -2329,8 +2331,9 @@ pub fn run() {
     let builder = tauri::Builder::default()
         // Must be the first plugin: a second launch only brings the window to the front.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            system::show_window(app);
-            if let Some(page) = page_arg(args) {
+            let page = page_arg(args);
+            system::show_window_at(app, page.is_none());
+            if let Some(page) = page {
                 let _ = app.emit("open-page", page);
             }
         }))
@@ -2403,6 +2406,7 @@ pub fn run() {
                 live,
                 live_starts: Default::default(),
                 system: Default::default(),
+                hidden: Default::default(),
                 programs: Default::default(),
                 local_apps: Default::default(),
                 local_updates: Default::default(),
@@ -2433,6 +2437,8 @@ pub fn run() {
             // autostart, and a window that disappears looks like a crash.
             if updated_from.is_some() || !std::env::args().any(|a| a == system::MINIMIZED_ARG) {
                 system::show_window(app.handle());
+            } else {
+                system::window_hidden(app.handle());
             }
             shortcuts::rebind(app.handle().clone());
             updates::spawn_checker(app.handle().clone());
@@ -2457,11 +2463,13 @@ pub fn run() {
                 if to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                    system::window_hidden(app);
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             system_status,
+            system::window_unload,
             workshop_list,
             workshop_readme,
             tool_install,
@@ -2538,8 +2546,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                tauri::async_runtime::block_on(stop_children(app));
+            match event {
+                // The interface was unloaded: tuxhub goes on in the tray.
+                tauri::RunEvent::ExitRequested {
+                    code: None, api, ..
+                } if app.state::<Hub>().hidden.lock().unwrap().is_unloaded() => {
+                    api.prevent_exit();
+                }
+                tauri::RunEvent::Exit => tauri::async_runtime::block_on(stop_children(app)),
+                _ => {}
             }
         });
 }

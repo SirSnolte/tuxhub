@@ -1,5 +1,5 @@
 // Calls and types of the backup (src-tauri/src/backup/commands.rs).
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "./api";
 import { errorKey, type Choice, type Plan } from "./backup-model";
 import { tCode } from "./i18n.svelte";
 

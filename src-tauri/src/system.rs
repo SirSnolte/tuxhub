@@ -11,7 +11,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Emitter, Manager, Wry};
 
 pub const MINIMIZED_ARG: &str = "--minimized";
 
@@ -236,12 +236,115 @@ pub fn record_version(path: &Path, current: &str) -> Option<String> {
     previous.filter(|p| !p.is_empty())
 }
 
+/// The window of tuxhub while it is hidden in the tray.
+#[derive(Default)]
+pub struct Hidden {
+    /// Changes whenever the window is hidden or shown, which ends the timer
+    /// of the time before.
+    turn: u64,
+    /// Inner size and whether it was maximized, once the window is unloaded.
+    unloaded: Option<(tauri::PhysicalSize<u32>, bool)>,
+}
+
+impl Hidden {
+    pub fn is_unloaded(&self) -> bool {
+        self.unloaded.is_some()
+    }
+}
+
+/// How long the window is hidden before its interface may be unloaded, and
+/// how long until the next try if the interface was busy.
+const UNLOAD_AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 pub fn show_window(app: &AppHandle) {
+    show_window_at(app, true);
+}
+
+/// Shows the window. If its interface was unloaded, it opens with the view
+/// from before (`resume`) or with the start page.
+pub fn show_window_at(app: &AppHandle, resume: bool) {
+    let unloaded = {
+        let hub = app.state::<Hub>();
+        let mut hidden = hub.hidden.lock().unwrap();
+        hidden.turn += 1;
+        hidden.unloaded.take()
+    };
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    } else if let Some((size, maximized)) = unloaded {
+        let app = app.clone();
+        // Building a window inside an event handler can block the event loop.
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = reload_window(&app, size, maximized, resume) {
+                eprintln!("could not open the window: {e}");
+                app.state::<Hub>().hidden.lock().unwrap().unloaded = Some((size, maximized));
+            }
+        });
     }
+}
+
+/// Opens the window again after its interface was unloaded.
+fn reload_window(
+    app: &AppHandle,
+    size: tauri::PhysicalSize<u32>,
+    maximized: bool,
+    resume: bool,
+) -> tauri::Result<()> {
+    let mut config = app.config().app.windows[0].clone();
+    if resume {
+        config.url = tauri::WebviewUrl::App("index.html?resume".into());
+    }
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    window.set_size(size)?;
+    if maximized {
+        window.maximize()?;
+    }
+    window.show()?;
+    window.set_focus()
+}
+
+/// The window is hidden now: asks the interface now and then whether it may be
+/// unloaded, which it answers with `window_unload`.
+pub fn window_hidden(app: &AppHandle) {
+    // Not tried on Windows yet.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let turn = {
+        let hub = app.state::<Hub>();
+        let mut hidden = hub.hidden.lock().unwrap();
+        hidden.turn += 1;
+        hidden.turn
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(UNLOAD_AFTER).await;
+            if app.state::<Hub>().hidden.lock().unwrap().turn != turn
+                || app.get_webview_window("main").is_none()
+            {
+                return;
+            }
+            let _ = app.emit("window-idle", ());
+        }
+    });
+}
+
+/// Unloads the interface of the hidden window, which frees most of the memory
+/// tuxhub uses. Nothing happens if the window was shown meanwhile.
+#[tauri::command]
+pub async fn window_unload(app: AppHandle) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    if window.is_visible()? {
+        return Ok(());
+    }
+    let state = (window.inner_size()?, window.is_maximized()?);
+    app.state::<Hub>().hidden.lock().unwrap().unloaded = Some(state);
+    window.destroy()
 }
 
 /// Menu items that change at runtime.

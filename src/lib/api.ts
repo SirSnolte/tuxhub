@@ -1,4 +1,7 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, invoke as invokeCommand, type InvokeArgs } from "@tauri-apps/api/core";
+import { tracked } from "./unload";
+
+export const invoke = <T>(cmd: string, args?: InvokeArgs) => tracked(invokeCommand<T>(cmd, args));
 import { i18n } from "./i18n.svelte";
 
 export type Cmd = { command: string; args?: string[] };
@@ -344,6 +347,7 @@ export const api = {
     progress.onmessage = onProgress;
     return invoke<void>("self_update_install", { progress });
   },
+  windowUnload: () => invokeCommand<void>("window_unload"),
   webStatus: (id: string) => invoke<boolean>("tool_web_status", { id }),
   webWindow: (id: string) => invoke<void>("tool_web_window", { id }),
   embedMissing: () => invoke<string | null>("embed_missing"),

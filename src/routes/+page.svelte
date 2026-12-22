@@ -22,6 +22,7 @@
   import WelcomeView from "$lib/WelcomeView.svelte";
   import { backupApi } from "$lib/backup-api";
   import { dropState, listenDrops } from "$lib/drop.svelte";
+  import { hold, holdsText, mayUnload, rememberView, resumedView } from "$lib/unload";
   import SystemPage from "$lib/SystemPage.svelte";
   import { followSystem } from "$lib/system.svelte";
   // One icon for Systems: the one it ships with.
@@ -38,7 +39,7 @@
   let tools = $state<Tool[]>([]);
   let shortcuts = $state<ShortcutStatus | null>(null);
   // System is the start page.
-  let view = $state<View>({ kind: "system" });
+  let view = $state<View>(resumedView(location.search) ?? { kind: "system" });
   let updates = $state<Updates>({});
 
   const currentId = $derived(view.kind === "tool" ? view.id : null);
@@ -99,6 +100,17 @@
     if (!el) return;
     pressed(e, { ids: [tool.entry.id], from: "pin", label: tool.entry.name, icon: tool.entry.icon ?? null, el });
   }
+
+  // The first-start and restore pages hold choices that are not saved, and so
+  // may a text field of the visible page.
+  let typed = $state(false);
+  $effect(() => {
+    void view;
+    typed = false;
+  });
+  $effect(() => {
+    if (typed || view.kind === "welcome" || view.kind === "restore") return hold();
+  });
 
   function open(id: string) {
     if (clickSuppressed()) return;
@@ -163,6 +175,11 @@
       listen<string>("open-page", ({ payload }) => {
         if (payload === "system") view = { kind: "system" };
       }),
+      listen("window-idle", () => {
+        if (!mayUnload()) return;
+        rememberView(view);
+        api.windowUnload();
+      }),
       // Keep the running state current when a tool process starts or exits.
       listen<{ addon: string; method: string }>("addon-event", ({ payload }) => {
         const tool = tools.find((x) => x.entry.id === payload.addon);
@@ -179,6 +196,8 @@
     };
   });
 </script>
+
+<svelte:window oninput={(e) => (typed ||= holdsText(e.composedPath()[0]))} />
 
 <div class="app">
   <nav aria-label="tuxhub" bind:this={nav}>

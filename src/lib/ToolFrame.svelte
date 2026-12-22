@@ -10,6 +10,7 @@
   import { i18n, t } from "./i18n.svelte";
   import { isBackupPath } from "./backup-model";
   import { dropTarget } from "./drop.svelte";
+  import { hold } from "./unload";
 
   let {
     id,
@@ -54,6 +55,10 @@
     }
   }
 
+  /** Set while the page has something that is not saved. */
+  let release: (() => void) | undefined;
+  onDestroy(() => release?.());
+
   function onmessage(ev: MessageEvent) {
     if (!frame || ev.source !== frame.contentWindow) return;
     const msg = ev.data;
@@ -62,6 +67,11 @@
       post({ event: "theme", params: { dark: matchMedia("(prefers-color-scheme: dark)").matches } });
       post({ event: "locale", params: { locale: i18n.locale } });
       if (status) post({ event: "status", params: status });
+      return;
+    }
+    if (msg.op === "hold") {
+      release?.();
+      release = msg.on ? hold() : undefined;
       return;
     }
     const ops: Record<string, () => Promise<unknown>> = {

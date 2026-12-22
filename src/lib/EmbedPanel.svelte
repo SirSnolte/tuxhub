@@ -4,6 +4,7 @@
   import { Play } from "@lucide/svelte";
   import ToolIcon from "./ToolIcon.svelte";
   import { onDestroy } from "svelte";
+  import { hold } from "./unload";
   import { fade } from "svelte/transition";
   import { api, describe, errText, type Tool, type WindowMode } from "./api";
   import { toast } from "./state.svelte";
@@ -164,6 +165,8 @@
       }
     }, 3000);
   }
+  // The app shown here would lose its window.
+  onDestroy(hold());
   onDestroy(() => {
     clearInterval(timer);
     clearInterval(watch);

@@ -9,6 +9,10 @@
 //   await tuxhub.getSettings()              // saved settings
 //   await tuxhub.saveSettings({ key: 1 })   // save and send to the process
 //   await tuxhub.launch()                   // launch the tool in its own window
+//   tuxhub.hold(true)                       // the page has something unsaved: tuxhub does not
+//                                           // unload it while its window is hidden. Typing into
+//                                           // a text field does this by itself, until the page
+//                                           // is left or its #hash changes
 //   tuxhub.on("status", (params) => …)      // notifications from the process
 //   tuxhub.on("theme", ({ dark }) => …)     // light or dark appearance of tuxhub
 //   tuxhub.on("locale", ({ locale }) => …)  // user interface language, for example "en" or "de"
@@ -44,7 +48,16 @@
     });
   }
 
+  const hold = (on) => window.parent.postMessage({ tuxhub: 1, op: "hold", on: Boolean(on) }, "*");
+  window.addEventListener("input", (ev) => {
+    const el = ev.composedPath()[0];
+    const text = el.tagName === "INPUT" && !["checkbox", "radio", "range", "search"].includes(el.type);
+    if (text || el.tagName === "TEXTAREA" || el.isContentEditable) hold(true);
+  }, true);
+  window.addEventListener("hashchange", () => hold(false), true);
+
   window.tuxhub = {
+    hold,
     call: (method, params = {}) => request("call", { method, params }),
     action: (action) => request("action", { action }),
     getSettings: () => request("getSettings", {}),
