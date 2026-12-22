@@ -40,6 +40,22 @@ pub struct Automation {
     pub hold: Option<While>,
 }
 
+impl Automation {
+    /// Whether it depends on what the service measures, so that measuring
+    /// rarely would delay it.
+    pub fn awaits(&self) -> bool {
+        let measured = |t: &Trigger| {
+            !matches!(
+                t,
+                Trigger::Schedule { .. } | Trigger::Login {} | Trigger::Manual {}
+            )
+        };
+        self.enabled
+            && (self.hold.is_some()
+                || (self.when.as_ref()).is_some_and(|w| w.triggers.iter().any(measured)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct While {

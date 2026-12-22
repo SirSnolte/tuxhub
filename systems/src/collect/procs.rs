@@ -6,7 +6,7 @@
 //! child matches another program itself (edge case 2).
 
 use crate::programs::{Detection, Program};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 #[cfg(windows)]
 use sysinfo::UpdateKind;
@@ -227,6 +227,7 @@ impl Tracker {
             .unwrap_or(1.0);
         self.last = Some(now);
         let mut procs = self.identities();
+        let watched: HashSet<u32> = watched.iter().copied().collect();
         let values_for: Vec<Pid> = procs
             .iter()
             .filter(|p| all_values || watched.contains(&p.pid))
@@ -289,10 +290,10 @@ impl Tracker {
     /// The processes, each read once: new ones are read, ended ones dropped.
     #[cfg(unix)]
     fn identities(&mut self) -> Vec<Proc> {
-        let mut present = Vec::new();
+        let mut present = HashSet::new();
         for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
             if let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) {
-                present.push(pid);
+                present.insert(pid);
             }
         }
         self.known.retain(|pid, _| present.contains(pid));

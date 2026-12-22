@@ -17,6 +17,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Time between two measurements while no interface shows them and no
+/// automation waits for something.
+const QUIET_INTERVAL: Duration = Duration::from_secs(5);
 const DRIVE_INTERVAL: Duration = Duration::from_secs(5);
 const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
 const MENU_INTERVAL: Duration = Duration::from_secs(60);
@@ -34,7 +37,10 @@ pub struct Monitor {
     last: Snapshot,
     /// Subjects each client wants live values of; `*` is all.
     subs: BTreeMap<u64, BTreeSet<String>>,
-    next_sample: Instant,
+    /// The last measurement; the first one is due right after the start.
+    sampled: Instant,
+    /// Time between two measurements right now.
+    pace: Duration,
     next_drives: Instant,
     next_prune: Instant,
     /// Wall and monotonic time of the last sample, to notice sleep.
@@ -117,7 +123,10 @@ impl Monitor {
             history,
             last: Snapshot::default(),
             subs: BTreeMap::new(),
-            next_sample: t,
+            sampled: t
+                .checked_sub(Duration::from_millis(crate::config::SAMPLE_INTERVAL_MS.1))
+                .unwrap_or(t),
+            pace: Duration::ZERO,
             next_drives: t + DRIVE_INTERVAL,
             next_prune: t,
             clock: (now, t),
@@ -689,11 +698,22 @@ impl Monitor {
     }
 
     pub fn next_due(&self) -> Instant {
-        self.next_sample.min(self.next_drives).min(self.next_prune)
+        let sample = self.sampled + self.pace;
+        sample.min(self.next_drives).min(self.next_prune)
+    }
+
+    /// Measures every `interval` while an interface shows the values or an
+    /// automation is `awaited`, and rarely otherwise.
+    pub fn set_pace(&mut self, interval: Duration, awaited: bool) {
+        self.pace = if awaited || !self.subs.is_empty() {
+            interval
+        } else {
+            interval.max(QUIET_INTERVAL)
+        };
     }
 
     /// Does the work that is due.
-    pub fn tick(&mut self, interval: Duration, history_days: u64, clients: &Clients) {
+    pub fn tick(&mut self, history_days: u64, clients: &Clients) {
         let now = Instant::now();
         if now >= self.next_prune {
             self.next_prune = now + PRUNE_INTERVAL;
@@ -703,8 +723,8 @@ impl Monitor {
             self.next_drives = now + DRIVE_INTERVAL;
             self.check_drives(clients);
         }
-        if now >= self.next_sample {
-            self.next_sample = now + interval;
+        if now >= self.sampled + self.pace {
+            self.sampled = now;
             self.sample(clients);
         }
     }

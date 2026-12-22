@@ -916,3 +916,29 @@ fn a_helper_of_an_older_version_with_the_same_protocol_is_ready() {
         assert!(fake.join().unwrap().contains("status"));
     }
 }
+
+/// Without an open page and without an automation that waits for something,
+/// the service measures rarely; an open page gets values at once and at the
+/// chosen interval.
+#[test]
+fn measures_rarely_while_nobody_looks() {
+    let env = Env::new("pace");
+    let _daemon = env.daemon();
+    let mut c = env.connect();
+    std::thread::sleep(Duration::from_millis(500));
+    let mut times = std::collections::BTreeSet::new();
+    for _ in 0..16 {
+        let o = c.call("systems.overview", json!({})).unwrap();
+        times.insert(o["values"]["ts"].as_i64().unwrap());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(times.len() <= 2, "{} measurements in 4 s", times.len());
+    assert!(times.iter().all(|t| *t > 0), "no measurement at the start");
+
+    c.call("systems.subscribe", json!({ "subjects": ["cpu"] }))
+        .unwrap();
+    for _ in 0..3 {
+        c.next_note("samples", Duration::from_millis(1500))
+            .expect("no measurement within 1.5 s");
+    }
+}

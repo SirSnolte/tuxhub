@@ -632,6 +632,8 @@ function onSamples(s) {
 // Asks for the live values the visible page shows.
 async function subscribeFor(page, sub) {
   let subjects = null;
+  // Out of sight, the service may measure rarely.
+  if (document.hidden) page = null;
   if (page === "overview" || page === "programs" || (page === "hardware" && !sub)) subjects = ["*"];
   if (page === "hardware" && sub && hw.detail?.item?.subject) subjects = [hw.detail.item.subject];
   try {
@@ -641,6 +643,11 @@ async function subscribeFor(page, sub) {
     // The service is restarting; `load` subscribes again.
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) subscribeFor(null);
+  else loadPage();
+});
 
 async function loadOverview() {
   hw.overview = await tuxhub.call("systems.overview");

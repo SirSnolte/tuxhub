@@ -364,6 +364,10 @@ impl Service {
     fn run(&mut self, rx: Receiver<Msg>) -> bool {
         let mut events = vec![engine::Event::Login];
         loop {
+            self.monitor.set_pace(
+                Duration::from_millis(self.settings.sample_interval_ms),
+                self.automations.iter().any(Automation::awaits),
+            );
             let next = (self.exe.checked + EXE_CHECK_INTERVAL).min(self.monitor.next_due());
             match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(Msg::Terminate) | Err(RecvTimeoutError::Disconnected) => return false,
@@ -378,11 +382,7 @@ impl Service {
                 Ok(Msg::Report(r)) => self.report(r),
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            self.monitor.tick(
-                Duration::from_millis(self.settings.sample_interval_ms),
-                self.settings.history_days,
-                &self.clients,
-            );
+            self.monitor.tick(self.settings.history_days, &self.clients);
             events.extend(self.monitor.take_changes());
             let fires = self.engine.tick(&self.automations, &events, &self.monitor);
             events.clear();

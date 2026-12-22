@@ -564,4 +564,29 @@ mod tests {
         e.reset("a");
         assert!(e.allow("a", 100_000));
     }
+
+    #[test]
+    fn only_some_automations_wait_for_measured_values() {
+        let awaits = |v: Value| {
+            let mut a = json!({ "id": "a", "name": "A", "enabled": true });
+            a.as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            serde_json::from_value::<Automation>(a).unwrap().awaits()
+        };
+        let when =
+            |triggers: Value| json!({ "triggers": triggers, "conditions": [], "actions": [] });
+        let started = json!({ "type": "program", "program": "p", "event": "started" });
+        let daily = json!({ "type": "schedule", "time": "08:00", "days": [] });
+        assert!(!awaits(
+            json!({ "when": when(json!([daily, { "type": "login" }])) })
+        ));
+        assert!(awaits(json!({ "when": when(json!([daily, started])) })));
+        assert!(!awaits(
+            json!({ "enabled": false, "when": when(json!([started])) })
+        ));
+        assert!(awaits(json!({ "while": {
+            "conditions": [{ "type": "program_running", "program": "p" }], "keep": []
+        } })));
+    }
 }
