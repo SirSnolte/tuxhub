@@ -4,6 +4,29 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.19.0] - 2026-12-22
+
+### Changed
+
+- tuxhub needs less memory in the tray: five minutes after its window was
+  closed it unloads the interface, which frees about 100 MB or more. Opening
+  the window loads it again on the same page. An app shown inside tuxhub,
+  running work and text that is not saved keep it loaded. Linux only for now.
+- The System service measures every 5 seconds instead of every second while no
+  page shows the values and no automation waits for one. In the background it
+  uses about a quarter of the processor time it used before.
+- tuxhub and its tools share one crate for the service socket, the window, the
+  installation and the backup (`crates/tool-kit`) instead of a copy each.
+
+### Security
+
+- Apps shown inside tuxhub are protected with a password that is new for every
+  session.
+- Every file downloaded from a GitHub release is compared with the checksum
+  that GitHub names for it.
+- Updated dependencies with known vulnerabilities. The build uses GitHub
+  Actions pinned to commits.
+
 ## [0.18.1] - 2026-12-21
 
 ### Fixed

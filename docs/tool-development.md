@@ -181,6 +181,9 @@ await tuxhub.action("toggle");                 // run an action from tuxhub.toml
 const settings = await tuxhub.getSettings();
 await tuxhub.saveSettings({ interval_ms: 50 }); // save and send to the process
 await tuxhub.launch();                          // launch the tool in its own window
+tuxhub.hold?.(true);                             // unsaved work (from tuxhub 0.19.0): keeps the page
+                                                 // loaded while tuxhub is hidden in the tray;
+                                                 // text fields do this by themselves
 const off = tuxhub.on("status", (params) => {}); // notifications from the process
 tuxhub.on("theme", ({ dark }) => {});           // light or dark appearance
 tuxhub.on("locale", ({ locale }) => {});        // interface language, "en" or "de"
