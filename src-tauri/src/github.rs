@@ -5,6 +5,7 @@
 //! This raises the rate limit and gives access to private repositories.
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::OnceLock;
 use tokio::io::AsyncWriteExt;
@@ -20,6 +21,27 @@ pub struct Asset {
     pub id: u64,
     pub name: String,
     pub size: u64,
+    /// `sha256:<hex>`, computed by GitHub when the file was uploaded.
+    pub digest: Option<String>,
+}
+
+impl Asset {
+    /// Checks a finished download of `size` bytes with the SHA-256 `hash`
+    /// (lower case hex) against what GitHub says about the file.
+    fn check(&self, size: u64, hash: &str) -> Result<(), String> {
+        let expected = self
+            .digest
+            .as_deref()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .ok_or_else(|| format!("GitHub has no checksum for {}", self.name))?;
+        if size != self.size || !expected.eq_ignore_ascii_case(hash) {
+            return Err(format!(
+                "the download of {} is damaged: its checksum does not match",
+                self.name
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn token() -> Option<&'static str> {
@@ -131,12 +153,26 @@ pub async fn raw_file(repo: &str, path: &str) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
-/// Downloads a release asset through the API (works for private repositories too).
+/// Downloads a release asset through the API (works for private repositories
+/// too) and checks its size and checksum. `dest` is only kept when they match.
 pub async fn download(
     repo: &str,
     asset: &Asset,
     dest: &Path,
     mut on_progress: impl FnMut(u64),
+) -> Result<(), String> {
+    let result = fetch(repo, asset, dest, &mut on_progress).await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(dest).await;
+    }
+    result
+}
+
+async fn fetch(
+    repo: &str,
+    asset: &Asset,
+    dest: &Path,
+    on_progress: &mut impl FnMut(u64),
 ) -> Result<(), String> {
     check_repo(repo)?;
     let mut resp = send(
@@ -151,16 +187,23 @@ pub async fn download(
         .await
         .map_err(|e| e.to_string())?;
     let mut done = 0u64;
+    let mut hash = Sha256::new();
     while let Some(chunk) = resp
         .chunk()
         .await
         .map_err(|e| format!("download interrupted: {e}"))?
     {
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        hash.update(&chunk);
         done += chunk.len() as u64;
+        // Never writes more than announced to the disk.
+        if done > asset.size {
+            break;
+        }
         on_progress(done);
     }
-    file.flush().await.map_err(|e| e.to_string())
+    file.flush().await.map_err(|e| e.to_string())?;
+    asset.check(done, &format!("{:x}", hash.finalize()))
 }
 
 /// Simple wildcard match: `*` matches any number of characters.
@@ -185,7 +228,25 @@ pub fn glob_match(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::glob_match;
+    use super::{Asset, glob_match};
+
+    #[test]
+    fn only_a_download_with_the_right_checksum_is_accepted() {
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let mut asset = Asset {
+            id: 1,
+            name: "demo.tar.gz".into(),
+            size: 3,
+            digest: Some(format!("sha256:{hash}")),
+        };
+        assert!(asset.check(3, hash).is_ok());
+        assert!(asset.check(2, hash).is_err(), "wrong size");
+        assert!(asset.check(3, &hash.replace('b', "c")).is_err());
+        for digest in [None, Some(hash.to_string()), Some(format!("md5:{hash}"))] {
+            asset.digest = digest;
+            assert!(asset.check(3, hash).is_err(), "no usable checksum");
+        }
+    }
 
     #[test]
     fn globs() {
