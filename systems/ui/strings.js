@@ -25,7 +25,6 @@ const STRINGS = {
     "overview.empty.add": "Show programs",
     "overview.events": "Recent events",
     "overview.events.none": "Nothing happened yet.",
-    "overview.network": "Network",
     "overview.free": "{free} free of {total}",
 
     "warning.low-space": "{name} is almost full: {free} free.",
@@ -1202,7 +1201,6 @@ const STRINGS = {
     "overview.empty.add": "Programme anzeigen",
     "overview.events": "Letzte Ereignisse",
     "overview.events.none": "Noch ist nichts passiert.",
-    "overview.network": "Netzwerk",
     "overview.free": "{free} frei von {total}",
 
     "warning.low-space": "{name} ist fast voll: {free} frei.",

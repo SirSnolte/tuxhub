@@ -270,7 +270,7 @@
     const state = [tool.running || tool.app_running ? t("tool.running") : "", tool.version ?? ""]
       .filter(Boolean)
       .join(" · ");
-    const kind = `${t(`source.${source.type}` as Key)} · ${t(INTEGRATIONS[tool.integration].label)}`;
+    const kind = `${t(`source.${source.type}` as Key)} · ${t(INTEGRATIONS[tool.integration])}`;
     return { title: state ? [state, kind] : [kind], items };
   }
 
