@@ -1,6 +1,6 @@
-//! Building blocks of the background service that every tuxhub tool shares:
-//! the list of connected clients and the line reader. Unlike the Linux-only
-//! tools, the lock and the listener live in `platform`, so this file works
+//! Building blocks of the background service:
+//! the list of connected clients and the line reader. Unlike the tool kit of the
+//! Linux-only tools, the lock and the listener live in `platform`, so this works
 //! with a Unix socket and a named pipe alike.
 
 use crate::platform::Stream;
@@ -16,8 +16,6 @@ pub(crate) type Writer = Arc<Mutex<Stream>>;
 #[derive(Clone, Default)]
 pub(crate) struct Clients(Arc<Mutex<Vec<(u64, Writer)>>>);
 
-// Not every tool needs every method of this shared file.
-#[allow(dead_code)]
 impl Clients {
     pub(crate) fn add(&self, id: u64, w: Writer) {
         self.0.lock().unwrap().push((id, w));
@@ -29,10 +27,6 @@ impl Clients {
 
     pub(crate) fn contains(&self, id: u64) -> bool {
         self.0.lock().unwrap().iter().any(|(i, _)| *i == id)
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.lock().unwrap().is_empty()
     }
 
     pub(crate) fn notify(&self, method: &str, params: Value) {

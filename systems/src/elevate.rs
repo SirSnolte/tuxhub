@@ -422,8 +422,18 @@ mod tests {
     }
 
     fn write_exe(path: &Path, text: &str) {
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // `cp` writes the program, not this process: a program another test
+        // starts meanwhile would inherit the open file ("Text file busy").
+        let draft = path.with_extension("text");
+        std::fs::write(&draft, text).unwrap();
+        std::fs::set_permissions(&draft, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cp = std::process::Command::new("cp")
+            .arg("-p")
+            .arg(&draft)
+            .arg(path)
+            .status();
+        assert!(cp.unwrap().success());
+        std::fs::remove_file(&draft).unwrap();
     }
 
     /// Runs the check of a task with these arguments: `true` if accepted.
