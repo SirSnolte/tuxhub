@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// Every file the hub writes into its folders belongs to a backup group,

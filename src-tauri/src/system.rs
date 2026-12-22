@@ -294,7 +294,7 @@ fn reload_window(
 ) -> tauri::Result<()> {
     let mut config = app.config().app.windows[0].clone();
     if resume {
-        config.url = tauri::WebviewUrl::App("index.html?resume".into());
+        config.url = tauri::WebviewUrl::App("?resume".into());
     }
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?;
     window.set_size(size)?;

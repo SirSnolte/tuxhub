@@ -111,8 +111,13 @@ impl Setup {
     }
 }
 
+/// One test starts a program named chrome, which the other must not see: the
+/// service looks at every process of the user.
+static CHROME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn known_caches_go_and_profiles_stay() {
+    let _alone = CHROME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Setup::new("clean-safe", |h| {
         let chrome = h.join(".cache/google-chrome/Default");
         fill(&chrome.join("Cache/data"), 1, MB);
@@ -492,6 +497,7 @@ fn a_running_install_protects_the_npm_cache() {
 
 #[test]
 fn a_running_program_protects_its_cache() {
+    let _alone = CHROME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Setup::new("clean-run", |h| {
         fill(&h.join(".cache/google-chrome/Default/Cache/data"), 1, MB);
     });
