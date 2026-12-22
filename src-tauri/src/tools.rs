@@ -3035,9 +3035,9 @@ mod tests {
             "a tool without [run] must not get a guessed command"
         );
         let m = inst.manifest(&tmp);
-        assert_eq!(m.level(), 2);
+        assert_eq!(m.level(), 3);
         let root = inst.root_dir(&tmp).unwrap();
-        assert!(root.join(&m.rpc.unwrap().command).is_file());
+        assert!(root.join(&m.live_start().unwrap().command).is_file());
         if let Some(ui) = &m.ui {
             assert!(root.join(ui).is_file(), "UI {ui} missing from the release");
         }
