@@ -5,7 +5,9 @@
 //! runs the application in it and shows it through the xpra HTML5 client.
 //! Each session runs its own portal services, so file dialogs open on the
 //! virtual display, and a watcher maximizes the main window so it fills the
-//! available area. All sessions listen on 127.0.0.1 only.
+//! available area. All sessions listen on 127.0.0.1 only and ask for a random
+//! password that only the page of tuxhub gets, because every program on this
+//! computer can reach that address.
 
 use crate::{Hub, RunState, tools};
 use serde::Serialize;
@@ -44,6 +46,7 @@ struct Wait {
 struct Session {
     display: u32,
     port: u16,
+    password: String,
     /// Marker file with the display number, used for cleanup after a crash.
     marker: PathBuf,
     xpra: Child,
@@ -117,6 +120,85 @@ fn free_port() -> Result<u16, String> {
         .map_err(|e| e.to_string())
 }
 
+/// A new random password for one session.
+fn new_password() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Writes the password file of a session, readable only by the user.
+fn write_password(path: &Path, password: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    // Always a new file, so one with wider permissions is never reused.
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(password.as_bytes())
+}
+
+/// Whether the installed xpra checks which page a connection comes from.
+/// Older versions refuse to start with an option they do not know.
+async fn checks_origin() -> bool {
+    Command::new("xpra")
+        .arg("--help")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--http-origin"))
+}
+
+/// Options that decide who may connect to a session and what they may do.
+fn access_args(
+    port: u16,
+    password_file: &Path,
+    checks_origin: bool,
+) -> Result<Vec<String>, String> {
+    let file = password_file.to_string_lossy();
+    // xpra splits the options of a socket at commas.
+    if file.contains(',') {
+        return Err(format!("the folder {file} must not contain a comma"));
+    }
+    let mut args = vec![
+        format!("--bind-tcp=127.0.0.1:{port},auth=file,filename={file}"),
+        // Otherwise every client may start any program.
+        "--start-new-commands=no".into(),
+    ];
+    if checks_origin {
+        // Without this xpra only accepts pages it served itself.
+        let dev = if cfg!(debug_assertions) {
+            ",http://localhost:1420"
+        } else {
+            ""
+        };
+        args.push(format!("--http-origin=tauri://localhost{dev}"));
+    }
+    Ok(args)
+}
+
+/// Why a session ended before it was ready, from its log.
+fn start_error(log: &str, path: &Path) -> String {
+    let missing = log
+        .lines()
+        .filter(|l| l.contains("failed to execute xvfb command"))
+        .find_map(|l| l.split("No such file or directory: '").nth(1))
+        .and_then(|rest| rest.split('\'').next());
+    match missing {
+        Some(program) => {
+            format!(
+                "xpra is set up to use {program} as its display server, but it is not installed"
+            )
+        }
+        None => format!("the session did not start, see {}", path.display()),
+    }
+}
+
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
@@ -176,10 +258,16 @@ fn run_script(lc: &tools::LaunchCmd, portal_conf_dir: &Path) -> String {
 /// The xpra web client is bundled with the user interface (`static/xpra`) and
 /// loaded from the same origin. As a cross-origin iframe, WebKitGTK denies it
 /// access to sessionStorage and the client fails to start.
-fn url(port: u16) -> String {
-    format!(
+fn url(port: u16, password: &str) -> String {
+    let mut url = format!(
         "/xpra/index.html?server=127.0.0.1&port={port}&ssl=false&floating_menu=false&sound=false"
-    )
+    );
+    // The client uses up one password per connection and reconnects up to five
+    // times by itself.
+    for i in 0..6 {
+        url += &format!("&password{i}={password}");
+    }
+    url
 }
 
 /// Shows the app inside tuxhub, in its running session or a new one. An app
@@ -282,7 +370,9 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
     let mut sessions = hub.embeds.running.lock().await;
     if let Some(s) = sessions.get_mut(id) {
         if matches!(s.xpra.try_wait(), Ok(None)) {
-            return Ok(EmbedInfo { url: url(s.port) });
+            return Ok(EmbedInfo {
+                url: url(s.port, &s.password),
+            });
         }
         sessions.remove(id);
     }
@@ -312,6 +402,10 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
     let taken: Vec<u32> = sessions.values().map(|s| s.display).collect();
     let display = free_display(&taken).ok_or("no free X display found")?;
     let port = free_port()?;
+    let password = new_password().map_err(|e| e.to_string())?;
+    let password_file = dir.join("password");
+    write_password(&password_file, &password).map_err(|e| e.to_string())?;
+    let access = access_args(port, &password_file, checks_origin().await)?;
     let log = std::fs::File::create(dir.join("xpra.log")).map_err(|e| e.to_string())?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
 
@@ -319,7 +413,7 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
         .arg("start")
         .arg(format!(":{display}"))
         .arg("--daemon=no")
-        .arg(format!("--bind-tcp=127.0.0.1:{port}"))
+        .args(access)
         .arg("--html=off")
         .arg(format!("--start-child={}", run_sh.display()))
         .args([
@@ -349,6 +443,7 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
     let mut session = Session {
         display,
         port,
+        password: password.clone(),
         marker,
         xpra,
         watcher: None,
@@ -371,10 +466,9 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
     }
     if !ready {
         let _ = session.xpra.kill().await;
-        return Err(format!(
-            "the session did not start, see {}",
-            dir.join("xpra.log").display()
-        ));
+        let log = dir.join("xpra.log");
+        let text = std::fs::read(&log).unwrap_or_default();
+        return Err(start_error(&String::from_utf8_lossy(&text), &log));
     }
 
     session.watcher = Command::new("python3")
@@ -387,7 +481,9 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
         .spawn()
         .ok();
     sessions.insert(id.to_string(), session);
-    Ok(EmbedInfo { url: url(port) })
+    Ok(EmbedInfo {
+        url: url(port, &password),
+    })
 }
 
 pub async fn status<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<EmbedInfo> {
@@ -395,7 +491,9 @@ pub async fn status<R: Runtime>(app: &AppHandle<R>, id: &str) -> Option<EmbedInf
     let mut sessions = hub.embeds.running.lock().await;
     let s = sessions.get_mut(id)?;
     if matches!(s.xpra.try_wait(), Ok(None)) {
-        Some(EmbedInfo { url: url(s.port) })
+        Some(EmbedInfo {
+            url: url(s.port, &s.password),
+        })
     } else {
         // The application was closed, so the session ended by itself.
         sessions.remove(id);
@@ -514,6 +612,56 @@ mod tests {
         let f = run_script(&lc(true), Path::new("/tmp/conf"));
         assert!(f.contains("'run' '--nosocket=wayland' '--socket=x11'"));
         assert!(f.trim_end().ends_with("'org.example.Game'"));
+    }
+
+    #[test]
+    fn a_session_needs_its_password_and_starts_no_other_programs() {
+        let file = Path::new("/data/embed/demo/password");
+        let args = access_args(4000, file, true).unwrap();
+        assert!(args.contains(
+            &"--bind-tcp=127.0.0.1:4000,auth=file,filename=/data/embed/demo/password".to_string()
+        ));
+        assert!(args.contains(&"--start-new-commands=no".to_string()));
+        let origin = args.iter().find(|a| a.starts_with("--http-origin="));
+        assert!(origin.unwrap().contains("tauri://localhost"));
+        assert!(!origin.unwrap().contains("any"));
+
+        let old = access_args(4000, file, false).unwrap();
+        assert!(old.iter().all(|a| !a.starts_with("--http-origin")));
+        assert!(old[0].contains("auth=file"), "old versions ask as well");
+
+        // A comma would add options of its own to the socket.
+        assert!(access_args(4000, Path::new("/a,auth=none/p"), true).is_err());
+    }
+
+    #[test]
+    fn passwords_are_random_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (a, b) = (new_password().unwrap(), new_password().unwrap());
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+        assert!(url(4000, &a).contains(&format!("&password0={a}")));
+
+        let dir = std::env::temp_dir().join(format!("tuxhub-embed-pw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("password");
+        // A file left behind that everyone may read.
+        std::fs::write(&file, "old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_password(&file, &a).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), a);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_display_server_is_named() {
+        let path = Path::new("/data/xpra.log");
+        let log = "xpra initialization error:\nfailed to execute xvfb command ['Xvfb-for-Xpra-87', \
+                   '-screen'] : [Errno 2] No such file or directory: 'Xvfb'\n";
+        assert!(start_error(log, path).contains("use Xvfb as its display server"));
+        assert!(start_error("something else", path).contains("/data/xpra.log"));
     }
 
     /// Runs the installed GIF Color Changer inside tuxhub. Requires xpra and the
