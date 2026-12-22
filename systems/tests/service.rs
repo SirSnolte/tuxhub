@@ -743,7 +743,13 @@ fn running_programs_are_listed_and_can_be_watched() {
     std::fs::create_dir_all(&menu).unwrap();
     let file = |name: &str| {
         let exe = env.root.join(name);
-        std::fs::copy("/usr/bin/sleep", &exe).unwrap();
+        // `cp` writes the file, not this process: a program another test
+        // starts meanwhile would inherit the open file ("Text file busy").
+        let cp = std::process::Command::new("cp")
+            .arg("/usr/bin/sleep")
+            .arg(&exe)
+            .status();
+        assert!(cp.unwrap().success());
         exe
     };
     let (app, service) = (file("tsy-app"), file("tsy-service"));
