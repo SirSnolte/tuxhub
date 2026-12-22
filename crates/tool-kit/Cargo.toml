@@ -1,0 +1,15 @@
+[package]
+name = "tuxhub-tool-kit"
+version = "0.1.0"
+edition = "2024"
+description = "What every tuxhub tool shares: live socket, client, window, installation and backup"
+license = "MIT"
+authors = ["SirSnolte"]
+repository = "https://github.com/SirSnolte/tuxhub"
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+serde_json = "1"
+tao = "0.37"
+wry = "0.57"

@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "systems"]
+members = ["crates/tool-kit", "src-tauri", "systems"]
 resolver = "3"
 
 [workspace.package]

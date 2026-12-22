@@ -5989,6 +5989,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuxhub-tool-kit"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tao",
+ "wry",
+]
+
+[[package]]
 name = "type-map"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

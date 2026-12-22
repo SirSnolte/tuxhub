@@ -48,3 +48,5 @@ jobs:
         if: runner.os != 'Linux'
       # The tests of Systems start services with their own folders, one at a time.
       - run: cargo test -p tuxhub-systems -- --test-threads=1
+
+      - run: cargo test -p tuxhub-tool-kit
