@@ -2397,6 +2397,17 @@ impl Deref for WebviewWrapper {
 impl Drop for WebviewWrapper {
   fn drop(&mut self) {
     if Rc::get_mut(&mut self.inner).is_some() {
+      // tuxhub: WebKit keeps the web process of a closed page for later pages,
+      // with all its memory. End it with the webview.
+      #[cfg(any(
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+      ))]
+      webkit2gtk::WebViewExt::terminate_web_process(&self.inner.webview());
+
       let mut context_store = self.context_store.lock().unwrap();
 
       if let Some(web_context) = context_store.get_mut(&self.context_key) {

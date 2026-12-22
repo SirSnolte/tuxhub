@@ -1,7 +1,7 @@
 # tauri-runtime-wry 2.12.2, patched
 
-This is the published crate `tauri-runtime-wry` 2.12.2 from crates.io with one
-change, used through `[patch.crates-io]` in the workspace `Cargo.toml`.
+This is the published crate `tauri-runtime-wry` 2.12.2 from crates.io with two
+changes, used through `[patch.crates-io]` in the workspace `Cargo.toml`.
 
 ## The problem
 
@@ -23,10 +23,18 @@ in `Wry::init`. Clones of `Context` only touch the atomic count of that `Arc`;
 the `Rc` inside is cloned once, on the main thread. All changes are in
 `src/lib.rs`; search for `main_thread: Arc`.
 
+## The second change
+
+On Linux, dropping a webview also ends its web process (`terminate_web_process`
+in `src/lib.rs`). WebKit keeps the process of a closed page for later pages,
+with about 100 MB for the page of tuxhub, so unloading the hidden window would
+free nothing.
+
 ## Updating
 
 Remove this folder and the `[patch.crates-io]` entry once a tauri-runtime-wry
-release no longer clones `DispatcherMainThreadContext` with every `Context`.
+release no longer clones `DispatcherMainThreadContext` with every `Context` and
+ends the web process of a dropped webview.
 Until then, a tauri update must bring this copy to the new version: copy the new
-release here and apply the change again. `cargo tree -i tauri-runtime-wry` shows
+release here and apply both changes again. `cargo tree -i tauri-runtime-wry` shows
 whether the patch is still in use (a version mismatch makes cargo skip it).
