@@ -4,7 +4,7 @@
   // Used to choose what goes into a backup and what comes back from one.
   import { i18n, t, tCode } from "./i18n.svelte";
   import { checkedOf } from "./wa";
-  import { formatBytes, itemState, toggleGroup, toggleItem, type Choice, type TreeItem } from "./backup-model";
+  import { formatBytes, installTarget, itemState, toggleGroup, toggleItem, type Choice, type TreeItem } from "./backup-model";
 
   let {
     items,
@@ -40,7 +40,7 @@
 
   function variant(b: string): string {
     if (b.startsWith("not-available")) return "neutral";
-    if (b.startsWith("script-for")) return "warning";
+    if (b.startsWith("script-for") || b === "can-start-programs") return "warning";
     return variants[b] ?? "neutral";
   }
 
@@ -65,6 +65,7 @@
         >
           <span class="name">{item.kind === "hub" ? "tuxhub" : item.name}</span>
           {#if item.version}<span class="muted small">{item.version}</span>{/if}
+          {#if installTarget(item.plan)}<span class="muted small target">{installTarget(item.plan)}</span>{/if}
         </wa-checkbox>
         <span class="badges">
           {#if item.disabled}
@@ -151,6 +152,10 @@
   .name {
     font-weight: var(--wa-font-weight-semibold);
     margin-inline-end: var(--wa-space-2xs);
+  }
+  .target {
+    display: block;
+    overflow-wrap: anywhere;
   }
   .badges {
     display: flex;

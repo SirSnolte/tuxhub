@@ -255,6 +255,9 @@ impl Manifest {
             item.install
                 .validate()
                 .map_err(|e| BackupError::corrupt(format!("item {:?}: {e}", item.key)))?;
+            if !item.install.fits(&item.key) {
+                return bad(format!("item {:?} installs something else", item.key));
+            }
             if item.groups.len() > MAX_GROUPS {
                 return bad(format!("item {:?} has too many groups", item.key));
             }
@@ -301,6 +304,34 @@ impl Manifest {
 }
 
 impl Install {
+    /// Whether the item's key names what is installed, so the preview never
+    /// speaks of one app while another one is meant.
+    fn fits(&self, key: &str) -> bool {
+        let same = |have: Option<&String>, want: &str| have.is_none_or(|h| h == want);
+        let linux = self.linux.as_ref();
+        if let Some(id) = key.strip_prefix("tool.") {
+            return same(self.workshop.as_ref(), id);
+        }
+        let Some((source, id)) = key.strip_prefix("app.").and_then(|r| r.split_once('.')) else {
+            return self.is_empty();
+        };
+        let (flatpak, package, desktop) = match linux {
+            Some(l) => (
+                l.flatpak.as_ref(),
+                l.package.as_ref(),
+                l.desktop_id.as_ref(),
+            ),
+            None => (None, None, None),
+        };
+        self.workshop.is_none()
+            && match source {
+                "flatpak" => same(flatpak, id) && package.is_none() && desktop.is_none(),
+                "package" => same(package, id) && flatpak.is_none() && desktop.is_none(),
+                "desktop" => same(desktop, id) && flatpak.is_none() && package.is_none(),
+                _ => linux.is_none(),
+            }
+    }
+
     fn validate(&self) -> std::result::Result<(), String> {
         if let Some(id) = &self.workshop
             && !crate::manifest::valid_id(id)
@@ -420,6 +451,24 @@ pub fn split_item_path(path: &str) -> Option<(&str, &str, &str)> {
     (valid_key(key) && valid_group_id(group) && parts_ok).then_some((key, group, rest))
 }
 
+/// Whether Windows takes every component of `path` as a plain name: no drive
+/// or stream (`D:x`, `a:b`), no device (`COM1`), nothing it cuts off.
+pub fn windows_name_ok(path: &str) -> bool {
+    path.split('/').all(|c| {
+        let stem = c.split('.').next().unwrap_or_default().trim_end();
+        let stem = stem.to_ascii_uppercase();
+        let device = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || ["COM", "LPT"].iter().any(|d| {
+            stem.strip_prefix(d).is_some_and(|n| {
+                n.chars().count() == 1 && n.chars().all(|n| "0123456789¹²³".contains(n))
+            })
+        });
+        !device && !c.contains(':') && !c.ends_with(['.', ' '])
+    })
+}
+
 /// `sha256:<hex>` of `bytes`.
 #[cfg(test)]
 pub fn checksum(bytes: &[u8]) -> String {
@@ -430,6 +479,38 @@ pub fn checksum(bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn names_windows_reads_differently() {
+        for ok in ["items/hub/settings/a.json", "com10", "console", "a b/c"] {
+            assert!(windows_name_ok(ok), "{ok}");
+        }
+        for bad in [
+            "a/D:x",
+            "f:stream",
+            "COM1",
+            "a/nul.txt",
+            "lpt9.a.b",
+            "a.",
+            "a /b",
+            "aux ",
+        ] {
+            assert!(!windows_name_ok(bad), "{bad}");
+        }
+    }
+
+    /// An item cannot show one app and install another.
+    #[test]
+    fn keys_name_what_is_installed() {
+        let mut m = sample();
+        let app = m.items.iter().position(|i| i.kind == Kind::App).unwrap();
+        m.items[app].install.linux.as_mut().unwrap().flatpak = Some("org.other.App".into());
+        assert!(m.validate().is_err());
+        let mut m = sample();
+        let tool = m.items.iter().position(|i| i.kind == Kind::Tool).unwrap();
+        m.items[tool].install.workshop = Some("other".into());
+        assert!(m.validate().is_err());
+    }
 
     pub(crate) fn sample() -> Manifest {
         let mut files = BTreeMap::new();

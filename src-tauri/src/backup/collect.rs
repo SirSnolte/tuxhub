@@ -118,6 +118,26 @@ fn group(id: &str, label: BTreeMap<String, String>, method: Method, portable: bo
     }
 }
 
+/// The label of a group tuxhub names itself, or of a tool's group that can
+/// start programs.
+pub fn own_label(kind: Kind, id: &str) -> Option<BTreeMap<String, String>> {
+    Some(match (kind, id) {
+        (Kind::Hub, "settings") => texts(
+            "Hub settings and backup plan",
+            "Hub-Einstellungen und Backup-Plan",
+        ),
+        (Kind::Hub, "sidebar") => texts("Sidebar and app choices", "Seitenleiste und App-Auswahl"),
+        (_, "hub-settings") => texts("Settings in tuxhub", "Einstellungen in tuxhub"),
+        (Kind::Tool, "scripts") => texts("Scripts", "Skripte"),
+        (Kind::Tool, "automations") => texts("Automations", "Automationen"),
+        (Kind::Tool, "programs") => texts("Programs", "Programme"),
+        (Kind::Tool, "plugins") => texts("Plugins", "Plugins"),
+        (Kind::App, "config") => texts("Settings", "Einstellungen"),
+        (Kind::App, "data") => texts("App data", "App-Daten"),
+        _ => return None,
+    })
+}
+
 fn hub_path(rel: &str) -> RootPath {
     RootPath {
         root: Root::Hub,
@@ -261,7 +281,9 @@ fn parse_describe(v: &Value) -> Result<Vec<Group>> {
     let mut out: Vec<Group> = vec![];
     for g in list {
         let id = g.get("id").and_then(Value::as_str).unwrap_or_default();
-        if !format::valid_group_id(id) || out.iter().any(|o| o.id == id) {
+        // The hub's own names: a second group of that name spoils the backup.
+        let reserved = id == "hub-settings" || id.starts_with("custom-");
+        if !format::valid_group_id(id) || reserved || out.iter().any(|o| o.id == id) {
             return Err(bad("backup.describe: invalid group id"));
         }
         let text = |k: &str, max: usize| {
@@ -301,16 +323,13 @@ fn hub_candidate(roots: &Roots) -> Candidate {
         groups: vec![
             group(
                 "settings",
-                texts(
-                    "Hub settings and backup plan",
-                    "Hub-Einstellungen und Backup-Plan",
-                ),
+                own_label(Kind::Hub, "settings").unwrap_or_default(),
                 Method::Paths,
                 true,
             ),
             group(
                 "sidebar",
-                texts("Sidebar and app choices", "Seitenleiste und App-Auswahl"),
+                own_label(Kind::Hub, "sidebar").unwrap_or_default(),
                 Method::Paths,
                 true,
             ),
@@ -398,16 +417,13 @@ pub async fn candidates<L: ToolLink>(ctx: &Ctx<'_, L>) -> Vec<Candidate> {
                 add_registry_group(ctx.roots, &mut item, &mut fetch, rg, inst);
             }
         } else if flatpak_id(inst).is_some() {
-            for (gid, label, dir) in [
-                ("config", texts("Settings", "Einstellungen"), "config"),
-                ("data", texts("App data", "App-Daten"), "data"),
-            ] {
+            for gid in ["config", "data"] {
                 let rg = RegistryGroup {
                     id: gid.into(),
-                    label,
+                    label: own_label(Kind::App, gid).unwrap_or_default(),
                     description: BTreeMap::new(),
                     method: Method::Paths,
-                    paths: vec![format!("{{flatpak}}/{dir}")],
+                    paths: vec![format!("{{flatpak}}/{gid}")],
                     exclude: vec![],
                     portable: false,
                     default: true,
@@ -427,7 +443,7 @@ pub async fn candidates<L: ToolLink>(ctx: &Ctx<'_, L>) -> Vec<Candidate> {
             let paths = vec![hub_path(&own)];
             let mut g = group(
                 "hub-settings",
-                texts("Settings in tuxhub", "Einstellungen in tuxhub"),
+                own_label(item.kind, "hub-settings").unwrap_or_default(),
                 Method::Paths,
                 true,
             );
@@ -535,6 +551,7 @@ pub async fn collect<L: ToolLink>(
     let items_dir = staging.join(format::ITEMS);
     std::fs::create_dir_all(&items_dir).map_err(BackupError::io)?;
     let mut out = vec![];
+    let mut room = Room::new(super::archive::LIMITS);
     for c in candidates {
         let Some(chosen) = selection.get(&c.item.key) else {
             continue;
@@ -575,13 +592,15 @@ pub async fn collect<L: ToolLink>(
                     paths,
                     exclude,
                     flatpak,
-                }) => copy_paths(ctx.roots, paths, exclude, flatpak.as_deref(), &gdir),
+                }) => copy_paths(ctx.roots, paths, exclude, flatpak.as_deref(), &gdir, &room),
                 Some(Fetch::Socket { tool, skip_keys }) => {
                     socket_settings(ctx.link, tool, skip_keys, &gdir).await
                 }
                 Some(Fetch::Records) => copy_records(ctx, &gdir),
                 None => Err(BackupError::new("backup.unknown-group", "unknown group")),
             };
+            let prefix = format!("{}/{key}/{}", format::ITEMS, g.id);
+            let result = result.and_then(|()| room.take(&prefix, &paths::walk(&gdir, "", &[])?));
             if let Err(e) = result {
                 let _ = std::fs::remove_dir_all(&gdir);
                 g.error = Some(error_text(&e));
@@ -665,31 +684,97 @@ pub fn check_tool_output(dir: &Path, groups: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What still fits into the archive. A group that does not fit, or holds a
+/// name the archive cannot store, fails alone instead of the whole backup.
+struct Room {
+    limits: super::archive::Limits,
+    /// Left for the list of files in the manifest.
+    listing: u64,
+}
+
+impl Room {
+    fn new(limits: super::archive::Limits) -> Self {
+        Self {
+            // A part stays free for the manifest itself and the hub.
+            listing: format::MAX_MANIFEST * 3 / 4,
+            limits: super::archive::Limits {
+                entries: limits.entries - 10,
+                ..limits
+            },
+        }
+    }
+
+    /// Whether `files` fit below `prefix`: bytes, count, size of the listing.
+    fn check(&self, prefix: &str, files: &[paths::Found]) -> Result<(u64, u64, u64)> {
+        let too_large = |m: &str| BackupError::new("backup.too-large", m);
+        let mut bytes = 0u64;
+        let mut listing = 0;
+        for f in files {
+            let path = format!("{prefix}/{}", f.rel);
+            if format::split_item_path(&path).is_none() {
+                let name: String = f.rel.chars().take(80).collect();
+                return Err(BackupError::new(
+                    "backup.unsafe-path",
+                    format!("the file name {name:?} cannot be stored"),
+                ));
+            }
+            if f.bytes > self.limits.file {
+                return Err(too_large("a file is too large"));
+            }
+            bytes = bytes.saturating_add(f.bytes);
+            // Quotes, checksum and indentation around the name.
+            listing += serde_json::to_string(&path).map_or(0, |s| s.len()) as u64 + 85;
+        }
+        let count = files.len() as u64;
+        if bytes > self.limits.total || count > self.limits.entries || listing > self.listing {
+            return Err(too_large("the files are too large or too many"));
+        }
+        Ok((bytes, count, listing))
+    }
+
+    fn take(&mut self, prefix: &str, files: &[paths::Found]) -> Result<()> {
+        let (bytes, count, listing) = self.check(prefix, files)?;
+        self.limits.total -= bytes;
+        self.limits.entries -= count;
+        self.listing -= listing;
+        Ok(())
+    }
+}
+
 fn copy_paths(
     roots: &Roots,
     list: &[RootPath],
     exclude: &[String],
     flatpak: Option<&str>,
     gdir: &Path,
+    room: &Room,
 ) -> Result<()> {
     for p in list {
-        let Some(start) = roots.resolve(p, flatpak) else {
+        let (Some(start), Some(root)) = (roots.resolve(p, flatpak), roots.base(p.root, flatpak))
+        else {
             continue;
         };
         let found = paths::walk(&start, &p.rel, exclude)?;
+        // Before gigabytes are copied for nothing.
+        room.check(&format!("{}/hub/x", format::ITEMS), &found)?;
+        let single = std::fs::symlink_metadata(&start).is_ok_and(|m| m.is_file());
         let base = gdir.join(p.archive_dir());
         for f in found {
             // A single file is stored under its own name next to the folder
             // of its parent.
-            let target = if std::fs::symlink_metadata(&start).is_ok_and(|m| m.is_file()) {
-                base.clone()
+            let (target, rel) = if single {
+                (base.clone(), p.rel.clone())
             } else {
-                base.join(&f.rel)
+                let rel = [p.rel.as_str(), f.rel.as_str()];
+                (
+                    base.join(&f.rel),
+                    rel.join("/").trim_start_matches('/').to_string(),
+                )
             };
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(BackupError::io)?;
             }
-            std::fs::copy(&f.path, &target).map_err(BackupError::io)?;
+            paths::copy_from(&root, &rel, &target)?;
         }
     }
     Ok(())
@@ -1226,12 +1311,51 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&w.dir).unwrap();
     }
 
+    /// A file the archive cannot store costs its group, not the backup.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_does_not_fit_fails_alone() {
+        let w = World::new("nofit");
+        w.link.writes.lock().unwrap().insert(
+            "push-to-mute".into(),
+            vec![("settings/a\\b".into(), b"{}".to_vec())],
+        );
+        let ctx = w.ctx();
+        let c = candidates(&ctx).await;
+        let sel = default_selection(&c);
+        let staging = w.dir.join("staging");
+        let items = collect(&ctx, c, &sel, &staging).await.unwrap();
+        let ptm = items.iter().find(|i| i.key == "tool.push-to-mute").unwrap();
+        assert!(ptm.group("settings").unwrap().error.is_some());
+        assert!(!staging.join("items/tool.push-to-mute/settings").exists());
+        assert!(items[0].groups.iter().all(|g| g.error.is_none()));
+        std::fs::remove_dir_all(&w.dir).unwrap();
+
+        let room = Room::new(super::super::archive::Limits {
+            total: 100,
+            file: 60,
+            entries: 12,
+        });
+        let f = |bytes| paths::Found {
+            rel: "f".into(),
+            path: Default::default(),
+            bytes,
+        };
+        let check = |files: &[paths::Found]| room.check("items/hub/x", files).is_ok();
+        assert!(check(&[f(60), f(40)]));
+        assert!(!check(&[f(61)]), "one file");
+        assert!(!check(&[f(60), f(41)]), "together");
+        assert!(!check(&[f(1), f(1), f(1)]), "count");
+    }
+
     #[tokio::test]
     async fn invalid_describe_answers_are_errors() {
         for bad in [
             json!({}),
             json!({"groups":[{"id":"../x"}]}),
             json!({"groups":[{"id":"a"},{"id":"a"}]}),
+            json!({"groups":[{"id":"hub-settings"}]}),
+            json!({"groups":[{"id":"custom-1"}]}),
             json!({"groups": (0..40).map(|i| json!({"id": format!("g{i}")})).collect::<Vec<_>>()}),
         ] {
             assert_eq!(

@@ -95,7 +95,9 @@ impl BackupSettings {
         }
         self.custom.retain(|k, v| {
             v.retain(|p| {
-                super::paths::RootPath::parse(p).is_some_and(|r| r.root == super::paths::Root::Home)
+                super::paths::RootPath::parse(p).is_some_and(|r| {
+                    r.root == super::paths::Root::Home && super::restore::custom_folder_ok(&r.rel)
+                })
             });
             super::format::valid_key(k) && !v.is_empty()
         });
@@ -334,7 +336,9 @@ pub fn thin(names: &[String], now: NaiveDateTime, host: &str) -> Vec<String> {
     let mut delete = vec![];
     for n in names {
         match parse_name(n) {
-            Some((t, FileKind::Auto, h)) if h == host => auto.push((t, n)),
+            // One from the future is not a backup of this computer; it would
+            // take the place of a real one.
+            Some((t, FileKind::Auto, h)) if h == host && t <= now => auto.push((t, n)),
             Some((t, FileKind::BeforeRestore, h)) if h == host && now - t > Days::days(30) => {
                 delete.push(n.clone())
             }
@@ -372,7 +376,9 @@ pub fn thin_folder(folder: &Path, now: NaiveDateTime, host: &str) -> Result<Vec<
     let mut names = vec![];
     for e in std::fs::read_dir(folder).map_err(BackupError::io)? {
         let e = e.map_err(BackupError::io)?;
-        if e.file_type().map_err(BackupError::io)?.is_file()
+        if e.metadata()
+            .map_err(BackupError::io)
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
             && let Some(n) = e.file_name().to_str()
         {
             names.push(n.to_string());
@@ -408,7 +414,7 @@ mod tests {
     fn settings_fall_back_and_merge() {
         let dir = temp("bk-settings");
         let p = dir.join("backup.json");
-        std::fs::write(&p, r#"{"time":"25:00","weekday":9,"folder":"relative","frequency":"weekly","custom":{"app.desktop.steam.desktop":["{home}/Games","{config}/x","/etc"],"bad key":["{home}/a"]}}"#).unwrap();
+        std::fs::write(&p, r#"{"time":"25:00","weekday":9,"folder":"relative","frequency":"weekly","custom":{"app.desktop.steam.desktop":["{home}/Games","{config}/x","/etc","{home}","{home}/.ssh","{home}/a/.gnupg"],"bad key":["{home}/a"]}}"#).unwrap();
         let s = BackupSettings::load(&p);
         assert_eq!(s.time, "20:00");
         assert_eq!(s.weekday, 7);
@@ -617,6 +623,24 @@ mod tests {
             .map(|(t, _)| (t.year(), t.month()))
             .collect();
         assert_eq!(months.len(), 6);
+    }
+
+    /// Files with a date to come, or empty ones, take no place of a backup.
+    #[test]
+    fn planted_files_do_not_push_out_backups() {
+        let dir = temp("bk-thin-planted");
+        let now = at("2026-12-06 21:00").naive_local();
+        let real = file_name(at("2026-12-06 20:00"), "pc", FileKind::Auto);
+        std::fs::write(dir.join(&real), b"x").unwrap();
+        for m in 1..=8 {
+            let n = file_name(at(&format!("2027-{m:02}-03 10:00")), "pc", FileKind::Auto);
+            std::fs::write(dir.join(n), b"x").unwrap();
+        }
+        let empty = file_name(at("2026-12-06 20:30"), "pc", FileKind::Auto);
+        std::fs::write(dir.join(empty), b"").unwrap();
+        assert!(thin_folder(&dir, now, "pc").unwrap().is_empty());
+        assert!(dir.join(real).is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

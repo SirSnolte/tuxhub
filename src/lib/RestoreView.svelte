@@ -210,6 +210,9 @@
         {t("restore.from", { host: preview.source_host, os: preview.source_os === "windows" ? "Windows" : "Linux", date, version: preview.hub })}
       </p>
       <p class="small">{t("restore.choose")}</p>
+      {#if items.some((i) => i.groups.some((g) => g.badges?.includes("can-start-programs")))}
+        <wa-callout variant="warning" size="small">{t("restore.canStart")}</wa-callout>
+      {/if}
       <BackupTree {items} bind:choice {found} sizes={true} onfind={startFind} />
     </wa-card>
     <div class="footer">

@@ -454,6 +454,35 @@ fn check_group(g: Group, dir: &Path) -> Result<(Staged, String), Failure> {
     Ok((staged, os))
 }
 
+/// Switches off the automations that run a file: it was made for the other
+/// system.
+fn switch_off_scripts(automations: &mut Staged) {
+    fn runs_file(v: &Value) -> bool {
+        match v {
+            Value::Object(o) => {
+                o.get("type").is_some_and(|t| t == "run_file") || o.values().any(runs_file)
+            }
+            Value::Array(a) => a.iter().any(runs_file),
+            _ => false,
+        }
+    }
+    let Staged::Bytes(bytes) = automations else {
+        return;
+    };
+    let Some(mut doc) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| Document::parse_strict(s).ok())
+    else {
+        return;
+    };
+    for item in doc.items.iter_mut() {
+        if item.values().any(runs_file) {
+            item.insert("enabled".into(), json!(false));
+        }
+    }
+    *bytes = doc.to_bytes();
+}
+
 /// Checks `scripts/<automation-id>/<file>`: only folders with valid ids
 /// that hold regular files of at most [`MAX_SCRIPT_BYTES`].
 fn check_scripts(dir: &Path) -> Option<Vec<(String, String, PathBuf)>> {
@@ -606,9 +635,15 @@ pub fn import(roots: &Roots, params: &Value) -> Result<Value, Failure> {
         from_os.get_or_insert(os);
         staged.push((*g, s));
     }
+    let other_os = from_os.as_deref().is_some_and(|o| o != platform::OS);
+    if other_os {
+        for (_, s) in staged.iter_mut().filter(|(g, _)| *g == Group::Automations) {
+            switch_off_scripts(s);
+        }
+    }
     apply(roots, &staged).map_err(|e| Failure::from(format!("backup.write-failed: {e}")))?;
     let mut warnings = Vec::new();
-    if groups.contains(&Group::Scripts) && from_os.as_deref().is_some_and(|o| o != platform::OS) {
+    if groups.contains(&Group::Scripts) && other_os {
         warnings.push("systems.scripts-other-os");
     }
     Ok(json!({

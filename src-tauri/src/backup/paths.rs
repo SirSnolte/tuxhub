@@ -281,58 +281,132 @@ pub fn write_data_below(base: &Path, rel: &str, src: &Path) -> Result<()> {
     write(base, rel, src, false)
 }
 
+/// The path through which the system reaches an open file or folder itself,
+/// whatever its name points to by now.
+#[cfg(target_os = "linux")]
+fn by_handle(f: &std::fs::File) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    format!("/proc/self/fd/{}", f.as_raw_fd()).into()
+}
+
+/// Opens `path` and makes sure that this very file was reached without a
+/// symbolic link. Checking the name before is not enough: a sandboxed app
+/// owns its folder and can put a link there in between.
+fn open_exact(path: &Path) -> Result<std::fs::File> {
+    let f = std::fs::File::open(path).map_err(BackupError::io)?;
+    #[cfg(target_os = "linux")]
+    if std::fs::read_link(by_handle(&f)).map_err(BackupError::io)? != path {
+        return Err(BackupError::new(
+            "backup.unsafe-path",
+            format!("{} is or was a link", path.display()),
+        ));
+    }
+    Ok(f)
+}
+
+/// Copies the regular file `rel` below `base` to the new file `target`.
+pub fn copy_from(base: &Path, rel: &str, target: &Path) -> Result<()> {
+    let base = std::fs::canonicalize(base).map_err(BackupError::io)?;
+    let mut from = open_exact(&base.join(rel))?;
+    let meta = from.metadata().map_err(BackupError::io)?;
+    if !meta.is_file() {
+        return Err(BackupError::new(
+            "backup.unsafe-path",
+            format!("{rel} is not a regular file"),
+        ));
+    }
+    let mut to = std::fs::File::create_new(target).map_err(BackupError::io)?;
+    std::io::copy(&mut from, &mut to).map_err(BackupError::io)?;
+    to.set_permissions(meta.permissions())
+        .map_err(BackupError::io)
+}
+
+/// The folder `dirs` below `base`, created where missing. On Linux the
+/// returned path belongs to the open folder in the second value, so nobody
+/// can put another one in its place while that is open.
+fn enter(base: &Path, dirs: &[&str]) -> Result<(PathBuf, Option<std::fs::File>)> {
+    let step = |dir: &Path| match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() => Ok(()),
+        Ok(_) => Err(BackupError::new(
+            "backup.unsafe-path",
+            format!("{} is not a folder", dir.display()),
+        )),
+        Err(_) => std::fs::create_dir(dir).map_err(BackupError::io),
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let mut real = std::fs::canonicalize(base).map_err(BackupError::io)?;
+        let mut dir = open_exact(&real)?;
+        for d in dirs {
+            step(&by_handle(&dir).join(d)).map_err(|mut e| {
+                if e.code == "backup.unsafe-path" {
+                    e.message = format!("{} is not a folder", real.join(d).display());
+                }
+                e
+            })?;
+            real.push(d);
+            dir = open_exact(&real)?;
+        }
+        Ok((by_handle(&dir), Some(dir)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut dir = base.to_path_buf();
+        for d in dirs {
+            dir.push(d);
+            step(&dir)?;
+        }
+        Ok((dir, None))
+    }
+}
+
 fn write(base: &Path, rel: &str, src: &Path, executable: bool) -> Result<()> {
     if rel.is_empty() || !safe_rel(rel) {
         return Err(BackupError::new("backup.unsafe-path", "unsafe path"));
     }
     let parts: Vec<&str> = rel.split('/').collect();
     let (name, dirs) = parts.split_last().expect("not empty");
-    let mut dir = base.to_path_buf();
-    if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+    if std::fs::symlink_metadata(base).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(BackupError::new(
             "backup.unsafe-path",
             "the target folder is a link",
         ));
     }
-    std::fs::create_dir_all(&dir).map_err(BackupError::io)?;
-    for d in dirs {
-        dir.push(d);
-        match std::fs::symlink_metadata(&dir) {
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => {
-                return Err(BackupError::new(
-                    "backup.unsafe-path",
-                    format!("{} is not a folder", dir.display()),
-                ));
-            }
-            Err(_) => std::fs::create_dir(&dir).map_err(BackupError::io)?,
-        }
-    }
+    std::fs::create_dir_all(base).map_err(BackupError::io)?;
+    let (dir, _open) = enter(base, dirs)?;
     let target = dir.join(name);
     if std::fs::symlink_metadata(&target).is_ok_and(|m| !m.is_file()) {
         return Err(BackupError::new(
             "backup.unsafe-path",
-            format!("{} is not a regular file", target.display()),
+            format!("{} is not a regular file", base.join(rel).display()),
         ));
     }
     let tmp = dir.join(format!(".{name}.tuxhub-restore"));
     let _ = std::fs::remove_file(&tmp);
-    std::fs::copy(src, &tmp).map_err(BackupError::io)?;
+    let mut from = std::fs::File::open(src).map_err(BackupError::io)?;
+    // Only a new file: a link that appeared here is not followed.
+    let mut to = std::fs::File::create_new(&tmp).map_err(BackupError::io)?;
     // A file that is there keeps its permissions; a new one has the
     // source's (as it was backed up).
-    if let Ok(m) = std::fs::metadata(&target) {
-        std::fs::set_permissions(&tmp, m.permissions()).map_err(BackupError::io)?;
+    let old = std::fs::symlink_metadata(&target)
+        .ok()
+        .filter(|m| m.is_file());
+    let mode = match old {
+        Some(m) => m,
+        None => from.metadata().map_err(BackupError::io)?,
     }
+    .permissions();
     #[cfg(unix)]
-    if !executable {
+    let mode = {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&tmp).map_err(BackupError::io)?;
-        let mode = mode.permissions().mode() & 0o666;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))
-            .map_err(BackupError::io)?;
-    }
+        let mask = if executable { 0o777 } else { 0o666 };
+        std::fs::Permissions::from_mode(mode.mode() & mask)
+    };
     #[cfg(not(unix))]
     let _ = executable;
+    std::io::copy(&mut from, &mut to).map_err(BackupError::io)?;
+    to.set_permissions(mode).map_err(BackupError::io)?;
+    drop(to);
     std::fs::rename(&tmp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         BackupError::io(e)
@@ -521,6 +595,43 @@ mod tests {
         write_below(&base, "old.conf", &src).unwrap();
         assert_eq!(mode(&old), 0o640);
         assert_eq!(std::fs::read(&old).unwrap(), b"x");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a sandboxed app may do between the check and the copy: any part
+    /// of the way is a link by then.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn links_on_the_way_are_noticed_when_opening() {
+        let dir = temp("swap");
+        let (base, out) = (dir.join("base"), dir.join("out"));
+        std::fs::create_dir_all(base.join("real")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(base.join("real/f"), b"mine").unwrap();
+        std::fs::write(out.join("f"), b"secret").unwrap();
+        std::os::unix::fs::symlink(&out, base.join("dir")).unwrap();
+        std::os::unix::fs::symlink(out.join("f"), base.join("file")).unwrap();
+        let target = dir.join("copy");
+        for rel in ["dir/f", "file"] {
+            let e = copy_from(&base, rel, &target).unwrap_err();
+            assert_eq!(e.code, "backup.unsafe-path", "{rel}");
+            assert!(!target.exists());
+        }
+        copy_from(&base, "real/f", &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+
+        // The folder is swapped after it was entered: the write stays in it.
+        let (path, _open) = enter(&base, &["real"]).unwrap();
+        std::fs::rename(base.join("real"), base.join("old")).unwrap();
+        std::os::unix::fs::symlink(&out, base.join("real")).unwrap();
+        std::fs::write(path.join("f"), b"new").unwrap();
+        assert_eq!(std::fs::read(out.join("f")).unwrap(), b"secret");
+        assert_eq!(std::fs::read(base.join("old/f")).unwrap(), b"new");
+
+        // A home folder behind a link of the system is fine.
+        std::os::unix::fs::symlink(&dir, dir.join("home")).unwrap();
+        write_below(&dir.join("home/base"), "a/b", &target).unwrap();
+        assert_eq!(std::fs::read(base.join("a/b")).unwrap(), b"mine");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

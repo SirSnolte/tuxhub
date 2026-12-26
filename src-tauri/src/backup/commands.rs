@@ -434,13 +434,14 @@ pub async fn backup_open(
         manifest: opened.manifest,
         bad: opened.bad,
     };
-    let (_, app_map) = registries().await;
+    let (registry, app_map) = registries().await;
     let facts = facts(&hub, &session.manifest, &app_map).await;
     let preview = restore::preview(
         &session,
         Platform::current(),
         &app_map,
         &facts,
+        &registry,
         locale_of(&locale),
     );
     *open = Some(Open {
@@ -525,6 +526,7 @@ impl Host for HubHost<'_> {
         let inst = tools::load_all(&self.hub.tools_dir)
             .into_iter()
             .find(|t| collect::item_key(t).as_deref() == Some(item.key.as_str()));
+        let flatpak = item.install.linux.as_ref().and_then(|l| l.flatpak.clone());
         let programs = self.hub.programs.clone();
         let tools_dir = self.hub.tools_dir.clone();
         async move {
@@ -535,7 +537,11 @@ impl Host for HubHost<'_> {
                     }
                     _ => tools::app_running(&tools_dir, &inst),
                 },
-                None => false,
+                // Not in tuxhub, but it may be here and run all the same.
+                None => match flatpak {
+                    Some(id) => tools::flatpak_running(&programs, &id).await == Some(true),
+                    None => false,
+                },
             }
         }
     }
@@ -666,8 +672,9 @@ fn start_job(app: &AppHandle) -> Result<()> {
 }
 
 /// Restores the chosen items and groups. First a backup of the current
-/// state is taken with the same password (`…-before-restore`), so the
-/// restore can be undone. The run goes on in the background and reports
+/// state is taken (`…-before-restore`), so the restore can be undone. It has
+/// this computer's backup password; only without one that of the opened
+/// file, which its author knows as well. The run goes on in the background and reports
 /// `backup-progress` and `backup-restore-finished`.
 #[tauri::command]
 pub async fn backup_restore(
@@ -701,7 +708,8 @@ pub async fn backup_restore(
             Some(s) => restore::undo_files(s, &selection, &hub.backup.roots()?, &registry)?,
             None => vec![],
         };
-        (o.password.clone(), folder, undo)
+        let password = self::password(&hub, None).unwrap_or_else(|_| o.password.clone());
+        (password, folder, undo)
     };
     // The undo: a backup of everything as it is now.
     run_create(

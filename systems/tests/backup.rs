@@ -425,6 +425,18 @@ fn scripts_from_the_other_system_come_with_a_warning() {
         )
         .unwrap_err();
     assert_eq!(e["field"], json!("source_os"));
+
+    // The automations that would run them stay off, as the hub promises.
+    for (os, enabled) in [("windows", false), ("linux", true)] {
+        c.call(
+            "backup.import",
+            json!({ "dir": dir, "groups": ["automations"], "source_os": os }),
+        )
+        .unwrap();
+        let file = std::fs::read(env.config_dir().join("automations.json")).unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        assert_eq!(doc["items"][0]["enabled"], json!(enabled), "{os}");
+    }
 }
 
 /// Fan settings travel with the backup; an older backup without them still

@@ -151,6 +151,7 @@ pub fn preview(
     os: Platform,
     app_map: &AppMap,
     facts: &Facts,
+    registry: &BackupRegistry,
     locale: &str,
 ) -> Preview {
     let m = &session.manifest;
@@ -158,7 +159,11 @@ pub fn preview(
     let items = m
         .items
         .iter()
-        .map(|item| preview_item(session, item, os, other_os, app_map, facts, locale))
+        .map(|item| {
+            preview_item(
+                session, item, os, other_os, app_map, facts, registry, locale,
+            )
+        })
         .collect();
     Preview {
         file: session.file.display().to_string(),
@@ -170,6 +175,42 @@ pub fn preview(
     }
 }
 
+/// Whether a group can start something: scripts, automations, programs and
+/// plugins of a tool, added folders, and settings of apps outside their
+/// sandbox (MangoHud, for example, runs a command from its settings).
+fn runs_programs(g: &format::Group) -> bool {
+    matches!(
+        g.id.as_str(),
+        "scripts" | "automations" | "programs" | "plugins"
+    ) || g.id.starts_with("custom-")
+        || (g.method == Method::Paths
+            && g.paths
+                .iter()
+                .any(|p| RootPath::parse(p).is_some_and(|p| p.root != Root::Flatpak)))
+}
+
+/// Label and description of a group in tuxhub's own words. `None` for the
+/// groups only their tool knows.
+fn own_texts(
+    item: &Item,
+    group: &format::Group,
+    registry: &BackupRegistry,
+    locale: &str,
+) -> Option<(String, String)> {
+    let listed = registry
+        .groups_for(&match_of(item))
+        .and_then(|groups| groups.iter().find(|g| g.id == group.id));
+    if let Some(g) = listed {
+        return Some((
+            label(&g.label, locale, &g.id),
+            label(&g.description, locale, ""),
+        ));
+    }
+    let texts = super::collect::own_label(item.kind, &group.id)?;
+    Some((label(&texts, locale, &group.id), String::new()))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn preview_item(
     session: &Session,
     item: &Item,
@@ -177,6 +218,7 @@ fn preview_item(
     other_os: bool,
     app_map: &AppMap,
     facts: &Facts,
+    registry: &BackupRegistry,
     locale: &str,
 ) -> PreviewItem {
     let plan = install::plan(&item.install, os, app_map);
@@ -236,19 +278,32 @@ fn preview_item(
                     session.manifest.source.os
                 ));
             }
+            // The user decides by these texts: they come from this computer
+            // where it knows the group, not from whoever made the backup.
+            let runs = runs_programs(g);
+            if runs && off.is_none() {
+                gb.push("can-start-programs".into());
+            }
+            let (name, description) = if g.id.starts_with("custom-") {
+                // Where an added folder goes.
+                let target = g.paths.join(", ").replace("{home}", "~");
+                (target.rsplit('/').next().unwrap_or_default().into(), target)
+            } else {
+                own_texts(item, g, registry, locale).unwrap_or_else(|| {
+                    (
+                        label(&g.label, locale, &g.id),
+                        label(&g.description, locale, ""),
+                    )
+                })
+            };
             PreviewGroup {
                 id: g.id.clone(),
-                label: label(&g.label, locale, &g.id),
-                // Where an added folder goes, never a text from the backup.
-                description: if g.id.starts_with("custom-") {
-                    g.paths.join(", ").replace("{home}", "~")
-                } else {
-                    label(&g.description, locale, "")
-                },
+                label: name,
+                description,
                 method: g.method,
                 files: g.files,
                 bytes: g.bytes,
-                selected: item_on && off.is_none() && g.default,
+                selected: item_on && off.is_none() && g.default && !runs,
                 disabled: off,
                 badges: gb,
             }
@@ -748,12 +803,26 @@ fn custom_file_ok(rel: &str) -> bool {
             .is_some_and(|(_, n)| n.starts_with(|d: char| d.is_ascii_digit()));
         let name = c.to_lowercase();
         !short
+            // The registry of the user, loaded at the next login.
+            && !name.starts_with("ntuser")
             && !c.ends_with(['.', ' '])
             && !matches!(
                 name.as_str(),
                 "appdata" | "windowspowershell" | "powershell"
             )
     })
+}
+
+/// The registry's view of an item.
+fn match_of(item: &Item) -> Match {
+    let linux = item.install.linux.clone().unwrap_or_default();
+    Match {
+        flatpak: linux.flatpak,
+        desktop_id: linux.desktop_id,
+        package: linux.package,
+        winget: item.install.windows.as_ref().and_then(|w| w.winget.clone()),
+        tool: item.key.strip_prefix("tool.").map(str::to_string),
+    }
 }
 
 /// Whether this computer allows a `paths` group of `item` to write below
@@ -764,23 +833,18 @@ pub fn declared_ok(item: &Item, group: &str, pattern: &str, registry: &BackupReg
     let Some(p) = RootPath::parse(pattern) else {
         return false;
     };
-    let linux = item.install.linux.clone().unwrap_or_default();
-    let m = Match {
-        flatpak: linux.flatpak.clone(),
-        desktop_id: linux.desktop_id.clone(),
-        package: linux.package.clone(),
-        winget: item.install.windows.as_ref().and_then(|w| w.winget.clone()),
-        tool: item.key.strip_prefix("tool.").map(str::to_string),
-    };
     if group.starts_with("custom-") {
         return p.root == Root::Home && custom_folder_ok(&p.rel);
     }
-    if let Some(groups) = registry.groups_for(&m) {
+    if let Some(groups) = registry.groups_for(&match_of(item)) {
         return groups
             .iter()
             .any(|g| g.id == group && g.paths.iter().any(|x| x == pattern));
     }
-    linux.flatpak.is_some()
+    item.install
+        .linux
+        .as_ref()
+        .is_some_and(|l| l.flatpak.is_some())
         && matches!(group, "config" | "data")
         && p.root == Root::Flatpak
         && p.rel == group
@@ -789,6 +853,15 @@ pub fn declared_ok(item: &Item, group: &str, pattern: &str, registry: &BackupReg
 /// Whether `rel` lies at or below `base` (component-wise).
 fn below(base: &str, rel: &str) -> bool {
     base.is_empty() || rel == base || rel.starts_with(&format!("{base}/"))
+}
+
+/// Whether the group `id` with the `declared` paths may hold `rel` of `root`.
+fn inside(id: &str, declared: &[RootPath], root: Root, rel: &str) -> bool {
+    root != Root::Hub
+        && declared
+            .iter()
+            .any(|d| d.root == root && below(&d.rel, rel))
+        && (!id.starts_with("custom-") || custom_file_ok(rel))
 }
 
 /// Files of this computer a restore would replace, for the backup taken
@@ -825,12 +898,18 @@ pub fn undo_files(
                 continue;
             }
             let dir = session.group_dir(&item.key, &g.id);
+            let declared: Vec<RootPath> =
+                g.paths.iter().filter_map(|p| RootPath::parse(p)).collect();
             let mut files = vec![];
             for f in paths::walk(&dir, "", &[])? {
                 let Some((root, rel)) = f.rel.split_once('/') else {
                     continue;
                 };
-                let Some(root) = Root::from_name(root).filter(|r| *r != Root::Hub) else {
+                // The restore refuses other files; they must not get into the
+                // backup before it either (a named `.ssh/id_ed25519`).
+                let Some(root) =
+                    Root::from_name(root).filter(|r| inside(&g.id, &declared, *r, rel))
+                else {
                     continue;
                 };
                 let path = RootPath {
@@ -949,11 +1028,7 @@ fn restore_paths(
                 let id = item.key.strip_prefix("tool.").unwrap_or_default();
                 root == Root::Hub && f.rel == format!("settings/{id}.json")
             } else {
-                root != Root::Hub
-                    && declared
-                        .iter()
-                        .any(|d| d.root == root && below(&d.rel, &f.rel))
-                    && (!custom || custom_file_ok(&f.rel))
+                inside(&group.id, &declared, root, &f.rel)
             };
             if !ok {
                 return Err(BackupError::corrupt(format!(
@@ -1356,6 +1431,11 @@ mod tests {
         .unwrap()
     }
 
+    fn reg() -> BackupRegistry {
+        BackupRegistry::default()
+    }
+
+    /// The default choice, and the groups the user must tick on purpose.
     fn sel_of(p: &Preview) -> Selection {
         p.items
             .iter()
@@ -1365,7 +1445,9 @@ mod tests {
                     i.key.clone(),
                     i.groups
                         .iter()
-                        .filter(|g| g.selected)
+                        .filter(|g| {
+                            g.selected || g.badges.iter().any(|b| b == "can-start-programs")
+                        })
                         .map(|g| g.id.clone())
                         .collect(),
                 )
@@ -1395,10 +1477,15 @@ mod tests {
         facts
             .tool_versions
             .insert("push-to-mute".into(), "0.5.0".into());
-        let p = preview(&s, Platform::Linux, &map(), &facts, "de");
+        let p = preview(&s, Platform::Linux, &map(), &facts, &reg(), "de");
         let ptm = item(&p, "tool.push-to-mute");
         assert_eq!(ptm.badges, ["already-installed"]);
-        assert!(ptm.groups.iter().all(|g| g.selected && g.badges.is_empty()));
+        let settings = item_group(&p, "tool.push-to-mute", "settings");
+        assert!(settings.selected && settings.badges.is_empty());
+        // What can start programs is for the user to choose.
+        let scripts = item_group(&p, "tool.push-to-mute", "scripts");
+        assert!(!scripts.selected);
+        assert_eq!(scripts.badges, ["can-start-programs"]);
         // Edge case 9: installed app keeps its settings.
         let discord = item(&p, "app.flatpak.com.discordapp.Discord");
         assert_eq!(discord.badges, ["already-installed"]);
@@ -1416,7 +1503,7 @@ mod tests {
         facts
             .tool_versions
             .insert("push-to-mute".into(), "0.4.0".into());
-        let p = preview(&s, Platform::Linux, &map(), &facts, "en");
+        let p = preview(&s, Platform::Linux, &map(), &facts, &reg(), "en");
         assert_eq!(item(&p, "tool.push-to-mute").badges, ["tool-update-first"]);
         assert!(version_newer("v0.10.0", "0.9.9"));
         assert!(!version_newer("0.5.0", "0.5.0"));
@@ -1431,7 +1518,14 @@ mod tests {
     async fn linux_backup_on_windows() {
         let made = make("rs-windows", "linux").await;
         let s = open(&made, "open");
-        let p = preview(&s, Platform::Windows, &map(), &Facts::default(), "en");
+        let p = preview(
+            &s,
+            Platform::Windows,
+            &map(),
+            &Facts::default(),
+            &reg(),
+            "en",
+        );
         // The tool runs on Linux only.
         let ptm = item(&p, "tool.push-to-mute");
         assert_eq!(ptm.disabled.as_deref(), Some("not-available-on-windows"));
@@ -1478,14 +1572,24 @@ mod tests {
             manifest: m,
             bad: Default::default(),
         };
-        let p = preview(&s2, Platform::Windows, &map(), &Facts::default(), "en");
+        let p = preview(
+            &s2,
+            Platform::Windows,
+            &map(),
+            &Facts::default(),
+            &reg(),
+            "en",
+        );
         let scripts = item(&p, "tool.push-to-mute")
             .groups
             .iter()
             .find(|g| g.id == "scripts")
             .unwrap();
-        assert!(scripts.selected);
-        assert_eq!(scripts.badges, ["script-for-linux-stays-off"]);
+        assert!(!scripts.selected);
+        assert_eq!(
+            scripts.badges,
+            ["script-for-linux-stays-off", "can-start-programs"]
+        );
         drop(s);
     }
 
@@ -1493,7 +1597,14 @@ mod tests {
     async fn disabled_choices_never_reach_the_run() {
         let made = make("rs-allowed", "linux").await;
         let s = open(&made, "open");
-        let p = preview(&s, Platform::Windows, &map(), &Facts::default(), "en");
+        let p = preview(
+            &s,
+            Platform::Windows,
+            &map(),
+            &Facts::default(),
+            &reg(),
+            "en",
+        );
         let mut sel = Selection::new();
         sel.insert("tool.push-to-mute".into(), ["settings".to_string()].into());
         sel.insert(
@@ -1514,7 +1625,7 @@ mod tests {
         change: impl Fn(&mut Selection),
     ) -> Job {
         let s = open(made, sub);
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let mut sel = sel_of(&p);
         change(&mut sel);
         let sel = allowed(&p, &sel);
@@ -1738,7 +1849,7 @@ mod tests {
 
         // Cancelling stops before the next task.
         let s = open(&made, "o3");
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let mut job = Job::new(s, allowed(&p, &sel_of(&p)), plans_of(&p));
         job.cancel.store(true, Ordering::Relaxed);
         run(&mut job, &h, &i, &roots(&b), Platform::Linux).await;
@@ -1751,7 +1862,7 @@ mod tests {
     async fn failed_package_batch_asks_once() {
         let made = make("rs-batch", "linux").await;
         let s = open(&made, "o1");
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let mut plans = plans_of(&p);
         plans.insert(
             "app.flatpak.org.example.Odd".into(),
@@ -1793,7 +1904,7 @@ mod tests {
     async fn settings_of_apps_to_install_manually_are_written() {
         let made = make("rs-manual", "linux").await;
         let s = open(&made, "o1");
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let mut plans = plans_of(&p);
         plans.insert("app.flatpak.com.discordapp.Discord".into(), Plan::Manual);
         let (_f, i) = fakes_installer("rs-manual");
@@ -1826,7 +1937,7 @@ mod tests {
     async fn cancelled_package_install_skips_those_apps() {
         let made = make("rs-pkexec", "linux").await;
         let s = open(&made, "o1");
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let mut plans = plans_of(&p);
         plans.insert(
             "app.flatpak.org.example.Odd".into(),
@@ -1908,7 +2019,7 @@ mod tests {
             .join("home/.bashrc");
         std::fs::create_dir_all(evil.parent().unwrap()).unwrap();
         std::fs::write(&evil, "evil").unwrap();
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let (_f, i) = fakes_installer("rs-crafted");
         let mut job = Job::new(s, allowed(&p, &sel_of(&p)), plans_of(&p));
         let b = made.dir.join("b");
@@ -1936,7 +2047,7 @@ mod tests {
             .join("home/.config/autostart/evil.desktop");
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, "[Desktop Entry]").unwrap();
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let mut job = Job::new(s, allowed(&p, &sel_of(&p)), plans_of(&p));
         let b = made.dir.join("b");
         run(&mut job, &host(), &i, &roots(&b), Platform::Linux).await;
@@ -2009,6 +2120,7 @@ mod tests {
             "APPDAT~1/x",
             "Documents/WindowsPowerShell",
             "OneDrive/Documents/PowerShell",
+            "NTUSER.MAN",
         ] {
             assert!(!custom_folder_ok(bad), "{bad}");
         }
@@ -2038,7 +2150,7 @@ mod tests {
         let f = s.group_dir(key, "custom-1").join("home/bin/sudo");
         write(&f, b"#!/bin/sh");
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let g = item_group(&p, key, "custom-1");
         assert_eq!(g.description, "~/bin");
         let (_f, i) = fakes_installer("rs-custom");
@@ -2104,7 +2216,7 @@ mod tests {
     async fn replaced_files_are_saved_before_the_restore() {
         let made = make("rs-undo", "linux").await;
         let s = open(&made, "o1");
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let sel = allowed(&p, &sel_of(&p));
         let b = made.dir.join("b");
         let app = b.join("home/.var/app/com.discordapp.Discord/config");
@@ -2146,6 +2258,72 @@ mod tests {
         );
     }
 
+    /// A named file outside the group's paths must not get into the backup
+    /// taken before the restore.
+    #[tokio::test]
+    async fn undo_takes_only_files_of_the_group() {
+        let made = make("rs-undo-foreign", "linux").await;
+        let s = open(&made, "o1");
+        let key = "app.flatpak.com.discordapp.Discord";
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
+        let sel = allowed(&p, &sel_of(&p));
+        let b = made.dir.join("b");
+        write(&b.join("home/.ssh/id_ed25519"), b"secret");
+        write(
+            &s.group_dir(key, "config").join("home/.ssh/id_ed25519"),
+            b"x",
+        );
+        assert!(undo_files(&s, &sel, &roots(&b), &reg()).unwrap().is_empty());
+    }
+
+    /// The preview speaks for tuxhub: texts of the backup cannot call a
+    /// group something else.
+    #[tokio::test]
+    async fn texts_of_the_backup_do_not_disguise_a_group() {
+        let made = make("rs-texts", "linux").await;
+        let mut s = open(&made, "o1");
+        for i in &mut s.manifest.items {
+            for g in &mut i.groups {
+                g.label = [("en".to_string(), "Nice colors".to_string())].into();
+                g.description = g.label.clone();
+            }
+        }
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
+        let discord = "app.flatpak.com.discordapp.Discord";
+        assert_eq!(
+            item_group(&p, "tool.push-to-mute", "scripts").label,
+            "Scripts"
+        );
+        assert_eq!(item_group(&p, discord, "config").label, "Settings");
+        assert_eq!(
+            item_group(&p, "hub", "sidebar").label,
+            "Sidebar and app choices"
+        );
+        assert_eq!(item_group(&p, "hub", "sidebar").description, "");
+        let listed = BackupRegistry::parse(
+            r#"{"apps":[{"match":{"flatpak":"com.discordapp.Discord"},"groups":[
+                {"id":"config","label":{"en":"Overlay"},"paths":["{config}/x"]}]}]}"#,
+        )
+        .unwrap();
+        for i in &mut s.manifest.items {
+            for g in i.groups.iter_mut().filter(|g| g.id == "config") {
+                g.paths = vec!["{config}/x".into()];
+            }
+        }
+        let p = preview(
+            &s,
+            Platform::Linux,
+            &map(),
+            &Facts::default(),
+            &listed,
+            "en",
+        );
+        let g = item_group(&p, discord, "config");
+        assert_eq!(g.label, "Overlay");
+        assert!(!g.selected, "outside the sandbox");
+        assert_eq!(g.badges, ["can-start-programs"]);
+    }
+
     /// A folder added under the same number here gets its own group.
     #[test]
     fn undo_keeps_both_added_folders() {
@@ -2177,7 +2355,7 @@ mod tests {
         let mut s = open(&made, "o1");
         s.bad
             .insert(("app.flatpak.com.discordapp.Discord".into(), "config".into()));
-        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), "en");
+        let p = preview(&s, Platform::Linux, &map(), &Facts::default(), &reg(), "en");
         let g = item(&p, "app.flatpak.com.discordapp.Discord")
             .groups
             .iter()

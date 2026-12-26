@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   initialChoice,
+  installTarget,
   itemState,
   toggleItem,
   toggleGroup,
@@ -29,6 +30,13 @@ const tool = {
     { id: "history", label: "History", selected: false, bytes: 5000, files: 1 },
   ],
 };
+test("the real target of an item is shown", () => {
+  assert.equal(installTarget({ kind: "flatpak", id: "a.B", remote: "x", system: true }), "a.B · x · system");
+  assert.equal(installTarget({ kind: "package", name: "foo" }), "foo");
+  assert.equal(installTarget({ kind: "unknown" }), "");
+  assert.equal(installTarget(undefined), "");
+});
+
 const app = {
   key: "app.flatpak.com.discordapp.Discord",
   kind: "app",

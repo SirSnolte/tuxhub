@@ -35,6 +35,21 @@ export type TreeItem = {
   groups: TreeGroup[];
 };
 
+/** What a restore really installs, whatever the item is called: `org.x.Y · flathub · system`. */
+export function installTarget(plan?: Plan): string {
+  switch (plan?.kind) {
+    case "workshop":
+    case "winget":
+      return plan.id;
+    case "flatpak":
+      return [plan.id, plan.remote, plan.system ? "system" : ""].filter(Boolean).join(" · ");
+    case "package":
+      return plan.name;
+    default:
+      return "";
+  }
+}
+
 /** Item key -> chosen group ids. A key without groups still installs the item. */
 export type Choice = Record<string, string[]>;
 

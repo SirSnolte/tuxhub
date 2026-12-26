@@ -32,6 +32,13 @@ pub const LIMITS: Limits = Limits {
     entries: 200_000,
 };
 
+/// Most work (log2 of the scrypt cost) for a password: 2 GiB of memory. A
+/// file asks for it before the password is checked; tuxhub's own ask for the
+/// work of about one second.
+const MAX_WORK: u8 = 21;
+/// Longest path of an entry.
+const MAX_NAME: u64 = 1024;
+
 /// What an opened backup holds.
 #[derive(Debug)]
 pub struct Opened {
@@ -246,7 +253,8 @@ fn read(src: &Path, password: &SecretString, out: Option<&Path>, limits: Limits)
     if !decryptor.is_scrypt() {
         return Err(BackupError::corrupt("the file is not a tuxhub backup"));
     }
-    let identity = age::scrypt::Identity::new(password.clone());
+    let mut identity = age::scrypt::Identity::new(password.clone());
+    identity.set_max_work_factor(MAX_WORK);
     let plain = decryptor
         .decrypt(std::iter::once(&identity as &dyn age::Identity))
         .map_err(decrypt_error)?;
@@ -258,7 +266,10 @@ fn read(src: &Path, password: &SecretString, out: Option<&Path>, limits: Limits)
     let (mut entries, mut total) = (0u64, 0u64);
     {
         let mut archive = tar::Archive::new(&mut gz);
-        for entry in archive.entries().map_err(damaged)? {
+        // Raw entries: otherwise tar reads a long name into memory whatever
+        // its size, before any limit here sees it.
+        let mut long_name = None;
+        for entry in archive.entries().map_err(damaged)?.raw(true) {
             let mut entry = entry.map_err(damaged)?;
             entries += 1;
             if entries > limits.entries {
@@ -267,10 +278,26 @@ fn read(src: &Path, password: &SecretString, out: Option<&Path>, limits: Limits)
                     "the backup has too many entries",
                 ));
             }
-            let path = entry_path(&entry)?;
             let ty = entry.header().entry_type();
             let size = entry.header().size().map_err(damaged)?;
-            if manifest.is_none() {
+            if ty.is_gnu_longname() {
+                // With the NUL at its end.
+                if size > MAX_NAME + 1 || long_name.is_some() {
+                    return Err(BackupError::corrupt("an entry name is too long"));
+                }
+                let mut name = vec![];
+                entry.read_to_end(&mut name).map_err(damaged)?;
+                if name.last() == Some(&0) {
+                    name.pop();
+                }
+                long_name = Some(name);
+                continue;
+            }
+            let path = match long_name.take() {
+                Some(name) => entry_path(&name)?,
+                None => entry_path(&entry.path_bytes())?,
+            };
+            let Some(listed) = &manifest else {
                 if path != MANIFEST || !ty.is_file() || size > format::MAX_MANIFEST {
                     return Err(BackupError::corrupt(
                         "the backup does not start with its manifest",
@@ -283,7 +310,7 @@ fn read(src: &Path, password: &SecretString, out: Option<&Path>, limits: Limits)
                     .map_err(damaged)?;
                 manifest = Some(Manifest::parse(&bytes)?);
                 continue;
-            }
+            };
             if ty.is_dir() {
                 if !safe_dir(&path) {
                     return Err(BackupError::corrupt(format!(
@@ -291,9 +318,7 @@ fn read(src: &Path, password: &SecretString, out: Option<&Path>, limits: Limits)
                         short(&path)
                     )));
                 }
-                if let Some(out) = out {
-                    create_dirs(out, &path)?;
-                }
+                // tuxhub writes none, and the files bring theirs.
                 continue;
             }
             if !ty.is_file() || format::split_item_path(&path).is_none() {
@@ -321,8 +346,13 @@ fn read(src: &Path, password: &SecretString, out: Option<&Path>, limits: Limits)
                     "the backup is too large",
                 ));
             }
+            if cfg!(windows) && !format::windows_name_ok(&path) {
+                // Not seen: its group counts as damaged.
+                continue;
+            }
             let mut hash = sha2::Sha256::new();
-            let mut sink: Box<dyn Write> = match out {
+            // What the manifest does not list spoils its group anyway.
+            let mut sink: Box<dyn Write> = match out.filter(|_| listed.files.contains_key(&path)) {
                 Some(out) => {
                     let target = out.join(&path);
                     create_dirs(out, parent(&path))?;
@@ -391,10 +421,9 @@ fn parent(path: &str) -> &str {
 
 /// The path of an entry as written, without a trailing `/`; refused when it
 /// is not UTF-8.
-fn entry_path<R: Read>(entry: &tar::Entry<R>) -> Result<String> {
-    let raw = entry.path_bytes();
-    let s = std::str::from_utf8(&raw)
-        .map_err(|_| BackupError::corrupt("an entry name is not UTF-8"))?;
+fn entry_path(raw: &[u8]) -> Result<String> {
+    let s =
+        std::str::from_utf8(raw).map_err(|_| BackupError::corrupt("an entry name is not UTF-8"))?;
     Ok(s.trim_end_matches('/').to_string())
 }
 
@@ -722,6 +751,19 @@ pub(crate) mod tests {
                 ),
             ),
             (
+                "endless-name",
+                raw_entry(
+                    "././@LongLink",
+                    tar::EntryType::GNULongName,
+                    &[b'a'; 4096],
+                    None,
+                ),
+            ),
+            (
+                "pax-record",
+                raw_entry("pax", tar::EntryType::XHeader, b"12 path=x\n", None),
+            ),
+            (
                 "dir-dotdot",
                 raw_entry("items/../..", tar::EntryType::Directory, b"", None),
             ),
@@ -734,6 +776,41 @@ pub(crate) mod tests {
             assert!(!out.exists(), "{name}: output folder left behind");
         }
         assert!(!std::env::temp_dir().join("evil").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Folders alone and files the manifest does not list leave nothing.
+    #[test]
+    fn only_listed_files_are_unpacked() {
+        let dir = temp("listed");
+        let long = "n".repeat(200);
+        let entry = |name: &str, ty| raw_entry(name, ty, b"x", None);
+        let bytes = backup_of(
+            &[
+                manifest_entry(&sample()),
+                entry("items/a/b/c/d", tar::EntryType::Directory),
+                entry(
+                    "items/tool.push-to-mute/settings/a/b/x",
+                    tar::EntryType::Regular,
+                ),
+            ],
+            "pw",
+        );
+        let (r, out) = open_bytes(&dir, &bytes, "pw", LIMITS);
+        assert!(!r.unwrap().bad.is_empty());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+        std::fs::remove_dir_all(&out).unwrap();
+
+        // A long name of our own comes back.
+        let staging = dir.join("staging");
+        let rel = format!("items/tool.push-to-mute/settings/{long}/{long}");
+        std::fs::create_dir_all(staging.join(&rel).parent().unwrap()).unwrap();
+        std::fs::write(staging.join(&rel), b"long").unwrap();
+        let file = dir.join("long.tuxhub-backup");
+        let p = pw("pw");
+        write(&file, &staging, &mut sample(), &key(&p)).unwrap();
+        assert!(open(&file, &p, Some(&out), LIMITS).unwrap().bad.is_empty());
+        assert_eq!(std::fs::read(out.join(&rel)).unwrap(), b"long");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
