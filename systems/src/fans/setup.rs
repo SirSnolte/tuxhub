@@ -214,6 +214,13 @@ pub fn plan(d: &Detected, inv: &Inventory) -> Plan {
     }
 }
 
+/// The hash of a one-time password. Everybody can read the arguments of a
+/// program, so mokutil gets it on its standard input (`printf` is part of the
+/// shell). It asks twice and prints its questions along with the hash.
+const MOK_HASH: &str = r#"
+mok_hash() { printf '%s\n%s\n' "$1" "$1" | mokutil --generate-hash | grep '^[$]'; }
+"#;
+
 /// Lets MokManager wait without a time limit for the next confirmation.
 /// Its 10 seconds are often over before a monitor shows a picture. A unit
 /// sets the usual 10 seconds again once no request waits any more.
@@ -240,26 +247,45 @@ key="$R/var/lib/dkms/mok.pub"
 [ -f "$key" ] || { echo "state=failed:key"; exit 1; }
 if mokutil --test-key "$key" 2>/dev/null | grep -qi "already enrolled"; then echo "state=enrolled"; exit 0; fi
 hash=$(mktemp)
-mokutil --generate-hash="$(cat)" > "$hash" && mokutil --import "$key" --hash-file "$hash" \
+mok_hash "$(cat)" > "$hash" && mokutil --import "$key" --hash-file "$hash" \
   || { rm -f "$hash"; echo "state=failed:mok"; exit 1; }
 rm -f "$hash"
 mok_wait
 echo "state=reboot"
 "#;
 
-/// The driver part of the setup with what it needs.
+/// The files of the drivers Systems ships, as `sha256sum` lists them.
+const DRIVER_SUMS: &str = include_str!("../../drivers/SHA256SUMS");
+
+/// The driver part of the setup with what it needs. It knows the drivers by
+/// their content: whoever starts it can send any files.
 pub fn driver_script() -> String {
-    format!("{MOK_WAIT}{DRIVER_SCRIPT}")
+    let drivers: std::collections::BTreeSet<String> = table()
+        .boards
+        .iter()
+        .map(|b| {
+            let version = version(&b.driver).unwrap_or_default();
+            format!("{}:{version}:{}", b.driver, b.module)
+        })
+        .collect();
+    let drivers: Vec<String> = drivers.into_iter().collect();
+    let script = DRIVER_SCRIPT
+        .replace("@DRIVERS@", &drivers.join("|"))
+        .replace("@SUMS@", DRIVER_SUMS);
+    format!("{MOK_HASH}{MOK_WAIT}{script}")
 }
 
 /// The removal of the driver with what it needs.
 pub fn driver_remove_script() -> String {
-    format!("{MOK_WAIT}{DRIVER_REMOVE}")
+    format!("{MOK_HASH}{MOK_WAIT}{DRIVER_REMOVE}")
 }
 
 /// The script that asks MokManager again.
 pub fn mok_request_script(root: &str) -> String {
-    format!("{MOK_WAIT}{}", MOK_REQUEST.replace("@ROOT@", root))
+    format!(
+        "{MOK_HASH}{MOK_WAIT}{}",
+        MOK_REQUEST.replace("@ROOT@", root)
+    )
 }
 
 /// The part of the setup script that sets up a driver. Arguments after the
@@ -274,9 +300,14 @@ state=none
 if [ "$driver" != none ]; then
   case "$driver" in nct6687d|it87) ;; *) echo "state=failed:driver"; exit 1 ;; esac
   case "$version" in *[!0-9a-f]*|"") echo "state=failed:version"; exit 1 ;; esac
+  case "$driver:$version:$module" in @DRIVERS@) ;; *) echo "state=failed:driver"; exit 1 ;; esac
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   tar -x -C "$work"
+  sums=$(grep " $driver/" <<'SUMS'
+@SUMS@SUMS
+)
+  (cd "$work" && printf '%s\n' "$sums" | sha256sum -c >/dev/null 2>&1) || { echo "state=failed:driver"; exit 1; }
   # The drivers of the kernel first: they ask the chip without risk.
   for m in nct6775 it87 nct6683 asus_ec_sensors; do modprobe -q "$m" 2>/dev/null || true; done
   board_writable() {
@@ -320,7 +351,7 @@ if [ "$driver" != none ]; then
     src="$R/usr/src/$driver-$version"
     rm -rf "$src"
     mkdir -p "$src"
-    cp "$work/$driver/"* "$src/"
+    printf '%s\n' "$sums" | while read -r _ f; do cp "$work/$f" "$src/"; done
     printf 'PACKAGE_NAME="%s"\nPACKAGE_VERSION="%s"\nBUILT_MODULE_NAME[0]="%s"\nDEST_MODULE_LOCATION[0]="/updates"\nMAKE[0]="make -C ${kernel_source_dir} M=${dkms_tree}/${PACKAGE_NAME}/${PACKAGE_VERSION}/build modules"\nAUTOINSTALL="yes"\n' "$driver" "$version" "$module" > "$src/dkms.conf"
     dkms status -m "$driver" -v "$version" 2>/dev/null | grep -q . || dkms add -m "$driver" -v "$version" >/dev/null || { echo "state=failed:dkms"; exit 1; }
     dkms build -m "$driver" -v "$version" >/dev/null && dkms install -m "$driver" -v "$version" --force >/dev/null || { echo "state=failed:build"; exit 1; }
@@ -337,7 +368,7 @@ if [ "$driver" != none ]; then
     [ -n "$options" ] && printf 'options %s %s\n' "$module" "$options" >> "$R/etc/modprobe.d/tuxhub-systems-fans.conf"
     if [ "$secure" = yes ] && ! mokutil --test-key "$keydir/mok.pub" 2>/dev/null | grep -qi "already enrolled"; then
       hash=$(mktemp)
-      mokutil --generate-hash="$(cat "$work/mok-password")" > "$hash" && mokutil --import "$keydir/mok.pub" --hash-file "$hash" \
+      mok_hash "$(cat "$work/mok-password")" > "$hash" && mokutil --import "$keydir/mok.pub" --hash-file "$hash" \
         || { rm -f "$hash"; echo "state=failed:mok"; exit 1; }
       rm -f "$hash"
       mok_wait
@@ -368,7 +399,7 @@ if [ -f "$R/var/lib/tuxhub-systems-fans/setup.json" ]; then
   rm -f "$R/etc/modules-load.d/tuxhub-systems-fans.conf" "$R/etc/modprobe.d/tuxhub-systems-fans.conf" "$R/etc/systemd/system/tuxhub-systems-fans-driver.service"
   if [ -f "$R/var/lib/dkms/mok.pub" ] && mokutil --test-key "$R/var/lib/dkms/mok.pub" 2>/dev/null | grep -qi "already enrolled"; then
     hash=$(mktemp)
-    mokutil --generate-hash="$(cat)" > "$hash" && mokutil --delete "$R/var/lib/dkms/mok.pub" --hash-file "$hash" && mok_wait || true
+    mok_hash "$(cat)" > "$hash" && mokutil --delete "$R/var/lib/dkms/mok.pub" --hash-file "$hash" && mok_wait || true
     rm -f "$hash"
   fi
   # No request waits any more: MokManager waits its usual 10 seconds.
@@ -720,13 +751,14 @@ mod tests {
             stub(
                 "mokutil",
                 &format!(
-                    "case \"$1\" in --sb-state) echo 'SecureBoot {}';; --test-key) echo '{}';; --generate-hash=*) echo HASH;; esac",
+                    "case \"$1\" in --sb-state) echo 'SecureBoot {}';; --test-key) echo '{}';; --generate-hash) read -r a; read -r b; [ \"$a\" = \"$b\" ] || exit 1; echo 'input password: '; echo \"\\$6\\$$a\";; --import|--delete) echo \"hash $(cat \"$4\")\" >> '{log}';; esac",
                     if secure_boot { "enabled" } else { "disabled" },
                     if enrolled {
                         "x is already enrolled"
                     } else {
                         "x is not enrolled"
-                    }
+                    },
+                    log = log.display()
                 ),
             );
             Self { root, bin, log }
@@ -810,7 +842,7 @@ mod tests {
             "openssl req -new -x509",
             &format!("dkms build -m nct6687d -v {v}"),
             &format!("dkms install -m nct6687d -v {v} --force"),
-            "mokutil --generate-hash=12345678",
+            "hash $6$12345678",
             "mokutil --import",
             // MokManager waits until the key is confirmed, then 10 s again.
             "mokutil --timeout -1",
@@ -896,7 +928,7 @@ mod tests {
         assert_eq!(out.lines().last(), Some("state=reboot"));
         let calls = s.calls();
         for want in [
-            "mokutil --generate-hash=24681357",
+            "hash $6$24681357",
             "mokutil --import",
             "mokutil --timeout -1",
         ] {
@@ -1007,6 +1039,59 @@ mod tests {
     }
 
     #[test]
+    fn only_the_shipped_files_become_a_driver() {
+        // The list knows exactly the files that are sent.
+        let mut listed: Vec<String> = (DRIVER_SUMS.lines())
+            .map(|l| l.split_once("  ").unwrap().1.to_string())
+            .collect();
+        let mut sent: Vec<String> = ["nct6687d", "it87"]
+            .iter()
+            .flat_map(|d| {
+                sources(d)
+                    .unwrap()
+                    .iter()
+                    .map(move |(n, _)| format!("{d}/{n}"))
+            })
+            .collect();
+        (listed.sort(), sent.sort());
+        assert_eq!(listed, sent);
+
+        let s = Stubs::new("script-foreign", false, false);
+        let work = s.root.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let tar = |change: &str| {
+            let script = "rm -rf nct6687d; tar -x; eval \"$1\"; tar -c nct6687d mok-password";
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", script, "sh", change])
+                .current_dir(&work)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let payload = payload("nct6687d", "1").unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), &payload).unwrap();
+            child.wait_with_output().unwrap().stdout
+        };
+        let args = driver_args("nct6687d");
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        for change in ["echo x >> nct6687d/Makefile", "rm nct6687d/Kbuild"] {
+            let (ok, out) = s.run(&driver_script(), &refs, &tar(change));
+            assert!(!ok && out.contains("failed:driver"), "{change}: {out}");
+        }
+        assert!(!s.calls().contains("dkms"), "{}", s.calls());
+        // A file more is left out.
+        let (ok, out) = s.run(&driver_script(), &refs, &tar("echo x > nct6687d/more.c"));
+        assert!(ok, "{out}");
+        let src = s.root.join(format!("usr/src/nct6687d-{}", args[3]));
+        assert!(src.join("Kbuild").exists() && !src.join("more.c").exists());
+        // Another module than the driver's own is not loaded.
+        let mut other = refs.clone();
+        other[4] = "vfat";
+        let (ok, out) = s.run(&driver_script(), &other, b"");
+        assert!(!ok && out.contains("failed:driver"));
+    }
+
+    #[test]
     fn no_driver_means_no_driver_steps() {
         let s = Stubs::new("script-none", true, false);
         let (ok, out) = s.run(
@@ -1089,7 +1174,7 @@ mod tests {
                 .exists()
         );
         assert!(s.calls().contains("mokutil --delete"), "{}", s.calls());
-        assert!(s.calls().contains("mokutil --generate-hash=87654321"));
+        assert!(s.calls().contains("hash $6$87654321"));
     }
 
     #[test]

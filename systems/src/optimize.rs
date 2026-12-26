@@ -764,16 +764,23 @@ mod os {
     /// `is_name` allows no spaces, so packages can be one list.
     const SCRIPT: &str = r#"
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cd /
+# Only what Optimize can have found, whoever started this.
+orphans() {
+  known=$(dnf5 -q --disablerepo='*' repoquery --unneeded --qf '%{full_nevra}\n') || return 1
+  for p in $1; do printf '%s\n' "$known" | grep -qxF -- "$p" || return 1; done
+}
+newer() { (. /etc/os-release; case $1 in ''|*[!0-9]*) exit 1;; esac; [ "$1" -gt "$VERSION_ID" ]); }
 say() { if [ "$2" = 0 ]; then echo "done $1"; else echo "${3:-failed} $1"; fi; }
 while [ $# -gt 1 ]; do
   n=$1 what=$2 name=$3; shift 3
   echo "begin $n $what"
   case $what in
     reset) systemctl reset-failed -- "$name" >&2; say "$n" $?;;
-    restart) systemctl restart -- "$name" >&2; sleep 3; systemctl is-active --quiet -- "$name"; say "$n" $? still-failing;;
-    reinstall) dnf5 -y reinstall -- "$name" >&2; say "$n" $?;;
-    remove) set -f; dnf5 -y remove --no-autoremove -- $name >&2; say "$n" $?;;
-    release) dnf5 -y system-upgrade download --releasever="$name" >&2; say "$n" $? release-failed;;
+    restart) systemctl is-failed --quiet -- "$name" && systemctl restart -- "$name" >&2; sleep 3; systemctl is-active --quiet -- "$name"; say "$n" $? still-failing;;
+    reinstall) rpm -q -- "$name" >&2 && dnf5 -y reinstall -- "$name" >&2; say "$n" $?;;
+    remove) set -f; orphans "$name" && dnf5 -y remove --no-autoremove -- $name >&2; say "$n" $?;;
+    release) newer "$name" && dnf5 -y system-upgrade download --releasever="$name" >&2; say "$n" $? release-failed;;
     release-start) dnf5 -y system-upgrade reboot >&2; say "$n" $? release-failed;;
     trim) systemctl enable --now fstrim.timer >&2; say "$n" $?;;
     vmware) vmware-modconfig --console --install-all >&2 && systemctl restart vmware.service >&2; say "$n" $? still-failing;;
@@ -1198,6 +1205,72 @@ mod tests {
         // Only the line that names the step; the argument is never run.
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout), "begin 0 nothing\n");
+    }
+
+    /// Root changes only what Optimize can have found.
+    #[test]
+    fn the_script_checks_the_findings_itself() {
+        let dir = std::env::temp_dir().join(format!("tuxhub-optimize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("log");
+        for (name, body) in [
+            (
+                "systemctl",
+                r#"case $1 in is-failed) [ "$4" = bad.service ];; esac"#,
+            ),
+            (
+                "dnf5",
+                r#"case "$*" in *repoquery*) printf 'old-0:1-1.x86_64\nolder-0:1-1.noarch\n';; esac"#,
+            ),
+            ("rpm", r#"[ "$3" = glibc ]"#),
+            ("sleep", ""),
+        ] {
+            let text = format!(
+                "#!/bin/sh\necho \"{name} $*\" >> '{}'\n{body}\n",
+                log.display()
+            );
+            std::fs::write(dir.join(name), text).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(dir.join(name), mode).unwrap();
+        }
+        let text = os::script().replace("PATH=", &format!("PATH={}:", dir.display()));
+        let run = |what: &str, name: &str| {
+            std::fs::write(&log, "").unwrap();
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &text, "sh", "0", what, name])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            std::fs::read_to_string(&log).unwrap()
+        };
+        for (what, name, runs) in [
+            ("restart", "bad.service", "systemctl restart -- bad.service"),
+            ("reinstall", "glibc", "dnf5 -y reinstall -- glibc"),
+            (
+                "remove",
+                "old-0:1-1.x86_64 older-0:1-1.noarch",
+                "dnf5 -y remove --no-autoremove -- old-0:1-1.x86_64 older-0:1-1.noarch",
+            ),
+            (
+                "release",
+                "9999",
+                "dnf5 -y system-upgrade download --releasever=9999",
+            ),
+        ] {
+            let calls = run(what, name);
+            assert!(calls.contains(runs), "{what}: {calls}");
+        }
+        for (what, name, never) in [
+            ("restart", "debug-shell.service", "systemctl restart"),
+            ("reinstall", "own.rpm", "reinstall"),
+            ("remove", "old-0:1-1.x86_64 sudo", "remove"),
+            ("release", "1", "download"),
+            ("release", "rawhide", "download"),
+        ] {
+            let calls = run(what, name);
+            assert!(!calls.contains(never), "{what}: {calls}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

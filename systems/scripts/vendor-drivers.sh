@@ -35,3 +35,5 @@ for line in "${DRIVERS[@]}"; do
   printf '%s %s %s\n' "$repo" "$commit" "$sha" >"$out/SOURCE"
   echo "$name: ${keep[*]}"
 done
+# The root program of the setup takes only these files.
+(cd "$root/drivers" && sha256sum -- */[!S]* >SHA256SUMS)

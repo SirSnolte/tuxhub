@@ -43,13 +43,39 @@ pub fn history_file(data: &Path) -> PathBuf {
 
 /// Writes `content` to `path` through a temporary file in the same folder.
 pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+    write_new(path, content, false)
+}
+
+/// Like [`write_atomic`], for what only the user may read: no other account
+/// can open it at any time.
+pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+    write_new(path, content, true)
+}
+
+fn write_new(path: &Path, content: &[u8], private: bool) -> io::Result<()> {
+    use std::io::Write;
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("invalid path"))?;
     std::fs::create_dir_all(dir)?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    std::fs::write(&tmp, content)?;
+    // A file left there keeps its old rights: always a new one.
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut file = options.open(&tmp)?;
+    file.write_all(content)?;
+    drop(file);
     std::fs::rename(&tmp, path)
 }
 
@@ -288,6 +314,25 @@ impl Document {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_are_never_open_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("private");
+        let file = dir.join("secret.json");
+        // A draft somebody could read is left from before.
+        let draft = dir.join("secret.json.tmp");
+        std::fs::write(&draft, "x").unwrap();
+        let mut old = std::fs::File::open(&draft).unwrap();
+        write_private(&file, b"secret").unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut old, &mut seen).unwrap();
+        assert_eq!(seen, "x");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

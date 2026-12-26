@@ -367,13 +367,7 @@ pub fn read_setup(config: &Path) -> Option<Value> {
 }
 
 fn write_private(path: &Path, value: &Value) -> std::io::Result<()> {
-    write_atomic(path, format!("{value}\n").as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    crate::config::write_private(path, format!("{value}\n").as_bytes())
 }
 
 /// With a fake `/sys` (development, tests) nothing may change the real PC.

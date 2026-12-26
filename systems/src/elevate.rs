@@ -196,7 +196,7 @@ done
     pub fn program(name: &str) -> String {
         let a = action(name).expect("a known task");
         format!(
-            "#!/bin/sh\n# {ID}.{name}: written by tuxhub Systems, removed by its uninstall.\n{}{}",
+            "#!/bin/sh\n# {ID}.{name}: written by tuxhub Systems, removed by its uninstall.\numask 022\n{}{}",
             a.check,
             body(name)
         )
@@ -250,6 +250,7 @@ done
         let names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
         format!(
             r#"set -eu
+umask 022
 R="{root}"
 dir="$R{DIR}"
 actions="$R{POLICY_DIR}"
@@ -281,19 +282,17 @@ exec "$dir/$name" "$@"
         )
     }
 
-    /// Whether the programs and the policy below `root` are the ones of this
-    /// version.
-    pub fn installed_at(root: &Path) -> bool {
+    /// Whether the program of a task and the policy below `root` are the ones
+    /// of this version.
+    pub fn installed_at(root: &Path, name: &str) -> bool {
         let at = |p: &str| root.join(p.trim_start_matches('/'));
         let same = |p: PathBuf, text: String| std::fs::read(p).is_ok_and(|b| b == text.as_bytes());
         same(at(&policy_path().to_string_lossy()), policy())
-            && ACTIONS
-                .iter()
-                .all(|a| same(at(&format!("{DIR}/{}", a.name)), program(a.name)))
+            && same(at(&format!("{DIR}/{name}")), program(name))
     }
 
-    pub fn installed() -> bool {
-        installed_at(Path::new("/"))
+    pub fn installed(name: &str) -> bool {
+        action(name).is_some() && installed_at(Path::new("/"), name)
     }
 
     /// The arguments for pkexec and what comes on standard input before the
@@ -366,7 +365,7 @@ exec "$dir/$name" "$@"
     ) -> Result<Outcome, String> {
         run_with(
             Path::new("/usr/bin/pkexec"),
-            installed(),
+            installed(name),
             name,
             args,
             input,
@@ -468,6 +467,8 @@ mod tests {
             let program = program(a.name);
             assert!(program.starts_with("#!/bin/sh\n"));
             assert!(program.contains(a.check));
+            // Files root writes are never open to others, whoever asked.
+            assert!(program.contains("\numask 022\n"));
         }
         assert_eq!(policy.matches("<action ").count(), ACTIONS.len());
         assert_eq!(
@@ -709,15 +710,17 @@ mod tests {
         let actions = root.join(POLICY_DIR.trim_start_matches('/'));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&actions).unwrap();
-        assert!(!installed_at(&root));
+        assert!(!installed_at(&root, "cleanup"));
         for a in &ACTIONS {
             std::fs::write(dir.join(a.name), program(a.name)).unwrap();
         }
-        assert!(!installed_at(&root), "the policy is missing");
+        assert!(!installed_at(&root, "cleanup"), "the policy is missing");
         std::fs::write(actions.join(format!("{ID}.policy")), policy()).unwrap();
-        assert!(installed_at(&root));
+        assert!(ACTIONS.iter().all(|a| installed_at(&root, a.name)));
         std::fs::write(dir.join("cleanup"), "#!/bin/sh\n# older\n").unwrap();
-        assert!(!installed_at(&root), "an update changed a program");
+        assert!(!installed_at(&root, "cleanup"), "an update changed it");
+        // The other tasks keep their own dialog.
+        assert!(installed_at(&root, "optimize"));
     }
 
     #[test]

@@ -254,6 +254,8 @@ const SETUP: &str = r#"set -eu
 mkdir -p /usr/local/libexec
 new=$(mktemp /usr/local/libexec/.tuxhub-systems-helper.XXXXXX)
 head -c "$2" > "$new"
+# Whoever starts this can send any program: only the one of this version.
+[ "$(sha256sum < "$new" | cut -d ' ' -f 1)" = "@HELPER@" ] || { rm -f "$new"; echo "state=failed:helper"; exit 1; }
 chmod 0755 "$new"
 mv -f "$new" /usr/local/libexec/tuxhub-systems-helper
 cat > /etc/systemd/system/tuxhub-systems-helper.service <<'UNIT'
@@ -299,7 +301,25 @@ pub fn remove() -> Result<(), String> {
 /// Script of the setup: helper, fan service, then the fan driver.
 #[cfg(unix)]
 pub fn setup_script() -> String {
+    setup_script_for(&program().and_then(|p| sha256(&p)).unwrap_or_default())
+}
+
+/// The SHA-256 of a file, from the program the setup itself uses.
+#[cfg(unix)]
+fn sha256(file: &Path) -> Option<String> {
+    let out = std::process::Command::new("sha256sum")
+        .stdin(std::fs::File::open(file).ok()?)
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let sum = text.split(' ').next()?;
+    (out.status.success() && sum.len() == 64).then(|| sum.to_string())
+}
+
+#[cfg(unix)]
+fn setup_script_for(helper: &str) -> String {
     let setup = SETUP
+        .replace("@HELPER@", helper)
         .replace("@UNIT@", UNIT)
         .replace("@FANS_UNIT@", FANS_UNIT);
     format!(
@@ -525,7 +545,7 @@ mod tests {
         let setup = super::setup_script();
         assert!(setup.contains(&format!("<<'UNIT'\n{unit}UNIT\n")));
         assert!(setup.contains(&format!("<<'UNIT'\n{}UNIT\n", super::UNIT)));
-        for placeholder in ["@UNIT@", "@FANS_UNIT@", "@ROOT@"] {
+        for placeholder in ["@UNIT@", "@FANS_UNIT@", "@ROOT@", "@HELPER@"] {
             assert!(!setup.contains(placeholder), "{placeholder} is filled");
         }
         assert!(super::REMOVE_HELPER.contains("disable --now tuxhub-systems-fans.service"));
@@ -534,5 +554,35 @@ mod tests {
         assert!(
             super::REMOVE_HELPER.contains(&crate::elevate::policy_path().display().to_string())
         );
+    }
+
+    #[test]
+    fn root_installs_only_the_helper_of_this_version() {
+        let dir = std::env::temp_dir().join(format!("tuxhub-helper-sum-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("helper");
+        std::fs::write(&file, "helper").unwrap();
+        let sum = super::sha256(&file).unwrap();
+        // The start of the script, up to where the program is in place.
+        let script = super::setup_script_for(&sum)
+            .replace("/usr/local/libexec", &dir.join("libexec").to_string_lossy());
+        let (head, _) = script.split_once("cat > ").unwrap();
+        let run = |input: &str| {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", head, "sh", "1000", "6"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+            child.wait_with_output().unwrap().status.success()
+        };
+        let installed = dir.join("libexec/tuxhub-systems-helper");
+        assert!(!run("hacker"));
+        assert!(!installed.exists());
+        assert_eq!(std::fs::read_dir(dir.join("libexec")).unwrap().count(), 0);
+        assert!(run("helper"));
+        assert_eq!(std::fs::read_to_string(&installed).unwrap(), "helper");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
