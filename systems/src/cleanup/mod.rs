@@ -1402,13 +1402,14 @@ pub fn print() -> Result<(), String> {
             println!("\n{last}");
         }
         let path = i.path.as_deref().map(display).unwrap_or_default();
-        // Names of files can hold anything, also control characters.
-        let text = format!("{}  {path}", i.name).replace(char::is_control, "?");
         let by = running.blocks(i).map(|b| format!("  [{b}]"));
+        // Names of files and programs can hold anything, also control
+        // characters.
+        let text = format!("{}  {path}{}", i.name, by.unwrap_or_default());
         println!(
-            "{}  {text}{}",
+            "{}  {}",
             gb(i.size.unwrap_or(0)),
-            by.unwrap_or_default()
+            text.replace(char::is_control, "?")
         );
     }
     Ok(())

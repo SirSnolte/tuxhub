@@ -169,10 +169,8 @@ impl Monitor {
     fn assign(&mut self) {
         let assigned = procs::assign(&self.procs, &self.rules);
         #[cfg(windows)]
-        for p in &self.procs {
-            if let (Some(i), Some(exe)) = (assigned.get(&p.pid), &p.exe) {
-                crate::helper::learn(&self.programs[*i].id, exe);
-            }
+        for (i, exe) in procs::files(&self.procs, &assigned, &self.rules) {
+            crate::helper::learn(&self.programs[i].id, &exe);
         }
         #[cfg(windows)]
         for p in &self.programs {
@@ -218,8 +216,10 @@ impl Monitor {
         }
         let flows: Vec<(f64, f64)> = self.totals.iter().map(|t| self.flow_of(t)).collect();
         for ((p, t), (rx, tx)) in self.programs.iter().zip(&self.totals).zip(flows) {
-            let running = !t.pids.is_empty();
-            if running {
+            // Processes of other users are shown, but start no automation and
+            // use up no time limit.
+            let running = !t.own.is_empty();
+            if !t.pids.is_empty() {
                 let mut m = Metrics::from([
                     ("cpu", Some(t.cpu)),
                     ("ram", Some(t.memory as f64)),
@@ -238,21 +238,21 @@ impl Monitor {
                 program: p.id.clone(),
                 event,
                 pid: t
-                    .pids
+                    .own
                     .iter()
                     .min_by_key(|(_, start)| *start)
                     .map(|(pid, _)| *pid),
             };
             match (running, self.runs.get(&p.id).copied()) {
                 (true, None) => {
-                    if let Some((pid, _)) = t.pids.iter().min_by_key(|(_, start)| *start) {
+                    if let Some((pid, _)) = t.own.iter().min_by_key(|(_, start)| *start) {
                         self.current
                             .insert(p.id.clone(), (snap.ts_ms, ExitWatch::new(*pid)));
                     }
                     if known {
                         self.changes.push(change(ProgramEvent::Started));
                     }
-                    if let Some(id) = self.history.run_started(&p.id, snap.ts_ms, &t.pids) {
+                    if let Some(id) = self.history.run_started(&p.id, snap.ts_ms, &t.own) {
                         self.runs.insert(p.id.clone(), id);
                     }
                     let e = self.history.event(
@@ -472,6 +472,7 @@ impl Monitor {
                 m.insert("subject".into(), json!(format!("prog:{}", p.id)));
                 m.insert("processes".into(), json!(t.pids.len()));
                 m.insert("foreign".into(), json!(t.foreign));
+                m.insert("mine".into(), json!(!t.own.is_empty()));
                 m.insert("values".into(), {
                     let (rx, tx) = self.flow_of(&t);
                     json!({ "cpu": t.cpu, "ram": t.memory, "gpu": t.gpu, "rx": rx, "tx": tx })
@@ -640,6 +641,7 @@ impl Monitor {
             "subject": program.map_or(g.id.clone(), |p| format!("prog:{}", p.id)),
             "processes": g.pids.len(),
             "foreign": self.procs.iter().filter(mine).any(|p| !p.own),
+            "mine": self.procs.iter().filter(mine).any(|p| p.own),
             "command": g.command,
             "values": self.group_values(g),
         });
@@ -1033,7 +1035,7 @@ impl World for Monitor {
         self.programs
             .iter()
             .zip(&self.totals)
-            .any(|(p, t)| p.id == program && !t.pids.is_empty())
+            .any(|(p, t)| p.id == program && !t.own.is_empty())
     }
 
     fn value(&self, subject: &str, metric: &str) -> Option<f64> {

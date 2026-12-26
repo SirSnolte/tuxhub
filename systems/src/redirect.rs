@@ -23,7 +23,9 @@ fn rewrite(text: &str, original: &Path, exe: &str, program: &str) -> String {
             // Would bypass the command.
         } else {
             out += &format!("{line}\n");
-            if line.trim() == "[Desktop Entry]" {
+            if line.trim() == "[Desktop Entry]"
+                && !original.to_string_lossy().contains(char::is_control)
+            {
                 out += &format!("{MARKER}{}\n", original.display());
             }
         }

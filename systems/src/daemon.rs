@@ -1152,10 +1152,10 @@ impl Service {
                 }
                 let pids = self.monitor.program_pids(id);
                 // Edge case 6: processes of other users are only watched.
-                if pids.iter().any(|(_, own)| !own) {
-                    return Err("some processes belong to another user".into());
+                if !pids.is_empty() && !pids.iter().any(|(_, own)| *own) {
+                    return Err("its processes belong to another user".into());
                 }
-                for (pid, _) in pids {
+                for (pid, _) in pids.into_iter().filter(|(_, own)| *own) {
                     platform::terminate(pid);
                 }
                 Ok(json!(true))

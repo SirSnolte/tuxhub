@@ -127,6 +127,44 @@ pub fn assign(procs: &[Proc], rules: &[Option<Detection>]) -> HashMap<u32, usize
     out
 }
 
+/// The program files that belong to each program (index into `rules`): what
+/// its rule matches, and children from the same folder. Another program it
+/// starts, such as the browser, is not part of it.
+#[cfg(any(windows, test))]
+pub fn files(
+    procs: &[Proc],
+    assigned: &HashMap<u32, usize>,
+    rules: &[Option<Detection>],
+) -> Vec<(usize, String)> {
+    let folder = |exe: &str| {
+        let exe = exe.replace('\\', "/").to_lowercase();
+        exe.rsplit_once('/').map(|(dir, _)| format!("{dir}/"))
+    };
+    let mut out = Vec::new();
+    let mut children = Vec::new();
+    for p in procs.iter().filter(|p| p.own) {
+        let (Some(&i), Some(exe)) = (assigned.get(&p.pid), &p.exe) else {
+            continue;
+        };
+        if rules[i].as_ref().is_some_and(|r| matches(r, p)) {
+            out.push((i, exe.clone()));
+        } else {
+            children.push((i, exe.clone()));
+        }
+    }
+    let folders: Vec<(usize, String)> = out
+        .iter()
+        .filter_map(|(i, exe)| Some((*i, folder(exe)?)))
+        // Everything of Windows itself shares these folders.
+        .filter(|(_, dir)| !dir.contains(":/windows/"))
+        .collect();
+    children.retain(|(i, exe)| {
+        folder(exe).is_some_and(|dir| folders.iter().any(|(j, f)| i == j && dir.starts_with(f)))
+    });
+    out.extend(children);
+    out
+}
+
 /// Sums of a program's processes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Totals {
@@ -138,6 +176,9 @@ pub struct Totals {
     pub gpu_memory: Option<u64>,
     /// `(pid, start time)` of every process.
     pub pids: Vec<(u32, u64)>,
+    /// Those of the own user. Only they make the program run: everybody can
+    /// give a process any name.
+    pub own: Vec<(u32, u64)>,
     /// Some process runs as another user.
     pub foreign: bool,
 }
@@ -161,9 +202,13 @@ pub fn totals(procs: &[Proc], assigned: &HashMap<u32, usize>, programs: usize) -
         }
         t.pids.push((p.pid, p.start));
         t.foreign |= !p.own;
+        if p.own {
+            t.own.push((p.pid, p.start));
+        }
     }
     for t in &mut out {
         t.pids.sort();
+        t.own.sort();
     }
     out
 }
@@ -351,13 +396,17 @@ impl Tracker {
 /// processes (edge case 6).
 #[cfg(unix)]
 fn read_proc(pid: u32, own_uid: Option<&str>) -> Option<Proc> {
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
     let dir = std::path::PathBuf::from(format!("/proc/{pid}"));
     let stat = parse_stat(&std::fs::read_to_string(dir.join("stat")).ok()?)?;
     let uid = std::fs::metadata(&dir).ok()?.uid();
     let own = own_uid == Some(uid.to_string().as_str());
-    let mut cmd = std::fs::read(dir.join("cmdline")).unwrap_or_default();
-    cmd.truncate(4096);
+    // A process decides how long its command line is.
+    let mut cmd = Vec::new();
+    if let Ok(f) = std::fs::File::open(dir.join("cmdline")) {
+        let _ = f.take(4096).read_to_end(&mut cmd);
+    }
     let cmd = String::from_utf8_lossy(&cmd)
         .split('\0')
         .filter(|a| !a.is_empty())
@@ -429,8 +478,28 @@ fn own_uid() -> Option<String> {
 /// The Flatpak application of a sandboxed process.
 #[cfg(unix)]
 fn flatpak_id(pid: u32) -> Option<String> {
-    let info = std::fs::read_to_string(format!("/proc/{pid}/root/.flatpak-info")).ok()?;
-    parse_flatpak_info(&info)
+    let info = foreign_text(&format!("/proc/{pid}/root/.flatpak-info"))?;
+    let id = parse_flatpak_info(&info)?;
+    Detection::Flatpak(id.clone()).validate().ok().map(|()| id)
+}
+
+/// The start of a small file whose folder a program in a container fills: no
+/// link, no pipe that waits, no endless file.
+#[cfg(unix)]
+fn foreign_text(path: &str) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = Vec::new();
+    file.take(16 << 10).read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
 }
 
 #[cfg(any(unix, test))]
@@ -462,6 +531,64 @@ pub fn resolve_rules(programs: &[Program]) -> Vec<Option<Detection>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_has_its_own_files_only() {
+        let game = r"C:\Games\Quest\quest.exe";
+        let mut stranger = proc(5, Some(1), "other.exe", r"C:\Games\Quest\other.exe", None);
+        stranger.own = false;
+        let procs = [
+            proc(1, None, "quest.exe", game, None),
+            proc(2, Some(1), "help.exe", r"c:\games\quest\bin\help.exe", None),
+            proc(
+                3,
+                Some(1),
+                "firefox.exe",
+                r"C:\Program Files\Firefox\firefox.exe",
+                None,
+            ),
+            proc(4, Some(1), "x.exe", r"C:\Games\Quest 2\x.exe", None),
+            stranger,
+        ];
+        let rules = [Some(Detection::Exe(game.into()))];
+        let assigned = assign(&procs, &rules);
+        assert_eq!(assigned.len(), 5);
+        let files: Vec<String> = files(&procs, &assigned, &rules)
+            .into_iter()
+            .map(|(_, f)| f)
+            .collect();
+        assert_eq!(files, [game, r"c:\games\quest\bin\help.exe"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_of_a_container_are_read_with_care() {
+        let dir = std::env::temp_dir().join(format!("tuxhub-foreign-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(at("big"), "x".repeat(1 << 20)).unwrap();
+        assert_eq!(foreign_text(&at("big")).unwrap().len(), 16 << 10);
+        std::os::unix::fs::symlink(at("big"), at("link")).unwrap();
+        assert_eq!(foreign_text(&at("link")), None);
+        let pipe = std::process::Command::new("mkfifo")
+            .arg(at("pipe"))
+            .status();
+        assert!(pipe.unwrap().success());
+        assert_eq!(foreign_text(&at("pipe")), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn processes_of_others_do_not_make_a_program_run() {
+        let mut other = proc(1, None, "game", "", None);
+        other.own = false;
+        let rules = [Some(Detection::ExeName("game".into()))];
+        let procs = [other, proc(2, None, "game", "/x/game", None)];
+        let one = totals(&procs[..1], &assign(&procs[..1], &rules), 1);
+        assert!(one[0].foreign && one[0].pids.len() == 1 && one[0].own.is_empty());
+        let both = totals(&procs, &assign(&procs, &rules), 1);
+        assert_eq!((both[0].pids.len(), both[0].own.len()), (2, 1));
+    }
 
     fn proc(pid: u32, parent: Option<u32>, name: &str, exe: &str, flatpak: Option<&str>) -> Proc {
         Proc {

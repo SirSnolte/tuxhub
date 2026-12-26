@@ -14,7 +14,7 @@ use super::calibrate::{Characteristic, Failure, Run, Step};
 use super::config::{Config, Control as Ctl, CurveKind};
 use super::engine::{Engine, FanInput, Input, Output, Roles};
 use super::model::{Control, Fan, Inventory};
-use super::roles::sources;
+use super::roles::{cards, sources};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -406,16 +406,9 @@ impl<B: FanBackend> Root<B> {
     ) -> Option<(String, u8)> {
         let mut cal = self.calibrating.take()?;
         let limits = self.config.safety.clamped();
-        let hot = [
-            (&roles.cpu, limits.cpu),
-            (&roles.gpu, limits.gpu),
-            (&roles.water, limits.water),
-        ]
-        .iter()
-        .any(|(id, limit)| {
-            id.as_ref()
-                .and_then(|id| sensors.get(id).copied().flatten())
-                .is_some_and(|t| t >= limit - CALIBRATE_MARGIN)
+        let hot = roles.limits(&limits).iter().any(|(id, limit)| {
+            let now = sensors.get(*id).copied().flatten();
+            now.is_some_and(|t| t >= limit - CALIBRATE_MARGIN)
         });
         // Edge case 16: an emergency (or getting close) ends it at once.
         if hot || self.engine.emergency() {
@@ -558,7 +551,7 @@ impl<B: FanBackend> Root<B> {
             let role = |r: &str| src.iter().find(|s| s.role == r).map(|s| s.sensor.clone());
             Roles {
                 cpu: role("cpu"),
-                gpu: role("gpu"),
+                gpu: cards(&self.inventory.sensors),
                 water: role("water"),
             }
         };

@@ -216,6 +216,10 @@ pub fn desktop_files() -> Vec<(String, PathBuf)> {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            // A line break in the name would become a line of a menu entry.
+            if name.contains(char::is_control) {
+                continue;
+            }
             if let Some(id) = name.strip_suffix(".desktop")
                 && !out.iter().any(|(i, _)| i == id)
                 // Copies that start through Systems are not the original.

@@ -56,8 +56,20 @@ pub fn hints(entry: Option<&super::config::FanEntry>, label: &str) -> (bool, boo
 #[derive(Debug, Clone, Default)]
 pub struct Roles {
     pub cpu: Option<String>,
-    pub gpu: Option<String>,
+    /// One per card: each has its own limit to keep.
+    pub gpu: Vec<String>,
     pub water: Option<String>,
+}
+
+impl Roles {
+    /// Every sensor with the emergency limit it must stay below.
+    pub fn limits(&self, safety: &Safety) -> Vec<(&String, f64)> {
+        let mut out = Vec::new();
+        out.extend(self.cpu.iter().map(|id| (id, safety.cpu)));
+        out.extend(self.gpu.iter().map(|id| (id, safety.gpu)));
+        out.extend(self.water.iter().map(|id| (id, safety.water)));
+        out
+    }
 }
 
 pub struct Input<'a> {
@@ -150,9 +162,12 @@ pub struct Engine {
     calm_since: Option<f64>,
     /// Fans that go to their target at once in the next tick.
     jump: BTreeSet<String>,
+    /// What the curves say in this tick: many fans and mixes share them.
+    values: BTreeMap<String, Result<f64, Failed>>,
 }
 
 /// A curve could not be computed: one of its sensors failed.
+#[derive(Clone)]
 struct Failed(String);
 
 fn interpolate(points: &[(f64, u8)], t: f64) -> f64 {
@@ -287,7 +302,20 @@ impl Engine {
         st.effective.unwrap_or(t)
     }
 
-    fn curve(&mut self, config: &Config, id: &str, now: f64, depth: usize) -> Result<f64, Failed> {
+    /// The value of a curve, computed once per tick.
+    fn curve(&mut self, config: &Config, id: &str, now: f64) -> Result<f64, Failed> {
+        if let Some(v) = self.values.get(id) {
+            return v.clone();
+        }
+        // A mix that leads back to itself is refused with the configuration;
+        // it would end here.
+        self.values.insert(id.to_string(), Ok(100.0));
+        let v = self.compute(config, id, now);
+        self.values.insert(id.to_string(), v.clone());
+        v
+    }
+
+    fn compute(&mut self, config: &Config, id: &str, now: f64) -> Result<f64, Failed> {
         let Some(c) = config.curve(id) else {
             return Ok(100.0);
         };
@@ -342,12 +370,9 @@ impl Engine {
                 Ok(f64::from(if st.trigger_on { *load } else { *idle }))
             }
             CurveKind::Mix { func, curves } => {
-                if depth > 8 {
-                    return Ok(100.0);
-                }
                 let mut values = Vec::new();
                 for p in curves {
-                    values.push(self.curve(config, p, now, depth + 1)?);
+                    values.push(self.curve(config, p, now)?);
                 }
                 Ok(match func {
                     MixFn::Max => values.iter().copied().fold(0.0, f64::max),
@@ -365,15 +390,9 @@ impl Engine {
     }
 
     fn update_emergency(&mut self, now: f64, input: &Input, safety: &Safety, out: &mut Output) {
-        let limits = [
-            (&input.roles.cpu, safety.cpu),
-            (&input.roles.gpu, safety.gpu),
-            (&input.roles.water, safety.water),
-        ];
         let mut hot = None;
         let mut calm = true;
-        for (role, limit) in limits {
-            let Some(id) = role else { continue };
+        for (id, limit) in input.roles.limits(safety) {
             let Some(Some(t)) = input.sensors.get(id) else {
                 continue;
             };
@@ -408,6 +427,7 @@ impl Engine {
         let dt = self.last.map_or(0.0, |l| (now - l).max(0.0));
         self.last = Some(now);
         self.track(now, input.sensors);
+        self.values.clear();
         let safety = config.safety.clamped();
         let mut out = Output::default();
         self.update_emergency(now, input, &safety, &mut out);
@@ -482,7 +502,7 @@ impl Engine {
                         Reason::Fixed,
                         false,
                     ),
-                    Control::Curve { curve } => match self.curve(config, curve, now, 0) {
+                    Control::Curve { curve } => match self.curve(config, curve, now) {
                         Ok(v) => (
                             tune(v, &tuning, pump, safety.pump_floor, may_stop),
                             Reason::Curve,
@@ -703,7 +723,7 @@ mod tests {
                     .collect(),
                 roles: Roles {
                     cpu: Some(CPU.into()),
-                    gpu: Some(GPU.into()),
+                    gpu: vec![GPU.into()],
                     water: None,
                 },
                 holds: BTreeMap::new(),
@@ -1000,6 +1020,27 @@ mod tests {
         rig.temp(84.0);
         assert!(rig.run(&c, 29.0).emergency, "not 30 s yet");
         assert!(!rig.run(&c, 2.0).emergency);
+    }
+
+    #[test]
+    fn the_second_graphics_card_has_a_limit_too() {
+        let mut rig = Rig::new(&[FAN]);
+        let c = config(graph(&[(30.0, 20), (80.0, 100)], 0.0), &[]);
+        rig.roles.gpu.push("card2".into());
+        rig.sensors.insert("card2".into(), Some(50.0));
+        assert!(!rig.tick(&c).emergency);
+        rig.sensors.insert("card2".into(), Some(120.0));
+        assert!(rig.tick(&c).emergency);
+    }
+
+    #[test]
+    fn nested_mixes_are_computed_once_per_tick() {
+        let text = super::super::config::tests::nested_mixes().to_string();
+        let c = Config::parse(&text).unwrap();
+        let mut rig = Rig::new(&["nct6687:platform/nct6687.2592:pwm1"]);
+        let start = std::time::Instant::now();
+        rig.run(&c, 5.0);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

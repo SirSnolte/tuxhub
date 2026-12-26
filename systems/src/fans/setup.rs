@@ -1053,7 +1053,8 @@ mod tests {
                     .map(move |(n, _)| format!("{d}/{n}"))
             })
             .collect();
-        (listed.sort(), sent.sort());
+        listed.sort();
+        sent.sort();
         assert_eq!(listed, sent);
 
         let s = Stubs::new("script-foreign", false, false);

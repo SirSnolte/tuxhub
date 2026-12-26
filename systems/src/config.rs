@@ -46,6 +46,14 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     write_new(path, content, false)
 }
 
+/// Creates a folder only the user can open, also when it exists already.
+pub fn private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
 /// Like [`write_atomic`], for what only the user may read: no other account
 /// can open it at any time.
 pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
@@ -331,6 +339,13 @@ mod tests {
         let mut seen = String::new();
         std::io::Read::read_to_string(&mut old, &mut seen).unwrap();
         assert_eq!(seen, "x");
+        private_dir(&dir.join("a/b")).unwrap();
+        std::fs::set_permissions(dir.join("a"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&dir.join("a")).unwrap();
+        for d in ["a", "a/b"] {
+            let mode = std::fs::metadata(dir.join(d)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{d}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

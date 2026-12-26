@@ -794,6 +794,11 @@ pub fn slug(text: &str) -> String {
     if out.is_empty() { "x".into() } else { out }
 }
 
+/// Text without control characters: a terminal would obey them.
+fn plain(text: &str) -> String {
+    text.replace(char::is_control, "?")
+}
+
 /// The PC summary as plain text, for `specs` and "Copy as text".
 pub fn summary_text(system: &[Spec], items: &[Item]) -> String {
     fn value(s: &Spec) -> String {
@@ -809,6 +814,8 @@ pub fn summary_text(system: &[Spec], items: &[Item]) -> String {
             ),
             other => other.to_string(),
         };
+        // Names come from devices, which can write anything into them.
+        let v = plain(&v);
         match s.unit {
             Some("bytes") => s.value.as_u64().map_or(v, format_bytes),
             Some(unit) => format!("{v} {unit}"),
@@ -826,7 +833,11 @@ pub fn summary_text(system: &[Spec], items: &[Item]) -> String {
         } else {
             " (disconnected)"
         };
-        out.push_str(&format!("\n{pad}[{}] {}{state}\n", item.kind, item.name));
+        out.push_str(&format!(
+            "\n{pad}[{}] {}{state}\n",
+            item.kind,
+            plain(&item.name)
+        ));
         for s in &item.specs {
             out.push_str(&format!("{pad}  {:<12} {}\n", s.key, value(s)));
         }

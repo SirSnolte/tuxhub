@@ -113,7 +113,8 @@ impl History {
     /// one is created; the event `history-reset` says so.
     pub fn open(path: &Path, now_ms: i64) -> Self {
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            // Holds what scripts printed and which programs ran.
+            let _ = crate::config::private_dir(dir);
         }
         let mut reset = false;
         let conn = match open_checked(path) {

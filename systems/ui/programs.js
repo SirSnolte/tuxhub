@@ -87,7 +87,7 @@ function showProgram(p) {
   tuxhub.call("systems.programs.show", { id: p.id }).then(() => showError(null)).catch(showError);
 }
 
-const canStop = (p) => p.state === "running" && !p.foreign && (p.app || !p.live);
+const canStop = (p) => p.state === "running" && p.mine && (p.app || !p.live);
 
 function programRow(p) {
   const running = p.state === "running";
@@ -395,7 +395,7 @@ function renderProgram() {
   const running = p.state === "running";
   const start = el("wa-button", { variant: "brand", disabled: !p.command?.length || running }, el("wa-icon", { slot: "start", src: "icons/play.svg", ariaHidden: "true" }), t("program.start"));
   start.addEventListener("click", () => tuxhub.call("systems.programs.start", { id: p.id }).catch(showError));
-  const stop = el("wa-button", { appearance: "outlined", disabled: p.live ? !canStop(p) : !running || p.foreign }, el("wa-icon", { slot: "start", src: "icons/square.svg", ariaHidden: "true" }), t("program.stop"));
+  const stop = el("wa-button", { appearance: "outlined", disabled: p.live ? !canStop(p) : !running || !p.mine }, el("wa-icon", { slot: "start", src: "icons/square.svg", ariaHidden: "true" }), t("program.stop"));
   stop.addEventListener("click", () => askStop(p));
   const folder = el("wa-button", { appearance: "outlined", disabled: !d.data.location }, el("wa-icon", { slot: "start", src: "icons/folder-open.svg", ariaHidden: "true" }), t("folder.open"));
   folder.addEventListener("click", () => showProgram(p));

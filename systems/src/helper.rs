@@ -183,6 +183,7 @@ ExecStart=/usr/local/libexec/tuxhub-systems-helper
 Restart=on-failure
 RuntimeDirectory=tuxhub-systems-helper
 RuntimeDirectoryMode=0755
+MemoryMax=256M
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -223,6 +224,7 @@ RuntimeDirectory=tuxhub-systems-fans
 RuntimeDirectoryMode=0755
 StateDirectory=tuxhub-systems-fans
 StateDirectoryMode=0700
+MemoryMax=256M
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -275,7 +277,7 @@ systemctl restart tuxhub-systems-helper.service tuxhub-systems-fans.service
 pub(crate) const REMOVE_HELPER: &str = "systemctl disable --now tuxhub-systems-fans.service tuxhub-systems-helper.service || true
 rm -f /etc/systemd/system/tuxhub-systems-helper.service /etc/systemd/system/tuxhub-systems-fans.service /etc/tuxhub-systems-helper.conf /usr/local/libexec/tuxhub-systems-helper
 rm -rf /var/lib/tuxhub-systems-fans
-nft delete table inet tuxhub_systems 2>/dev/null || true
+nft list tables 2>/dev/null | sed -n 's/^table inet \\(tuxhub_systems[_0-9]*\\)$/\\1/p' | while read -r t; do nft delete table inet \"$t\" || true; done
 systemctl daemon-reload
 rm -f /usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.systems.policy
 rm -rf /usr/local/libexec/tuxhub-systems
@@ -472,26 +474,28 @@ fn as_root(
 mod tests {
     use super::rules::*;
 
-    fn rule(key: &str, mode: Net, tcp: &[u16]) -> (u32, Rule) {
-        (
-            1000,
-            Rule {
-                key: key.into(),
-                mode,
-                tcp: tcp.into(),
-                udp: vec![],
-            },
-        )
+    fn rule(key: &str, mode: Net, tcp: &[u16]) -> Rule {
+        Rule {
+            key: key.into(),
+            mode,
+            tcp: tcp.into(),
+            udp: vec![],
+        }
     }
 
     #[test]
     fn the_table_is_replaced_as_a_whole_and_covers_open_connections() {
-        let t = table(&[
+        let rules = [
             rule("my-app", Net::Block, &[4000, 4001]),
             rule("b", Net::Lan, &[]),
             rule("c", Net::Count, &[1]),
-        ]);
-        assert!(t.starts_with("table inet tuxhub_systems\ndelete table inet tuxhub_systems\n"));
+        ];
+        let t = table(1000, &rules.iter().collect::<Vec<_>>());
+        let name = "table inet tuxhub_systems_1000";
+        assert!(
+            t.starts_with(&format!("{name}\ndelete {name}\n{name} {{\n")),
+            "{t}"
+        );
         let scope =
             "user.slice/user-1000.slice/user@1000.service/app.slice/tuxhub-prog-my-app.scope";
         assert!(t.contains(&format!(
@@ -500,7 +504,7 @@ mod tests {
         assert!(t.contains("meta skuid 1000 tcp sport { 4000, 4001 } reject"));
         assert!(t.contains("ip daddr != { 10.0.0.0/8") && t.contains("ip6 daddr != { fe80::/10"));
         assert!(!t.contains("sport { 1 }") && t.contains("counter name \"out_1000_c\""));
-        assert!(!table(&[]).contains("chain"));
+        assert!(!table(1, &[]).contains("chain"));
     }
 
     #[test]

@@ -118,7 +118,7 @@ impl Enforcer {
             .map(|p| (p.clone(), "blocked"))
             .collect();
         for ((p, per_run), minutes) in &self.desired.time {
-            if m.program_pids(p).is_empty() {
+            if !m.program_pids(p).iter().any(|(_, own)| *own) {
                 continue;
             }
             let left = i64::from(*minutes) * 60_000 - m.used_ms(p, *per_run);

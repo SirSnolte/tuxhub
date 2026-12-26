@@ -420,12 +420,19 @@ fn labels() -> BTreeMap<String, String> {
     out
 }
 
+fn is_user_mount(file_system: &str) -> bool {
+    file_system == "fuse" || file_system.starts_with("fuse.")
+}
+
 /// The file systems of a partition: `(file system, mount point)`, the
 /// shortest mount point when there are several (Btrfs subvolumes).
 fn mount_of(name: &str, disks: Option<&Disks>) -> Option<(String, String)> {
     let names = stacked(name);
     disks?
         .iter()
+        // Everybody can mount a FUSE file system and call it like a disk
+        // (disks through FUSE, such as NTFS, are "fuseblk").
+        .filter(|d| !is_user_mount(&d.file_system().to_string_lossy()))
         .filter(|d| kernel_name(Path::new(d.name())).is_some_and(|k| names.contains(&k)))
         .map(|d| {
             (

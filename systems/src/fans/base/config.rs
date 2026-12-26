@@ -576,6 +576,7 @@ impl Config {
             }
         }
         // Mix parts must exist and must not lead back to themselves.
+        let mut checked = BTreeSet::new();
         for (i, c) in self.curves.iter().enumerate() {
             if let CurveKind::Mix { curves: parts, .. } = &c.kind {
                 for p in parts {
@@ -587,7 +588,7 @@ impl Config {
                     }
                 }
             }
-            if self.mix_cycle(&c.id, &mut Vec::new()) {
+            if self.mix_cycle(&c.id, &mut Vec::new(), &mut checked) {
                 return Err(invalid(
                     format!("curves.{i}.curves"),
                     "the mix leads back to itself",
@@ -683,7 +684,16 @@ impl Config {
         Ok(())
     }
 
-    fn mix_cycle<'a>(&'a self, id: &'a str, path: &mut Vec<&'a str>) -> bool {
+    /// `checked`: curves known to lead to no cycle, so each is looked at once.
+    fn mix_cycle<'a>(
+        &'a self,
+        id: &'a str,
+        path: &mut Vec<&'a str>,
+        checked: &mut BTreeSet<&'a str>,
+    ) -> bool {
+        if checked.contains(id) {
+            return false;
+        }
         if path.contains(&id) {
             return true;
         }
@@ -691,14 +701,17 @@ impl Config {
             return false;
         };
         path.push(id);
-        let found = curves.iter().any(|c| self.mix_cycle(c, path));
+        let found = curves.iter().any(|c| self.mix_cycle(c, path, checked));
         path.pop();
+        if !found {
+            checked.insert(id);
+        }
         found
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -926,6 +939,31 @@ mod tests {
             ]),
         );
         assert_eq!(parse(v).unwrap_err().1, "the mix leads back to itself");
+    }
+
+    /// 60 mixes, each of the eight-fold next one: 8^60 ways to the last.
+    pub(crate) fn nested_mixes() -> serde_json::Value {
+        let mut curves = vec![json!({ "id": "cpu", "name": "C", "type": "flat", "percent": 30 })];
+        for i in 0..60 {
+            let next = if i == 59 {
+                "cpu".to_string()
+            } else {
+                format!("m{}", i + 1)
+            };
+            curves.push(
+                json!({ "id": format!("m{i}"), "name": "M", "type": "mix", "fn": "max",
+                                "curves": vec![next; 8] }),
+            );
+        }
+        json!({ "curves": curves, "profile": "p", "profiles": [{ "id": "p", "name": "P",
+                "controls": { FAN: { "mode": "curve", "curve": "m0" } } }] })
+    }
+
+    #[test]
+    fn deeply_nested_mixes_are_checked_quickly() {
+        let start = std::time::Instant::now();
+        parse(nested_mixes()).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     fn follow_chain(n: usize) -> serde_json::Value {

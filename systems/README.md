@@ -109,8 +109,8 @@ administrator password once. It
   their byte counters;
 - runs no scripts and takes no paths, and only serves the users listed in
   `/etc/tuxhub-systems-helper.conf`, each for their own programs;
-- writes only the nftables table `inet tuxhub_systems` and has no other right
-  than network administration.
+- writes only nftables tables named `inet tuxhub_systems_<user id>` and has no
+  other right than network administration.
 
 `tuxhub-systems helper remove` (Settings › System › Remove helper) removes it
 completely, and so does removing the `.rpm`, `.deb` or Windows package of

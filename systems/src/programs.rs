@@ -52,7 +52,9 @@ impl Detection {
             }
             Detection::Exe(path) => text(path) && is_absolute_any(path),
             Detection::ExeName(n) => text(n) && !n.contains(['/', '\\']),
-            Detection::Desktop(id) => text(id) && !id.contains(['/', '\\']),
+            Detection::Desktop(id) => {
+                text(id) && !id.contains(['/', '\\']) && !id.contains(char::is_control)
+            }
             Detection::Steam(id) => {
                 (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
             }

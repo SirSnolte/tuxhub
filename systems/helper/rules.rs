@@ -85,20 +85,32 @@ const LAN4: &str =
 #[cfg(unix)]
 const LAN6: &str = "{ fe80::/10, fc00::/7, ff00::/8 }";
 
-/// The complete table for `nft -f`, replacing the old one in one step.
-/// `rules` are checked and their scopes exist.
+/// Every table starts with this; the user id follows.
 #[cfg(unix)]
-pub fn table(rules: &[(u32, Rule)]) -> String {
-    let out = String::from("table inet tuxhub_systems\ndelete table inet tuxhub_systems\n");
+pub const TABLE: &str = "tuxhub_systems";
+
+/// Name of the counter of a program; `dir` is `out` or `in`.
+#[cfg(unix)]
+pub fn counter(dir: &str, uid: u32, key: &str) -> String {
+    format!("{dir}_{uid}_{}", key.replace('-', "_"))
+}
+
+/// The complete table of a user for `nft -f`, replacing the old one in one
+/// step. Each user has an own one: nft refuses a table as a whole when a
+/// scope in it ends at that moment. `rules` are checked and their scopes exist.
+#[cfg(unix)]
+pub fn table(uid: u32, rules: &[&Rule]) -> String {
+    let table = format!("{TABLE}_{uid}");
+    let out = format!("table inet {table}\ndelete table inet {table}\n");
     if rules.is_empty() {
         return out;
     }
     let (mut counters, mut output, mut input) = (String::new(), String::new(), String::new());
-    for (uid, r) in rules {
-        let name = format!("{uid}_{}", r.key.replace('-', "_"));
-        let scope = format!("socket cgroupv2 level 5 \"{}\"", cgroup(*uid, &r.key));
-        counters += &format!("  counter out_{name} {{ }}\n  counter in_{name} {{ }}\n");
-        input += &format!("    iifname != \"lo\" {scope} counter name \"in_{name}\"\n");
+    for r in rules {
+        let [sent, received] = ["out", "in"].map(|d| counter(d, uid, &r.key));
+        let scope = format!("socket cgroupv2 level 5 \"{}\"", cgroup(uid, &r.key));
+        counters += &format!("  counter {sent} {{ }}\n  counter {received} {{ }}\n");
+        input += &format!("    iifname != \"lo\" {scope} counter name \"{received}\"\n");
         let mut who = vec![scope];
         for (protocol, ports) in [("tcp", &r.tcp), ("udp", &r.udp)] {
             if !ports.is_empty() && r.mode != Net::Count {
@@ -126,12 +138,12 @@ pub fn table(rules: &[(u32, Rule)]) -> String {
                 Net::Count => {}
             }
             if w.starts_with("socket") {
-                output += &format!("    oifname != \"lo\" {w} counter name \"out_{name}\"\n");
+                output += &format!("    oifname != \"lo\" {w} counter name \"{sent}\"\n");
             }
         }
     }
     out + &format!(
-        "table inet tuxhub_systems {{\n{counters}  chain output {{\n    type filter hook output priority -5; policy accept;\n{output}  }}\n  \
+        "table inet {table} {{\n{counters}  chain output {{\n    type filter hook output priority -5; policy accept;\n{output}  }}\n  \
          chain input {{\n    type filter hook input priority -5; policy accept;\n{input}  }}\n}}\n"
     )
 }

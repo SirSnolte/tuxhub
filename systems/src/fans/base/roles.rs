@@ -19,6 +19,27 @@ fn label_has(s: &Sensor, words: &[&str]) -> bool {
     words.iter().any(|w| l.contains(w))
 }
 
+const HOTTEST: &[&str] = &["junction", "hotspot", "edge"];
+
+/// The hottest spot of every graphics card.
+pub fn cards(sensors: &[Sensor]) -> Vec<String> {
+    let chip = |s: &Sensor| {
+        s.id.rsplit_once(':')
+            .map_or(s.id.clone(), |(c, _)| c.into())
+    };
+    let mut cards = std::collections::BTreeMap::<String, Vec<&Sensor>>::new();
+    for s in sensors.iter().filter(|s| s.device == Device::Gpu) {
+        cards.entry(chip(s)).or_default().push(s);
+    }
+    let best = |list: &Vec<&Sensor>| {
+        let named = HOTTEST
+            .iter()
+            .find_map(|w| list.iter().find(|s| label_has(s, &[w])));
+        named.unwrap_or(&list[0]).id.clone()
+    };
+    cards.values().map(best).collect()
+}
+
 /// Picks the sensor for CPU, graphics card (hotspot), water (only if there
 /// is one) and mainboard.
 pub fn sources(sensors: &[Sensor]) -> Vec<Source> {
@@ -57,7 +78,7 @@ pub fn sources(sensors: &[Sensor]) -> Vec<Source> {
     board.sort_by_key(|s| s.id.starts_with("acpitz:"));
     [
         pick("cpu", of(Device::Cpu), &["package", "tctl", "tdie"]),
-        pick("gpu", of(Device::Gpu), &["junction", "hotspot", "edge"]),
+        pick("gpu", of(Device::Gpu), HOTTEST),
         pick("water", water, &["coolant", "water", "liquid"]),
         pick("board", board, &["system", "mainboard", "motherboard"]),
     ]
@@ -97,6 +118,26 @@ mod tests {
                 ("gpu", "junction".to_string(), Some(61.0)),
                 ("board", "System".to_string(), Some(36.0)),
             ]
+        );
+    }
+
+    #[test]
+    fn every_graphics_card_is_watched() {
+        let dir = test_dir("cards");
+        let mut sys = FakeSys::new(&dir);
+        for (n, name) in ["03", "0a"].iter().enumerate() {
+            let at = format!("pci0000:00/0000:{name}:00.0");
+            let card = sys.chip("amdgpu", Some((&at, "pci")));
+            card.temp(1, 50000, Some("edge"));
+            if n == 0 {
+                card.temp(2, 61000, Some("junction"));
+            }
+        }
+        let got = cards(&hwmon::scan(&dir).sensors);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got[0].ends_with("temp2") && got[1].ends_with("temp1"),
+            "{got:?}"
         );
     }
 
