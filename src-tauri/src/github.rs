@@ -26,6 +26,11 @@ pub struct Asset {
 }
 
 impl Asset {
+    /// Checks the bytes of a downloaded file again right before their use.
+    pub fn check_bytes(&self, bytes: &[u8]) -> Result<(), String> {
+        self.check(bytes.len() as u64, &format!("{:x}", Sha256::digest(bytes)))
+    }
+
     /// Checks a finished download of `size` bytes with the SHA-256 `hash`
     /// (lower case hex) against what GitHub says about the file.
     fn check(&self, size: u64, hash: &str) -> Result<(), String> {
@@ -241,6 +246,8 @@ mod tests {
         };
         assert!(asset.check(3, hash).is_ok());
         assert!(asset.check(2, hash).is_err(), "wrong size");
+        assert!(asset.check_bytes(b"abc").is_ok());
+        assert!(asset.check_bytes(b"abd").is_err(), "swapped file");
         assert!(asset.check(3, &hash.replace('b', "c")).is_err());
         for digest in [None, Some(hash.to_string()), Some(format!("md5:{hash}"))] {
             asset.digest = digest;

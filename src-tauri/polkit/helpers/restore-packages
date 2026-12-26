@@ -9,4 +9,5 @@ check_manager "$1" dnf apt-get
 manager=$1
 shift
 check_names "$@"
+[ "$manager" != apt-get ] || check_apt_names known "$@"
 run "$BIN/$manager" -y install "$@"

@@ -86,6 +86,15 @@ pub fn helper(programs: &Programs, purpose: Purpose) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The helper `packages-install` as one shell script, for systems without the
+/// installed helpers (the AppImage): the package goes in on standard input
+/// there too, never as a path another program could swap during the prompt.
+pub fn install_script() -> String {
+    const LIB: &str = include_str!("../polkit/helpers/lib.sh");
+    const INSTALL: &str = include_str!("../polkit/helpers/packages-install");
+    format!("{LIB}\n{}", INSTALL.replace(". \"${0%/*}/lib.sh\"\n", ""))
+}
+
 /// A program pkexec runs: only by its full path.
 pub fn absolute(program: &Path) -> Result<PathBuf, String> {
     if program.is_absolute() {
@@ -467,6 +476,10 @@ pub(crate) mod tests {
             &["dnf", "$(id)"],
             &["dnf", ""],
             &["dnf", "ok", "/bin/sh"],
+            // apt-get would remove "ufw", dnf would take a local file.
+            &["apt-get", "ufw-"],
+            &["dnf", "evil.rpm"],
+            &["apt-get", "evil.deb"],
         ] {
             let r = helper_run(&f, Purpose::PackagesUpdate, bad, b"").await;
             assert!(r.is_err(), "{bad:?} was accepted");
@@ -538,6 +551,41 @@ pub(crate) mod tests {
                 "apt-get -y install a",
             ]
         );
+    }
+
+    /// "name+" and names with a dot mean something else to apt-get, unless a
+    /// package has exactly that name.
+    #[tokio::test]
+    async fn apt_names_with_a_second_meaning_must_exist_exactly() {
+        let f = Fakes::new("admin-apt-names");
+        install_helpers(&f);
+        f.set("apt-get", "exit 0");
+        f.set(
+            "dpkg-query",
+            "case $3 in g++|python3.11) exit 0;; *) exit 1;; esac",
+        );
+        f.set(
+            "apt-cache",
+            "printf '%s\\n' g++ g++-13 python3.11 python3.11-dev",
+        );
+        for p in [
+            Purpose::PackagesRemove,
+            Purpose::PackagesUpdate,
+            Purpose::RestorePackages,
+        ] {
+            helper_run(&f, p, &["apt-get", "g++", "python3.11", "vlc"], b"")
+                .await
+                .unwrap();
+            for bad in ["openssh-server+", "l.b", "python3.1"] {
+                let r = helper_run(&f, p, &["apt-get", "vlc", bad], b"").await;
+                assert!(r.is_err(), "{p:?} took {bad}");
+            }
+        }
+        let runs = calls(&f)
+            .iter()
+            .filter(|c| c.starts_with("apt-get"))
+            .count();
+        assert_eq!(runs, 3);
     }
 
     #[tokio::test]

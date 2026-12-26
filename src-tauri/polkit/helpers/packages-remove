@@ -12,5 +12,8 @@ check_names "$@"
 case $manager in
 dnf) run "$BIN/dnf" -y remove "$@" ;;
 zypper) run "$BIN/zypper" --non-interactive remove "$@" ;;
-apt-get) run "$BIN/apt-get" -y remove "$@" ;;
+apt-get)
+    check_apt_names installed "$@"
+    run "$BIN/apt-get" -y remove "$@"
+    ;;
 esac

@@ -322,6 +322,8 @@ fn valid_command(command: &[String]) -> bool {
 pub(crate) fn valid_package_name(package: &str) -> bool {
     !package.is_empty()
         && !package.starts_with('-')
+        // apt-get removes "name-", dnf and apt-get take these for files.
+        && !["-", ".rpm", ".deb"].iter().any(|end| package.ends_with(end))
         && package
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
@@ -1282,14 +1284,15 @@ pub async fn install<R: Runtime>(
 }
 
 /// Downloads the latest release asset matching `pattern` into the emptied
-/// folder `staging`. Returns the release tag and the downloaded file.
+/// folder `staging`. Returns the release tag, the downloaded file and the
+/// asset with its checksum.
 async fn download_release<R: Runtime>(
     app: &AppHandle<R>,
     staging: &Path,
     id: &str,
     repo: &str,
     pattern: &str,
-) -> Result<(String, PathBuf), String> {
+) -> Result<(String, PathBuf, github::Asset), String> {
     progress(app, stage(id, "resolving", None));
     let rel = github::latest_release(repo).await?;
     let asset = rel
@@ -1319,7 +1322,7 @@ async fn download_release<R: Runtime>(
         );
     })
     .await?;
-    Ok((rel.tag_name, download))
+    Ok((rel.tag_name, download, asset))
 }
 
 /// Downloads the latest release asset matching `pattern` and extracts it to
@@ -1332,7 +1335,7 @@ async fn fetch_release<R: Runtime>(
     repo: &str,
     pattern: &str,
 ) -> Result<(String, String), String> {
-    let (tag, download) = download_release(app, staging, id, repo, pattern).await?;
+    let (tag, download, _) = download_release(app, staging, id, repo, pattern).await?;
     let name = download
         .file_name()
         .unwrap_or_default()
@@ -1437,20 +1440,6 @@ impl PackageManager {
         !matches!(self, Self::Apt)
     }
 
-    fn install_args(self, file: &Path) -> Vec<String> {
-        let file = file.to_string_lossy().into_owned();
-        match self {
-            Self::Dnf | Self::Apt => vec!["install".into(), "-y".into(), file],
-            // Release packages are usually not signed.
-            Self::Zypper => vec![
-                "--non-interactive".into(),
-                "install".into(),
-                "--allow-unsigned-rpm".into(),
-                file,
-            ],
-        }
-    }
-
     fn remove_args(self, package: &str) -> Vec<String> {
         match self {
             Self::Dnf | Self::Apt => vec!["remove".into(), "-y".into(), package.into()],
@@ -1496,26 +1485,21 @@ impl PackageManager {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    /// Installs the package `file` of the app `name` with one password
-    /// prompt: tuxhub's helper `packages-install`, which reads the package
-    /// from standard input, or the package manager through pkexec.
-    async fn install_file(
-        self,
-        programs: &Programs,
-        file: &Path,
-        name: &str,
-    ) -> Result<(), String> {
+    /// Installs the package `bytes` of the app `name` with one password
+    /// prompt. tuxhub's helper `packages-install` reads them from standard
+    /// input; without the installed helper the same script runs directly.
+    async fn install(self, programs: &Programs, bytes: &[u8], name: &str) -> Result<(), String> {
         let purpose = admin::Purpose::PackagesInstall;
         let items = [name.to_string()];
+        let kind = if self.rpm() { "rpm" } else { "deb" };
         if let Some(helper) = admin::helper(programs, purpose) {
-            let bytes =
-                std::fs::read(file).map_err(|e| format!("could not read the package: {e}"))?;
-            let kind = if self.rpm() { "rpm" } else { "deb" };
             let args = [self.program(), kind];
-            return admin::pkexec(programs, purpose, &items, &helper, args, Some(&bytes)).await;
+            return admin::pkexec(programs, purpose, &items, &helper, args, Some(bytes)).await;
         }
-        self.run_privileged(programs, purpose, &items, self.install_args(file))
-            .await
+        let script = admin::install_script();
+        let args = ["-c", &script, "tuxhub", self.program(), kind];
+        let shell = Path::new("/bin/sh");
+        admin::pkexec(programs, purpose, &items, shell, args, Some(bytes)).await
     }
 
     /// Removes `package` of the app `name` with one password prompt: tuxhub's
@@ -1575,7 +1559,7 @@ async fn install_system_package<R: Runtime>(
     let pattern = if pm.rpm() { rpm } else { deb };
     let staging = tools_dir.join(format!(".{id}.new"));
     let result = async {
-        let (tag, file) =
+        let (tag, file, asset) =
             download_release(app, &staging, id, repo, pattern.as_deref().unwrap()).await?;
         // Removal later uses the name from the workshop entry, so it must be
         // the package installed now.
@@ -1586,7 +1570,11 @@ async fn install_system_package<R: Runtime>(
             ));
         }
         progress(app, stage(id, "package", None));
-        pm.install_file(programs, &file, &entry.name).await?;
+        // The file could have been swapped since the download: check the
+        // bytes that go to root.
+        let bytes = std::fs::read(&file).map_err(|e| format!("could not read the package: {e}"))?;
+        asset.check_bytes(&bytes)?;
+        pm.install(programs, &bytes, &entry.name).await?;
         if !Path::new(command).is_file() {
             return Err(format!("the package does not provide {command}"));
         }
@@ -1683,7 +1671,7 @@ async fn install_setup<R: Runtime>(
 ) -> Result<Installed, String> {
     use crate::win_apps;
     let id = entry.id.as_str();
-    let (tag, file) = download_release(app, staging, id, repo, pattern).await?;
+    let (tag, file, _) = download_release(app, staging, id, repo, pattern).await?;
     let previous = load(tools_dir, id).ok();
     let known_key = previous
         .as_ref()
@@ -3136,19 +3124,6 @@ mod tests {
     #[test]
     fn package_manager_commands() {
         use PackageManager::*;
-        let file = Path::new("/data/clock.pkg");
-        assert_eq!(Dnf.install_args(file), ["install", "-y", "/data/clock.pkg"]);
-        assert_eq!(
-            Zypper.install_args(file),
-            [
-                "--non-interactive",
-                "install",
-                "--allow-unsigned-rpm",
-                "/data/clock.pkg"
-            ]
-        );
-        // apt-get treats the argument as a file only with a path.
-        assert_eq!(Apt.install_args(file), ["install", "-y", "/data/clock.pkg"]);
         assert_eq!(Dnf.remove_args("clock"), ["remove", "-y", "clock"]);
         assert_eq!(
             Zypper.remove_args("clock"),
@@ -4311,10 +4286,8 @@ mod tests {
             ),
         );
         f.set("apt-get", "exit 0");
-        let file = f.dir.join("clock-1.0.rpm");
-        std::fs::write(&file, b"package bytes").unwrap();
         PackageManager::Dnf
-            .install_file(&f.programs, &file, "Clock")
+            .install(&f.programs, b"package bytes", "Clock")
             .await
             .unwrap();
         assert_eq!(std::fs::read(&got).unwrap(), b"package bytes");
@@ -4337,6 +4310,41 @@ mod tests {
             )
         );
         assert_eq!(calls[3], "apt-get -y remove clock");
+    }
+
+    /// Without the helper (AppImage) root still gets bytes, never a path in a
+    /// folder of the user.
+    #[tokio::test]
+    async fn without_the_helper_the_package_goes_in_on_standard_input() {
+        let f = Fakes::new("pm-inline");
+        let got = f.dir.join("got");
+        f.set("pkexec", &format!("cat > '{}'", got.display()));
+        PackageManager::Dnf
+            .install(&f.programs, b"package bytes", "Clock")
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), b"package bytes");
+        let calls = f.calls().join("\n");
+        assert!(calls.starts_with("pkexec /bin/sh -c "), "{calls}");
+        assert!(calls.ends_with("tuxhub dnf rpm"), "{calls}");
+        // The script stands alone and refuses unknown arguments.
+        let script = crate::admin::install_script();
+        assert!(!script.contains("/lib.sh"));
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "tuxhub", "rpm", "rpm"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("unsupported package manager"));
+    }
+
+    #[test]
+    fn package_names_with_a_second_meaning_are_refused() {
+        for bad in ["ufw-", "-y", "evil.rpm", "evil.deb", "a b", ""] {
+            assert!(!valid_package_name(bad), "{bad}");
+        }
+        assert!(valid_package_name("g++"));
+        assert!(valid_package_name("python3.11"));
     }
 
     #[tokio::test]

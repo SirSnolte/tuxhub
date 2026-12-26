@@ -5,6 +5,8 @@
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
+# Never the caller's folder: package managers take some names for files in it.
+cd / || exit 1
 
 # Folder of the package managers.
 BIN=/usr/bin
@@ -17,9 +19,10 @@ fail() {
 }
 
 # A package name: letters, digits and . _ + -, not starting with -, no "..".
+# Also not ending with - (apt-get removes such a package) or like a file.
 check_name() {
     case $1 in
-    '' | -* | . | *..* | *[!A-Za-z0-9._+-]*) fail "invalid package name: $1" ;;
+    '' | -* | *- | . | *..* | *.rpm | *.deb | *[!A-Za-z0-9._+-]*) fail "invalid package name: $1" ;;
     esac
     [ "${#1}" -le 255 ] || fail "package name is too long"
 }
@@ -29,6 +32,25 @@ check_names() {
     [ $# -ge 1 ] || fail "no package given"
     for name in "$@"; do
         check_name "$name"
+    done
+}
+
+# apt-get takes "name+" for "install name" and a name with a dot that no
+# package has for a pattern. Such names must belong to a package exactly:
+# an installed one ($1 = installed) or one of the repositories (known).
+check_apt_names() {
+    where=$1
+    shift
+    for name in "$@"; do
+        case $name in
+        *+ | *.*) ;;
+        *) continue ;;
+        esac
+        case $where in
+        installed) "$BIN/dpkg-query" -W -- "$name" >/dev/null 2>&1 ;;
+        known) "$BIN/apt-cache" pkgnames "$name" 2>/dev/null | grep -qxF -- "$name" ;;
+        *) false ;;
+        esac || fail "no such package: $name"
     done
 }
 

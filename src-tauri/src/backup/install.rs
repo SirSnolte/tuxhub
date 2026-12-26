@@ -80,7 +80,7 @@ pub fn plan(install: &Install, os: Platform, app_map: &AppMap) -> Plan {
                 Some(LinuxInstall {
                     package: Some(name),
                     ..
-                }) if format::valid_package(&name) => Plan::Package { name },
+                }) if valid_distro_package(&name) => Plan::Package { name },
                 Some(_) => Plan::Manual,
                 None => Plan::Unknown,
             }
@@ -122,6 +122,11 @@ impl Default for Installer {
 
 /// The package manager to install packages with: its name for tuxhub's
 /// helper, and the program to run without the helper.
+/// A name of a distribution package from a backup.
+fn valid_distro_package(name: &str) -> bool {
+    format::valid_package(name) && crate::tools::valid_package_name(name)
+}
+
 fn package_manager(programs: &Programs) -> Option<(&'static str, PathBuf)> {
     let found = |p: &Path| {
         if p.is_absolute() {
@@ -247,6 +252,32 @@ impl Installer {
         }
     }
 
+    /// The first name apt-get would take for something else: "name+" and
+    /// names with a dot are only packages when one is called exactly that
+    /// (the helper checks the same as root).
+    async fn unknown_apt_package<'a>(
+        &self,
+        apt_get: &Path,
+        names: &'a [String],
+    ) -> Option<&'a str> {
+        let cache = apt_get.with_file_name("apt-cache");
+        for name in names {
+            if !name.ends_with('+') && !name.contains('.') {
+                continue;
+            }
+            let out = self.programs.query(&cache, &["pkgnames", name]).await;
+            let known = out.is_some_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l == name)
+            });
+            if !known {
+                return Some(name);
+            }
+        }
+        None
+    }
+
     /// Installs all `names` with one password prompt: tuxhub's helper
     /// `restore-packages <manager> …`, or `pkexec <manager> -y install …`
     /// without it. A closed password prompt skips them all.
@@ -254,7 +285,7 @@ impl Installer {
         if names.is_empty() {
             return Outcome::Installed;
         }
-        if names.iter().any(|n| !format::valid_package(n)) {
+        if names.iter().any(|n| !valid_distro_package(n)) {
             return Outcome::Failed {
                 message: "invalid package name".into(),
             };
@@ -267,6 +298,13 @@ impl Installer {
         let mut names: Vec<String> = names.to_vec();
         names.sort_unstable();
         names.dedup();
+        if manager == "apt-get"
+            && let Some(name) = self.unknown_apt_package(&program, &names).await
+        {
+            return Outcome::Failed {
+                message: format!("no such package: {name}"),
+            };
+        }
         let purpose = Purpose::RestorePackages;
         let result = match admin::helper(&self.programs, purpose) {
             Some(helper) => {
@@ -595,6 +633,23 @@ mod tests {
                     "dnf -y install a b".to_string()
                 ]
             );
+        }
+
+        /// apt-get removes "ufw-", installs "x+" and takes "l.b" for a pattern.
+        #[tokio::test]
+        async fn a_backup_cannot_turn_a_package_name_into_another_request() {
+            let f = Fakes::new("bk-apt-names");
+            f.set("apt-get", "exit 0");
+            f.set("apt-cache", "echo g++; echo lib.a");
+            f.set("pkexec", "exit 0");
+            let i = installer(&f);
+            for bad in ["ufw-", "ssh+", "l.b", "evil.deb"] {
+                let out = i.packages(&["vlc".into(), bad.into()]).await;
+                assert!(matches!(out, Outcome::Failed { .. }), "{bad}");
+            }
+            assert!(f.calls().iter().all(|c| !c.starts_with("pkexec")));
+            let out = i.packages(&["g++".into(), "lib.a".into()]).await;
+            assert_eq!(out, Outcome::Installed);
         }
 
         /// Edge case 12: the password prompt is closed.
