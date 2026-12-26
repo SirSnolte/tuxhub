@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
+  import { clickedLink } from "./safe-html";
   import { ArrowUp, CircleCheck } from "@lucide/svelte";
   import { t } from "./i18n.svelte";
   import { notesHtml, selfUpdate } from "./self-update.svelte";
@@ -18,11 +19,8 @@
 
   // Open links from the release notes in the browser.
   function onNotesClick(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest("a");
-    if (!a) return;
-    e.preventDefault();
-    const href = a.getAttribute("href") ?? "";
-    if (href.startsWith("http")) openUrl(href);
+    const href = clickedLink(e);
+    if (href?.startsWith("http")) openUrl(href);
   }
 </script>
 
@@ -47,7 +45,7 @@
         {:else if notes}
           <wa-details class="notes" appearance="plain" summary={t("selfupdate.notes")}>
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-            <div class="md" onclick={onNotesClick}>{@html notes}</div>
+            <div class="md" onclick={onNotesClick} onauxclick={onNotesClick}>{@html notes}</div>
           </wa-details>
         {/if}
         {#if selfUpdate.error}<span class="error small">{selfUpdate.error}</span>{/if}

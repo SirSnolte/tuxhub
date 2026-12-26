@@ -32,6 +32,9 @@
     }
   });
 
+  // Everything but replacing tuxhub's own window.
+  const SANDBOX = "allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads";
+
   let reachable = $state<boolean | null>(null);
   let frame = $state<HTMLIFrameElement>();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -86,12 +89,12 @@
       </div>
     </wa-card>
   {:else if local}
-    <iframe bind:this={frame} class="card" title={tool.entry.name} {src}></iframe>
+    <iframe bind:this={frame} class="card" title={tool.entry.name} {src} sandbox={SANDBOX}></iframe>
     <p class="muted small">
       {t("web.wsHint")}
     </p>
   {:else}
-    <iframe bind:this={frame} class="card" title={tool.entry.name} src={tool.manifest.web_url}></iframe>
+    <iframe bind:this={frame} class="card" title={tool.entry.name} src={tool.manifest.web_url} sandbox={SANDBOX}></iframe>
   {/if}
 </div>
 

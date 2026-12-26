@@ -4,7 +4,7 @@
   // System page and the System tab of the settings.
   import { onDestroy } from "svelte";
   import { platform } from "./platform.svelte";
-  import { toolUrl } from "./tool-url";
+  import { toolOrigin, toolUrl } from "./tool-url";
   import { api, errText, type LiveNote } from "./api";
   import { hub, onLiveEvent, onToolEvent, toast } from "./state.svelte";
   import { i18n, t } from "./i18n.svelte";
@@ -41,7 +41,7 @@
   let frameLoaded = $state(false);
 
   function post(msg: Record<string, unknown>) {
-    frame?.contentWindow?.postMessage({ tuxhub: 1, ...msg }, "*");
+    frame?.contentWindow?.postMessage({ tuxhub: 1, ...msg }, toolOrigin(platform.os, id));
   }
 
   /** Files dropped on the tool's page go to the page as `files-dropped` (only regular files
@@ -60,7 +60,8 @@
   onDestroy(() => release?.());
 
   function onmessage(ev: MessageEvent) {
-    if (!frame || ev.source !== frame.contentWindow) return;
+    // A site the frame went to by a link is not the tool any more.
+    if (!frame || ev.source !== frame.contentWindow || ev.origin !== toolOrigin(platform.os, id)) return;
     const msg = ev.data;
     if (!msg || msg.tuxhub !== 1) return;
     if (msg.op === "ready") {

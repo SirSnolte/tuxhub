@@ -2,7 +2,8 @@
 //!
 //! Many web interfaces forbid embedding through `X-Frame-Options` or
 //! `Content-Security-Policy: frame-ancestors`. tuxhub therefore serves local
-//! web interfaces through `toolweb://<id>/<path>` and removes these headers.
+//! web interfaces through `toolweb://<id>/<path>` and lets its own page embed
+//! them instead; the rest of their policy stays.
 //! Only loopback addresses are proxied, so tuxhub is never an open proxy.
 //! WebSockets are not proxied; the separate window covers that case.
 
@@ -54,6 +55,41 @@ pub async fn reachable(url: &Url) -> bool {
         .is_ok()
 }
 
+/// The policy of a web interface at `origin` for its page at `own`
+/// (`toolweb://<id>`): the same, but framed by tuxhub's page only.
+fn embedded_policy(policy: &str, origin: &str, own: &str) -> String {
+    let rest = policy
+        .split(';')
+        .map(str::trim)
+        .filter(|d| {
+            let name = d.split_ascii_whitespace().next().unwrap_or_default();
+            !name.is_empty() && !name.eq_ignore_ascii_case("frame-ancestors")
+        })
+        .map(|directive| {
+            // The interface names itself by the address it is served at.
+            directive
+                .split_ascii_whitespace()
+                .map(|word| match word.strip_prefix(origin) {
+                    Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                        format!("{own}{rest}")
+                    }
+                    _ => word.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+    rest.chain([FRAMED_BY_TUXHUB.to_string()])
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// tuxhub's own page, bundled and in development.
+const FRAMED_BY_TUXHUB: &str = if cfg!(debug_assertions) {
+    "frame-ancestors tauri://localhost http://localhost:*"
+} else {
+    "frame-ancestors tauri://localhost"
+};
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -96,6 +132,19 @@ pub async fn proxy<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Res
         return error_page(StatusCode::BAD_REQUEST, "Invalid path");
     };
 
+    let own = format!("toolweb://{id}");
+    // Only the interface itself changes something in it, not another page
+    // that sends a form or a request here.
+    let reads = matches!(req.method().as_str(), "GET" | "HEAD" | "OPTIONS");
+    if !reads
+        && req
+            .headers()
+            .get(header::ORIGIN)
+            .is_none_or(|o| o.as_bytes() != own.as_bytes())
+    {
+        return error_page(StatusCode::FORBIDDEN, "This page may not do that.");
+    }
+
     let method = reqwest::Method::from_bytes(req.method().as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
     let mut out = client().request(method, target);
@@ -108,6 +157,9 @@ pub async fn proxy<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Res
             out = out.header(name.as_str(), value.as_bytes());
         }
     }
+    if !reads {
+        out = out.header(header::ORIGIN, &origin);
+    }
     let resp = match out.body(req.into_body()).send().await {
         Ok(r) => r,
         Err(e) => {
@@ -119,6 +171,22 @@ pub async fn proxy<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Res
     };
 
     let mut builder = Response::builder().status(resp.status().as_u16());
+    // Several policies apply together; one that cannot be read allows nothing.
+    let policies = resp.headers().get_all(header::CONTENT_SECURITY_POLICY);
+    let mut framed = false;
+    for policy in policies.iter().flat_map(|v| {
+        let text = v.to_str().unwrap_or("default-src 'none'");
+        text.split(',').filter(|p| !p.trim().is_empty())
+    }) {
+        framed = true;
+        builder = builder.header(
+            header::CONTENT_SECURITY_POLICY,
+            embedded_policy(policy, &origin, &own),
+        );
+    }
+    if !framed {
+        builder = builder.header(header::CONTENT_SECURITY_POLICY, FRAMED_BY_TUXHUB);
+    }
     for (name, value) in resp.headers() {
         let n = name.as_str();
         if matches!(
@@ -136,7 +204,7 @@ pub async fn proxy<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Res
             && let Ok(loc) = value.to_str()
             && let Some(rest) = loc.strip_prefix(&origin)
         {
-            builder = builder.header(header::LOCATION, format!("toolweb://{id}{rest}"));
+            builder = builder.header(header::LOCATION, format!("{own}{rest}"));
             continue;
         }
         if let Ok(hn) = HeaderName::from_bytes(n.as_bytes()) {
@@ -154,6 +222,9 @@ pub async fn proxy<R: Runtime>(app: &AppHandle<R>, req: Request<Vec<u8>>) -> Res
 /// Opens the web interface in a separate window (supports WebSockets).
 pub fn open_window(app: &AppHandle, id: &str, title: &str) -> Result<(), String> {
     let url = web_url(app, id)?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("web_url must be an http or https address".into());
+    }
     let label = format!("web-{}", id.replace('.', "-"));
     if let Some(w) = app.get_webview_window(&label) {
         let _ = w.show();
@@ -256,7 +327,11 @@ mod tests {
         assert_eq!(resp.status(), 200);
         assert_eq!(resp.body(), b"hallo");
         assert!(resp.headers().get("x-frame-options").is_none());
-        assert!(resp.headers().get("content-security-policy").is_none());
+        // The tool's own `frame-ancestors 'none'` is gone.
+        assert_eq!(
+            resp.headers().get("content-security-policy").unwrap(),
+            FRAMED_BY_TUXHUB
+        );
         assert_eq!(resp.headers().get("x-keep").unwrap(), "yes");
 
         // A redirect to the tool itself goes back through the proxy.
@@ -278,6 +353,71 @@ mod tests {
             resp.headers().get("location").unwrap(),
             "https://example.com/"
         );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_policy_of_a_web_interface_stays_except_for_the_frame() {
+        let own = |p| embedded_policy(p, "http://127.0.0.1:80", "toolweb://w");
+        assert_eq!(
+            own(
+                "script-src 'self' http://127.0.0.1:80 http://127.0.0.1:8080; Frame-Ancestors 'none'; sandbox"
+            ),
+            format!(
+                "script-src 'self' toolweb://w http://127.0.0.1:8080; sandbox; {FRAMED_BY_TUXHUB}"
+            )
+        );
+        assert_eq!(own(""), FRAMED_BY_TUXHUB);
+    }
+
+    /// Another page in tuxhub can send a request to the proxy, but not change
+    /// anything in the tool.
+    #[tokio::test]
+    async fn only_the_interface_itself_sends_changes() {
+        let (port, rx) = serve(|_| vec!["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".into()]);
+        let (app, base) = mock_hub(&format!("http://127.0.0.1:{port}/change"));
+        let post = |origin: Option<&str>| {
+            let mut req = Request::builder().method("POST").uri("toolweb://w/api");
+            if let Some(o) = origin {
+                req = req.header("origin", o);
+            }
+            proxy(app.handle(), req.body(vec![]).unwrap())
+        };
+        for other in [None, Some("tool://evil"), Some("toolweb://x"), Some("null")] {
+            assert_eq!(post(other).await.status(), 403, "{other:?}");
+        }
+        assert_eq!(post(Some("toolweb://w")).await.status(), 200);
+        let seen = rx.recv().unwrap().to_lowercase();
+        assert!(
+            seen.contains(&format!("origin: http://127.0.0.1:{port}\r\n")),
+            "{seen}"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Only the page of a tool reads its files, and never hidden ones.
+    #[test]
+    fn tool_files_are_for_the_page_of_the_tool() {
+        let (app, base) = mock_hub("http://127.0.0.1:1/files");
+        std::fs::create_dir_all(base.join("tool/.git")).unwrap();
+        std::fs::write(base.join("tool/.git/config"), "x").unwrap();
+        std::fs::write(base.join("tool/.env"), "x").unwrap();
+        std::fs::write(base.join("tool/page.html"), "x").unwrap();
+        let get = |path: &str| crate::serve_tool(app.handle(), &path.parse().unwrap());
+        let page = get("tool://w/page.html");
+        assert_eq!(page.status(), 200);
+        assert!(
+            page.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+        assert_eq!(
+            page.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            crate::commands::serve::FRAMES_OF_TOOLS
+        );
+        for hidden in ["tool://w/.env", "tool://w/.git/config", "tool://w/%2eenv"] {
+            assert_eq!(get(hidden).status(), 404, "{hidden}");
+        }
         std::fs::remove_dir_all(base).unwrap();
     }
 

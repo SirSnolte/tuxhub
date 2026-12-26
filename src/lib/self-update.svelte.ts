@@ -1,9 +1,8 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { marked } from "marked";
-import DOMPurify from "dompurify";
 import { api, errText } from "./api";
+import { safeHtml } from "./safe-html";
 import { t, type Key } from "./i18n.svelte";
 
 /** Interval between automatic checks for a new tuxhub release. */
@@ -19,7 +18,7 @@ export function notesHtml(body: string): string {
   const md = body.replace(/^#{1,6}\s+(\w+)\s*$/gm, (line, name: string) =>
     SECTIONS.includes(name) ? `#### ${t(`selfupdate.section.${name}` as Key)}` : line,
   );
-  return DOMPurify.sanitize(marked.parse(md, { async: false }), { USE_PROFILES: { html: true } });
+  return safeHtml(md);
 }
 
 class SelfUpdate {

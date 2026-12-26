@@ -5,6 +5,7 @@ mod builtin;
 mod commands;
 mod embed;
 mod github;
+mod guard;
 mod hub_apps;
 mod live;
 mod local_apps;
@@ -196,7 +197,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_process::init())
+        .plugin(guard::plugin());
     #[cfg(windows)]
     let builder = builder.plugin(
         tauri_plugin_global_shortcut::Builder::new()
@@ -324,7 +326,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(guard::own_page_only(tauri::generate_handler![
             commands::startup::system_status,
             system::window_unload,
             commands::workshop::workshop_list,
@@ -399,7 +401,7 @@ pub fn run() {
             backup::commands::backup_folder_remove,
             backup::commands::backup_first_run,
             backup::commands::backup_first_run_done,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

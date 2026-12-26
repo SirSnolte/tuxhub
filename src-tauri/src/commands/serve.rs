@@ -46,16 +46,26 @@ pub(crate) fn files_check(paths: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// What a tool page may show in frames: its own pages and the web, but not
+/// the interface of another tool (`tool:`, `toolweb:`), whose buttons it could
+/// put under its own. WebKit ignores `frame-ancestors` for these schemes.
+pub(crate) const FRAMES_OF_TOOLS: &str = "frame-src 'self' http: https: data: blob:";
+
 /// Serves files from the folder of a tool: `tool://<id>/<path>`.
-pub(crate) fn serve_tool(app: &AppHandle, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
+pub(crate) fn serve_tool<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    uri: &tauri::http::Uri,
+) -> Response<Vec<u8>> {
     let reply = |status: StatusCode, mime: &str, body: Vec<u8>| {
         Response::builder()
             .status(status)
             .header(header::CONTENT_TYPE, mime)
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            // No Access-Control-Allow-Origin: only the page of the same tool
+            // reads these files.
             // Revalidate on every load, so an updated tool shows its new
             // interface without restarting tuxhub.
             .header(header::CACHE_CONTROL, "no-cache")
+            .header(header::CONTENT_SECURITY_POLICY, FRAMES_OF_TOOLS)
             .body(body)
             .unwrap()
     };
@@ -65,6 +75,10 @@ pub(crate) fn serve_tool(app: &AppHandle, uri: &tauri::http::Uri) -> Response<Ve
     let id = id.as_str();
     if let Some((body, mime)) = hub_file(&path) {
         return reply(StatusCode::OK, mime, body.to_vec());
+    }
+    // A linked folder can be a checkout: never its .git or .env.
+    if path.split(['/', '\\']).any(|part| part.starts_with('.')) {
+        return not_found();
     }
     let hub = app.state::<Hub>();
     let Ok(inst) = tools::load(&hub.tools_dir, id) else {

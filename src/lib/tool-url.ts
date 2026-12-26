@@ -7,3 +7,8 @@ export function toolUrl(os: Platform, id: string, path: string): string {
   const file = path.replace(/^\/+/, "");
   return os === "windows" ? `http://tool.localhost/${id}/${file}` : `tool://${id}/${file}`;
 }
+
+/** The origin of such a page, for messages from and to it. On Windows all tools share one. */
+export function toolOrigin(os: Platform, id: string): string {
+  return os === "windows" ? "http://tool.localhost" : `tool://${id}`;
+}

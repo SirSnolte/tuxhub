@@ -1,9 +1,8 @@
 <script lang="ts">
   import { t } from "./i18n.svelte";
-  import { marked } from "marked";
-  import DOMPurify from "dompurify";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { api, errText } from "./api";
+  import { clickedLink, safeHtml } from "./safe-html";
 
   let { repo }: { repo: string } = $props();
 
@@ -19,9 +18,8 @@
     api
       .readme(r)
       .then((md) => {
-        // READMEs come from third-party repositories: strip scripts, event
-        // handlers and other active content before rendering.
-        if (r === repo) html = DOMPurify.sanitize(marked.parse(md, { async: false }), { USE_PROFILES: { html: true } });
+        // READMEs come from third-party repositories.
+        if (r === repo) html = safeHtml(md);
       })
       .catch((e) => (error = errText(e)))
       .finally(() => (loading = false));
@@ -29,11 +27,8 @@
 
   // Open links in the browser instead of the tuxhub window.
   function onclick(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest("a");
-    if (!a) return;
-    e.preventDefault();
-    const href = a.getAttribute("href") ?? "";
-    if (href.startsWith("#")) return;
+    const href = clickedLink(e);
+    if (!href || href.startsWith("#")) return;
     const url = href.startsWith("http") ? href : `https://github.com/${repo}/blob/HEAD/${href}`;
     openUrl(url);
   }
@@ -51,7 +46,7 @@
   <p class="muted">{t("readme.unavailable", { error })}</p>
 {:else}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="readme" {onclick}>{@html html}</div>
+  <div class="readme" {onclick} onauxclick={onclick}>{@html html}</div>
 {/if}
 
 <style>
