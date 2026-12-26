@@ -148,6 +148,25 @@ fn app_icons_are_served_as_inert_images() {
 /// Tool processes that ignore `shutdown` and the closed standard input are
 /// killed on exit, all within the same two seconds.
 #[tokio::test]
+async fn a_tool_that_stopped_reading_does_not_hold_up_the_others() {
+    let runtime = std::sync::Arc::new(native::Runtime::default());
+    runtime.spawn_for_test("stuck", "sleep", &["30"]).await;
+    runtime.spawn_for_test("other", "sleep", &["30"]).await;
+    // More than fits into the pipe.
+    let big = serde_json::json!("x".repeat(1 << 20));
+    let r = runtime.clone();
+    let call = tokio::spawn(async move { r.call("stuck", "m", big).await });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    runtime.stop("other").await;
+    // `sleep` does not leave when asked: two seconds, not the call's five.
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    let err = call.await.unwrap().unwrap_err();
+    assert!(err.contains("did not respond"), "{err}");
+    runtime.stop("stuck").await;
+}
+
+#[tokio::test]
 async fn exit_stops_tool_processes() {
     let app = tauri::test::mock_app();
     let base = std::env::temp_dir().join(format!("tuxhub-exit-{}", std::process::id()));

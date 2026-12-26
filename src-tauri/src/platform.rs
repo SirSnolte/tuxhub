@@ -157,6 +157,43 @@ unsafe fn same_user(process: windows_sys::Win32::Foundation::HANDLE) -> bool {
     }
 }
 
+/// Whether the pipe itself belongs to the own account, or to the
+/// administrators as what an elevated program creates does. The id of the
+/// process that created it is not enough: it may be used again.
+#[cfg(windows)]
+unsafe fn owned_by_us(pipe: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    /// `S-1-5-32-544`.
+    const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+    use windows_sys::Win32::Security::{GetLengthSid, OWNER_SECURITY_INFORMATION};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: the caller passes a valid pipe handle; the owner points into the
+    // descriptor, which is freed after the SID was copied.
+    unsafe {
+        let mut owner = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        let failed = GetSecurityInfo(
+            pipe,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        );
+        if failed != 0 || owner.is_null() {
+            return false;
+        }
+        let n = GetLengthSid(owner) as usize;
+        let sid = std::slice::from_raw_parts(owner as *const u8, n).to_vec();
+        LocalFree(descriptor);
+        sid == ADMINISTRATORS || Some(sid) == account_of(GetCurrentProcess())
+    }
+}
+
 /// Whether the server of a connected named pipe runs as the current user.
 /// Any user can create a pipe of any name, so another user could pose as a
 /// tool; such a connection is dropped.
@@ -178,7 +215,7 @@ pub fn pipe_server_is_own_user(pipe: &tokio::net::windows::named_pipe::NamedPipe
         if process.is_null() {
             return false;
         }
-        let own = same_user(process);
+        let own = same_user(process) && owned_by_us(pipe.as_raw_handle());
         CloseHandle(process);
         own
     }

@@ -223,8 +223,13 @@ impl Manifest {
     }
 }
 
+/// A path inside a folder: plain components only. The rule is the same on
+/// both systems, so `C:\\x`, `..\\x` or `\\\\host\\x` never reach Windows.
 pub fn safe_relative(p: &str) -> bool {
-    !p.is_empty() && !p.starts_with('/') && !p.split('/').any(|c| c == "..")
+    !p.is_empty()
+        && !p.starts_with('/')
+        && !p.contains(['\\', ':', '\0'])
+        && !p.split('/').any(|c| c == "..")
 }
 
 /// Ids end up in file paths: only `a-z0-9-_.` are allowed, and no `..`.
@@ -309,7 +314,17 @@ mod tests {
     /// Edge case 14: the start command stays inside the tool folder.
     #[test]
     fn live_command_outside_the_tool_folder_is_refused() {
-        for cmd in ["../evil", "bin/../../evil", "/usr/bin/evil", ""] {
+        for cmd in [
+            "../evil",
+            "bin/../../evil",
+            "/usr/bin/evil",
+            "",
+            // What Windows takes for a way out of the folder.
+            r"..\evil",
+            r"C:\evil.exe",
+            "C:evil.exe",
+            r"\\host\share\evil.exe",
+        ] {
             let m: Manifest = toml::from_str(&format!("[live]\ncommand = {cmd:?}")).unwrap();
             assert!(m.validate().is_err(), "{cmd:?} was accepted");
         }

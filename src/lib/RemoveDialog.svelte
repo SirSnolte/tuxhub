@@ -36,7 +36,7 @@
         seen.add(source);
         const preview: RemovePreview = member.desktopId
           ? await api.localAppRemovePreview(member.desktopId)
-          : { method: "tool", packages: [], blocked: null, needs_admin: false };
+          : await api.toolRemovePreview(member.toolId);
         const same = all.some(
           (s) => s.preview.method === preview.method && s.preview.packages.join() === preview.packages.join() && preview.packages.length > 0,
         );
@@ -83,8 +83,8 @@
         for (const m of entry.members) if (m.tool) await api.quit(m.toolId).catch(() => {});
       }
       for (const s of steps) {
-        if (s.member.desktopId) await api.localAppRemove(s.member.desktopId, keep);
-        else await api.uninstall(s.member.toolId);
+        if (s.member.desktopId) await api.localAppRemove(s.member.desktopId, keep, s.preview.packages);
+        else await api.uninstall(s.member.toolId, s.preview.packages);
       }
       removed = true;
       toast(
@@ -124,7 +124,7 @@
     {:else}
       {#each steps as s (s.member.key)}
         <p class="small muted">{method(s)}</p>
-        {#if s.preview.method === "dnf" && s.preview.packages.length > 1}
+        {#if s.preview.method !== "flatpak" && s.preview.packages.length > 0}
           {#if s.preview.packages.length >= 5}
             <wa-details summary={t("rm.packages", { count: s.preview.packages.length })}>
               <code class="pkgs">{s.preview.packages.join(" ")}</code>

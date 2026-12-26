@@ -123,6 +123,7 @@ fn free_port() -> Result<u16, String> {
 /// Whether the current user listens on `127.0.0.1:port`, by the kernel's
 /// table (`/proc/net/tcp`). Between the choice of a port and xpra's start
 /// another user could take it, and the client would give them the password.
+#[cfg(any(target_os = "linux", test))]
 fn own_listener(table: &str, port: u16, uid: u32) -> bool {
     let address = format!("0100007F:{port:04X}");
     table.lines().skip(1).any(|line| {
@@ -158,9 +159,8 @@ fn new_password() -> std::io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Writes the password file of a session, readable only by the user.
-fn write_password(path: &Path, password: &str) -> std::io::Result<()> {
-    use std::io::Write;
+/// A new file only the user can read.
+fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
     // Always a new file, so one with wider permissions is never reused.
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -170,7 +170,13 @@ fn write_password(path: &Path, password: &str) -> std::io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(password.as_bytes())
+    options.open(path)
+}
+
+/// Writes the password file of a session, readable only by the user.
+fn write_password(path: &Path, password: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    private_file(path)?.write_all(password.as_bytes())
 }
 
 /// Whether the installed xpra checks which page a connection comes from.
@@ -290,7 +296,7 @@ fn run_script(lc: &tools::LaunchCmd, portal_conf_dir: &Path) -> String {
 /// access to sessionStorage and the client fails to start.
 fn url(port: u16, password: &str) -> String {
     let mut url = format!(
-        "/xpra/index.html?server=127.0.0.1&port={port}&ssl=false&floating_menu=false&sound=false"
+        "/xpra/index.html?server=127.0.0.1&port={port}&ssl=false&floating_menu=false&sound=false&remote_logging=false"
     );
     // The client uses up one password per connection and reconnects up to five
     // times by itself.
@@ -436,7 +442,7 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
     let password_file = dir.join("password");
     write_password(&password_file, &password).map_err(|e| e.to_string())?;
     let access = access_args(port, &password_file, checks_origin().await)?;
-    let log = std::fs::File::create(dir.join("xpra.log")).map_err(|e| e.to_string())?;
+    let log = private_file(&dir.join("xpra.log")).map_err(|e| e.to_string())?;
     let log2 = log.try_clone().map_err(|e| e.to_string())?;
 
     let xpra = Command::new("xpra")
@@ -703,6 +709,13 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), a);
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        // An older log others could read is replaced, not reused.
+        let log = dir.join("xpra.log");
+        std::fs::write(&log, "old").unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+        private_file(&log).unwrap();
+        let meta = std::fs::metadata(&log).unwrap();
+        assert_eq!((meta.permissions().mode() & 0o777, meta.len()), (0o600, 0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

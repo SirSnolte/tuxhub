@@ -18,11 +18,12 @@ use windows_sys::Win32::Foundation::{
     GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    GetLengthSid, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
+    GetLengthSid, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
@@ -274,6 +275,37 @@ pub fn own_sid_string() -> io::Result<String> {
     }
 }
 
+/// Whether the pipe itself belongs to the own account, or to the
+/// administrators as what an elevated program creates does. The id of the
+/// process that created it is not enough: it may be used again.
+unsafe fn owned_by_us(pipe: HANDLE) -> bool {
+    /// `S-1-5-32-544`.
+    const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
+    // SAFETY: the caller passes a valid pipe handle; the owner points into the
+    // descriptor, which is freed after the SID was copied.
+    unsafe {
+        let mut owner = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        let failed = GetSecurityInfo(
+            pipe,
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        );
+        if failed != 0 || owner.is_null() {
+            return false;
+        }
+        let n = GetLengthSid(owner) as usize;
+        let sid = std::slice::from_raw_parts(owner as *const u8, n).to_vec();
+        LocalFree(descriptor);
+        sid == ADMINISTRATORS || Some(sid) == account_of(GetCurrentProcess())
+    }
+}
+
 /// Whether the server of a connected pipe runs as the own account. Any
 /// account can create a pipe of any name, so another one could pose as
 /// the service.
@@ -289,7 +321,7 @@ fn server_is_own_account(pipe: HANDLE) -> bool {
             return false;
         }
         let own = account_of(GetCurrentProcess());
-        let same = own.is_some() && own == account_of(process);
+        let same = own.is_some() && own == account_of(process) && owned_by_us(pipe);
         CloseHandle(process);
         same
     }

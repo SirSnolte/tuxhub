@@ -151,7 +151,7 @@ From then on tuxhub updates itself. Installing an update of the `.rpm` or
 Every password prompt says what it is for: right before it appears, tuxhub
 names the task in one sentence ("Your system will ask for your password to
 install tuxhub 0.17.0."), and the system's own window shows a short title
-such as *Install a tuxhub update* instead of a raw command. Closing the
+such as *Remove apps* instead of a raw command. Closing the
 prompt changes nothing and is not reported as an error.
 
 <details>

@@ -340,6 +340,7 @@ pub fn run() {
             commands::installed::local_updates_check,
             commands::installed::local_apps_update,
             commands::installed::local_app_remove_preview,
+            commands::installed::tool_remove_preview,
             commands::installed::local_app_remove,
             commands::installed::local_app_launch,
             commands::hub_settings::app_area_set,

@@ -3,11 +3,17 @@
 use crate::*;
 
 #[tauri::command]
-pub(crate) async fn tool_uninstall(app: AppHandle, id: String) -> Result<(), String> {
+pub(crate) async fn tool_uninstall(
+    app: AppHandle,
+    id: String,
+    packages: Vec<String>,
+) -> Result<(), String> {
     let hub = app.state::<Hub>();
     let inst = tools::load(&hub.tools_dir, &id)?;
     // Before anything is stopped: an app tuxhub may not remove keeps running.
     tools::check_removable(&inst)?;
+    let preview = commands::installed::tool_preview(&hub, &id).await;
+    local_remove::confirmed(&preview, &packages, &inst.entry.name)?;
     hub.runtime.stop(&id).await;
     embed::stop(&app, &id).await;
     quit_app(&hub, &inst, QUIT_WAIT).await?;

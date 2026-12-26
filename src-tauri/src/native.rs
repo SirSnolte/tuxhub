@@ -25,9 +25,12 @@ type Pending = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Reply>>>>;
 
 struct Proc {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Arc<Mutex<ChildStdin>>,
     pending: Pending,
 }
+
+/// Time a tool has to take a request and answer it.
+const ANSWER_TIME: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Serialize)]
 pub struct AddonEvent {
@@ -131,7 +134,7 @@ impl Runtime {
             id.to_string(),
             Proc {
                 child,
-                stdin,
+                stdin: Arc::new(Mutex::new(stdin)),
                 pending,
             },
         );
@@ -141,22 +144,40 @@ impl Runtime {
     pub async fn call(&self, id: &str, method: &str, params: Value) -> Reply {
         let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
-        {
+        // The other tools must not wait for one that stopped reading.
+        let (stdin, pending) = {
+            let procs = self.procs.lock().await;
+            let p = procs.get(id).ok_or("the tool process is not running")?;
+            (p.stdin.clone(), p.pending.clone())
+        };
+        pending.lock().unwrap().insert(n, tx);
+        let mut line = json!({ "id": n, "method": method, "params": params }).to_string();
+        line.push('\n');
+        let mut sent = false;
+        let answer = tokio::time::timeout(ANSWER_TIME, async {
+            {
+                let mut stdin = stdin.lock().await;
+                stdin
+                    .write_all(line.as_bytes())
+                    .await
+                    .map_err(|e| format!("could not send to the tool process: {e}"))?;
+                stdin.flush().await.map_err(|e| e.to_string())?;
+            }
+            sent = true;
+            rx.await
+                .map_err(|_| "the tool process exited".to_string())?
+        })
+        .await;
+        pending.lock().unwrap().remove(&n);
+        if answer.is_err() && !sent {
+            // Half a line may be in its pipe: it cannot be talked to again.
+            eprintln!("{id}: stopped, the tool process does not read its requests");
             let mut procs = self.procs.lock().await;
-            let p = procs.get_mut(id).ok_or("the tool process is not running")?;
-            p.pending.lock().unwrap().insert(n, tx);
-            let mut line = json!({ "id": n, "method": method, "params": params }).to_string();
-            line.push('\n');
-            p.stdin
-                .write_all(line.as_bytes())
-                .await
-                .map_err(|e| format!("could not send to the tool process: {e}"))?;
-            p.stdin.flush().await.map_err(|e| e.to_string())?;
+            if procs.get(id).is_some_and(|p| Arc::ptr_eq(&p.stdin, &stdin)) {
+                procs.remove(id);
+            }
         }
-        tokio::time::timeout(Duration::from_secs(5), rx)
-            .await
-            .map_err(|_| "the tool process did not respond".to_string())?
-            .map_err(|_| "the tool process exited".to_string())?
+        answer.unwrap_or_else(|_| Err("the tool process did not respond".into()))
     }
 
     pub async fn is_running(&self, id: &str) -> bool {
@@ -192,7 +213,7 @@ impl Runtime {
         let stdin = child.stdin.take().expect("stdin piped");
         let proc = Proc {
             child,
-            stdin,
+            stdin: Arc::new(Mutex::new(stdin)),
             pending: Default::default(),
         };
         self.procs.lock().await.insert(id.to_string(), proc);
@@ -204,8 +225,9 @@ impl Runtime {
 /// seconds, also when it does not read its standard input.
 async fn stop_proc(mut p: Proc) {
     let exited = tokio::time::timeout(Duration::from_secs(2), async {
-        let _ = p.stdin.write_all(b"{\"method\":\"shutdown\"}\n").await;
-        let _ = p.stdin.flush().await;
+        let mut stdin = p.stdin.lock().await;
+        let _ = stdin.write_all(b"{\"method\":\"shutdown\"}\n").await;
+        let _ = stdin.flush().await;
         let _ = p.child.wait().await;
     })
     .await

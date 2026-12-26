@@ -95,12 +95,26 @@ pub fn install_script() -> String {
     format!("{LIB}\n{}", INSTALL.replace(". \"${0%/*}/lib.sh\"\n", ""))
 }
 
-/// A program pkexec runs: only by its full path.
+/// Where programs that run as root come from. Never the user's PATH: any
+/// program of the user can put a file of the same name in there.
+const SYSTEM_DIRS: &[&str] = &[
+    "/usr/bin",
+    "/usr/sbin",
+    "/bin",
+    "/sbin",
+    "/run/wrappers/bin",
+    "/run/current-system/sw/bin",
+];
+
+/// A program pkexec runs, and pkexec itself: only by its full path.
 pub fn absolute(program: &Path) -> Result<PathBuf, String> {
     if program.is_absolute() {
         return Ok(program.to_path_buf());
     }
-    crate::embed::which(&program.to_string_lossy())
+    SYSTEM_DIRS
+        .iter()
+        .map(|dir| Path::new(dir).join(program))
+        .find(|p| p.is_file())
         .ok_or_else(|| format!("{} is missing", program.display()))
 }
 
@@ -164,7 +178,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut child = Command::new(&programs.pkexec)
+    let mut child = Command::new(absolute(&programs.pkexec)?)
         .arg(program)
         .args(args)
         .stdin(if input.is_some() {
@@ -200,6 +214,14 @@ pub(crate) mod tests {
     use super::*;
     use crate::tools::Fakes;
     use std::sync::Mutex;
+
+    #[test]
+    fn root_programs_come_from_the_system_only() {
+        let sh = absolute(Path::new("sh")).unwrap();
+        assert!(SYSTEM_DIRS.iter().any(|d| sh.starts_with(d)), "{sh:?}");
+        assert!(absolute(Path::new("tuxhub-no-such-program")).is_err());
+        assert_eq!(absolute(Path::new("/x/dnf")).unwrap(), Path::new("/x/dnf"));
+    }
 
     const HELPERS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/polkit/helpers");
     const POLICY_RPM: &str = concat!(

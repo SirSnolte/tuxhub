@@ -11,6 +11,7 @@
 use crate::admin;
 use crate::embed::which;
 use crate::github;
+use crate::local_remove::RemovePreview;
 use crate::manifest::{Manifest, safe_relative, valid_id};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1523,8 +1524,7 @@ impl PackageManager {
         items: &[String],
         args: Vec<String>,
     ) -> Result<(), String> {
-        let program =
-            which(self.program()).ok_or_else(|| format!("{} is missing", self.program()))?;
+        let program = admin::absolute(Path::new(self.program()))?;
         admin::pkexec(programs, purpose, items, &program, args, None).await
     }
 }
@@ -1607,6 +1607,26 @@ async fn remove_system_package(
         return Ok(());
     }
     pm.remove(programs, package, name).await
+}
+
+/// What removing `inst` as root takes along; `None` when it needs no root.
+pub async fn root_removal(
+    programs: &Programs,
+    inst: &Installed,
+    protected_dir: &Path,
+) -> Option<RemovePreview> {
+    let Source::SystemPackage {
+        package, rpm, deb, ..
+    } = &inst.entry.source
+    else {
+        return None;
+    };
+    let pm = PackageManager::detect(rpm.is_some(), deb.is_some())?;
+    if !pm.installed(package).await {
+        return None;
+    }
+    let dnf = matches!(pm, PackageManager::Dnf);
+    Some(crate::local_remove::package_preview(programs, package, protected_dir, dnf).await)
 }
 
 async fn install_github<R: Runtime>(

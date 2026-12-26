@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { patchWindow } from "../scripts/patch-xpra.mjs";
+import { patchClient, patchWindow } from "../scripts/patch-xpra.mjs";
 import { toolOrigin } from "../src/lib/tool-url.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -15,6 +15,20 @@ test("window titles of embedded apps are text, not HTML", () => {
   assert.equal(patched.match(/\.text\(this\.title\)/g).length, 2);
   // A new version of the client must not lose the fix silently.
   assert.throws(() => patchWindow(patched));
+});
+
+test("an embedded app opens web addresses only", () => {
+  const patched = patchClient(read("static/xpra/js/Client.js"));
+  const body = patched.match(/_process_open_url\(packet\) \{\n([\s\S]*?)\n  \}\n/)[1];
+  const opened = (url) => {
+    const seen = [];
+    const window = { open: () => null, doNotification: (...a) => seen.push(a[3]) };
+    new Function("packet", "window", body).call({ open_url: true, clog() {} }, ["open-url", url], window);
+    return seen;
+  };
+  assert.equal(opened("https://example.org/a?b=1")[0].match(/href="([^"]*)"/)[1], "https://example.org/a?b=1");
+  assert.doesNotMatch(opened(`https://example.org/"><img src=x onerror=1>#"><b>`)[0], /<img|<b>/);
+  for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "x", ""]) assert.deepEqual(opened(bad), []);
 });
 
 test("the build applies the fix", () => {

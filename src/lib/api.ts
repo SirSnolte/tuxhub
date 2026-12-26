@@ -308,7 +308,9 @@ export const api = {
   /** How a start menu app would be uninstalled, and whether tuxhub refuses. */
   localAppRemovePreview: (desktopId: string) => invoke<RemovePreview>("local_app_remove_preview", { desktopId }),
   /** Uninstalls a start menu app; the backend checks the preview again. */
-  localAppRemove: (desktopId: string, keepData: boolean) => invoke<void>("local_app_remove", { desktopId, keepData }),
+  localAppRemove: (desktopId: string, keepData: boolean, packages: string[]) =>
+    invoke<void>("local_app_remove", { desktopId, keepData, packages }),
+  toolRemovePreview: (id: string) => invoke<RemovePreview>("tool_remove_preview", { id }),
   /** Saves a new order of the pinned tools (each of them once). */
   sidebarSetOrder: (order: string[]) => invoke<void>("sidebar_set_order", { order }),
   tools: () => invoke<Tool[]>("tool_list"),
@@ -321,7 +323,8 @@ export const api = {
   runState: (id: string) => invoke<RunState>("tool_run_state", { id }),
   appRunning: (id: string) => invoke<boolean>("tool_app_running", { id }),
   quit: (id: string) => invoke<void>("tool_quit", { id }),
-  uninstall: (id: string) => invoke<void>("tool_uninstall", { id }),
+  /** `packages`: the ones of the preview the user confirmed. */
+  uninstall: (id: string, packages: string[]) => invoke<void>("tool_uninstall", { id, packages }),
   checkUpdate: (id: string) => invoke<string | null>("tool_check_update", { id }),
   linkLocal: (path: string) => invoke<string>("tool_link_local", { path }),
   getSettings: (id: string) => invoke<Settings>("get_settings", { id }),

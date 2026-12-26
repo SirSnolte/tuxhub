@@ -73,6 +73,8 @@ fn tool_urls_name_the_tool_in_the_host_or_on_windows_in_the_path() {
         ("fliq".into(), String::new())
     );
     assert_eq!(at("http://tool.localhost/"), (String::new(), String::new()));
+    // Only that host: another one cannot name a tool in its path.
+    assert_eq!(at("http://x.localhost/fliq/ui").0, "x.localhost");
 }
 
 #[test]

@@ -80,6 +80,11 @@ impl RemovePreview {
         }
     }
 
+    /// A tool tuxhub installed into its own folder.
+    pub fn tool() -> Self {
+        Self::new("tool", vec![], false)
+    }
+
     fn blocked(method: &str, reason: &str) -> Self {
         Self {
             blocked: Some(reason.into()),
@@ -95,8 +100,6 @@ pub struct Env<'a> {
     pub home: &'a Path,
     /// `/etc/dnf/protected.d`.
     pub protected_dir: &'a Path,
-    /// The app is a tool tuxhub installed (removed like one).
-    pub tool: bool,
 }
 
 pub fn home() -> PathBuf {
@@ -206,6 +209,39 @@ async fn dnf_preview(programs: &Programs, package: &str, protected_dir: &Path) -
     preview
 }
 
+/// What removing the package of a tool takes along. Only dnf tells without
+/// root; elsewhere it is the package itself.
+pub async fn package_preview(
+    programs: &Programs,
+    package: &str,
+    protected_dir: &Path,
+    dnf: bool,
+) -> RemovePreview {
+    if dnf {
+        return dnf_preview(programs, package, protected_dir).await;
+    }
+    let mut preview = RemovePreview::new("tool", vec![package.to_string()], true);
+    if let Some(p) = blocking(&preview.packages, protected_dir) {
+        preview.blocked = Some(format!("protected:{p}"));
+    }
+    preview
+}
+
+/// Refuses what is blocked or is not what the user saw: `shown` are the
+/// packages of the preview they confirmed.
+pub fn confirmed(preview: &RemovePreview, shown: &[String], name: &str) -> Result<(), String> {
+    if let Some(why) = &preview.blocked {
+        return Err(format!("{name} is not removed: {why}"));
+    }
+    if preview.packages != shown {
+        return Err(format!(
+            "{name} is not removed: other packages would go with it by now ({})",
+            preview.packages.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// The file of an AppImage and its desktop entry, both inside the home
 /// folder after following links; `None` otherwise.
 fn appimage_files(app: &LocalApp, path: &str, home: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -219,9 +255,6 @@ fn appimage_files(app: &LocalApp, path: &str, home: &Path) -> Option<(PathBuf, P
 
 /// How `app` would be removed.
 pub async fn preview(env: &Env<'_>, app: &LocalApp) -> RemovePreview {
-    if env.tool {
-        return RemovePreview::new("tool", vec![], false);
-    }
     match &app.source {
         LocalSource::Flatpak {
             flatpak_id,
@@ -269,13 +302,17 @@ async fn run(program: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 /// Removes `app` the way [`preview`] tells, after asking it again; refused
-/// when it is blocked. `keep_data`: a Flatpak keeps its data. A tool tuxhub
+/// when it is blocked or no longer takes just the packages of `shown` along.
+/// `keep_data`: a Flatpak keeps its data. A tool tuxhub
 /// installed is not removed here (the caller uninstalls it as a tool).
-pub async fn remove(env: &Env<'_>, app: &LocalApp, keep_data: bool) -> Result<(), String> {
+pub async fn remove(
+    env: &Env<'_>,
+    app: &LocalApp,
+    keep_data: bool,
+    shown: &[String],
+) -> Result<(), String> {
     let preview = preview(env, app).await;
-    if let Some(why) = preview.blocked {
-        return Err(format!("{} is not removed: {why}", app.name));
-    }
+    confirmed(&preview, shown, &app.name)?;
     match (preview.method.as_str(), &app.source) {
         ("flatpak", LocalSource::Flatpak { flatpak_id, .. }) => {
             let flag = if preview.needs_admin {
@@ -293,7 +330,8 @@ pub async fn remove(env: &Env<'_>, app: &LocalApp, keep_data: bool) -> Result<()
         ("dnf", LocalSource::Rpm { package }) => {
             let programs = env.programs;
             let purpose = Purpose::PackagesRemove;
-            let items = [app.name.clone()];
+            // The packages, not the name: that is a text of the menu entry.
+            let items = preview.packages.clone();
             if let Some(helper) = admin::helper(programs, purpose) {
                 let args = ["dnf", package.as_str()];
                 return admin::pkexec(programs, purpose, &items, &helper, args, None).await;
@@ -354,6 +392,10 @@ mod tests {
         })
     }
 
+    async fn shown(env: &Env<'_>, app: &LocalApp) -> Vec<String> {
+        preview(env, app).await.packages
+    }
+
     struct Setup {
         f: Fakes,
         home: PathBuf,
@@ -375,7 +417,6 @@ mod tests {
                 programs: &self.f.programs,
                 home: &self.home,
                 protected_dir: &self.protected,
-                tool: false,
             }
         }
 
@@ -484,17 +525,26 @@ Transaction Summary:
     #[tokio::test]
     async fn remove_asks_again_and_runs_no_pkexec_when_blocked_now() {
         let s = Setup::new("lr-recheck");
+        let gimp = ["gimp".to_string()];
         s.f.set("pkexec", "exit 0");
         s.dnf_removes(&["gimp"]);
         assert_eq!(preview(&s.env(), &rpm("gimp")).await.blocked, None);
         // Meanwhile something changed: now it would take the desktop along.
         s.dnf_removes(&["gimp", "plasma-desktop"]);
-        let err = remove(&s.env(), &rpm("gimp"), true).await.unwrap_err();
+        let err = remove(&s.env(), &rpm("gimp"), true, &gimp)
+            .await
+            .unwrap_err();
         assert!(err.contains("not removed"), "{err}");
+        // Allowed, but not what the user confirmed.
+        s.dnf_removes(&["keepassxc"]);
+        let err = remove(&s.env(), &rpm("gimp"), true, &gimp)
+            .await
+            .unwrap_err();
+        assert!(err.contains("keepassxc"), "{err}");
         assert!(!s.f.calls().iter().any(|c| c.starts_with("pkexec")));
         // Allowed again: one pkexec with dnf remove.
         s.dnf_removes(&["gimp"]);
-        remove(&s.env(), &rpm("gimp"), true).await.unwrap();
+        remove(&s.env(), &rpm("gimp"), true, &gimp).await.unwrap();
         let calls = s.f.calls();
         let pk: Vec<_> = calls.iter().filter(|c| c.starts_with("pkexec")).collect();
         assert_eq!(pk.len(), 1);
@@ -504,9 +554,10 @@ Transaction Summary:
     #[tokio::test]
     async fn with_the_helper_remove_goes_through_its_own_prompt() {
         let s = Setup::new("lr-helper");
+        let gimp = ["gimp".to_string()];
         crate::admin::tests::install_helpers(&s.f);
         s.dnf_removes(&["gimp"]);
-        remove(&s.env(), &rpm("gimp"), true).await.unwrap();
+        remove(&s.env(), &rpm("gimp"), true, &gimp).await.unwrap();
         let calls = s.f.calls();
         let helper = s.f.dir.join("libexec/packages-remove");
         let i = calls
@@ -519,10 +570,13 @@ Transaction Summary:
     #[tokio::test]
     async fn pkexec_cancel_is_reported() {
         let s = Setup::new("lr-cancel");
+        let gimp = ["gimp".to_string()];
         s.f.set("pkexec", "exit 126");
         s.dnf_removes(&["gimp"]);
         assert_eq!(
-            remove(&s.env(), &rpm("gimp"), true).await.unwrap_err(),
+            remove(&s.env(), &rpm("gimp"), true, &gimp)
+                .await
+                .unwrap_err(),
             "cancelled"
         );
     }
@@ -541,15 +595,21 @@ Transaction Summary:
             p,
             RemovePreview::new("flatpak", vec!["org.example.App".into()], false)
         );
-        remove(&s.env(), &user, false).await.unwrap();
-        remove(&s.env(), &user, true).await.unwrap();
+        remove(&s.env(), &user, false, &shown(&s.env(), &user).await)
+            .await
+            .unwrap();
+        remove(&s.env(), &user, true, &shown(&s.env(), &user).await)
+            .await
+            .unwrap();
         let system = app(LocalSource::Flatpak {
             flatpak_id: "org.example.App".into(),
             installations: vec![Installation::System, Installation::User],
             origin: None,
         });
         assert!(preview(&s.env(), &system).await.needs_admin);
-        remove(&s.env(), &system, true).await.unwrap();
+        remove(&s.env(), &system, true, &shown(&s.env(), &system).await)
+            .await
+            .unwrap();
         assert_eq!(
             s.f.calls(),
             [
@@ -571,13 +631,16 @@ Transaction Summary:
             })
         };
         assert_eq!(preview(&s.env(), &game("620")).await.method, "steam");
-        remove(&s.env(), &game("620"), true).await.unwrap();
+        remove(&s.env(), &game("620"), true, &[]).await.unwrap();
         for bad in ["62a", "", "1234567890123", "620;rm", "../620"] {
             assert!(
                 preview(&s.env(), &game(bad)).await.blocked.is_some(),
                 "{bad}"
             );
-            assert!(remove(&s.env(), &game(bad), true).await.is_err(), "{bad}");
+            assert!(
+                remove(&s.env(), &game(bad), true, &[]).await.is_err(),
+                "{bad}"
+            );
         }
         assert_eq!(s.f.calls(), ["xdg-open steam://uninstall/620"]);
     }
@@ -611,14 +674,14 @@ Transaction Summary:
         for a in [&outside, &linked] {
             let p = preview(&s.env(), a).await;
             assert_eq!(p.method, "none");
-            assert!(remove(&s.env(), a, true).await.is_err());
+            assert!(remove(&s.env(), a, true, &[]).await.is_err());
         }
         assert!(elsewhere.is_file());
         assert_eq!(preview(&s.env(), &inside).await.method, "appimage");
         // A running instance is quit before the file goes.
         std::fs::copy("/usr/bin/sleep", &file).unwrap();
         let mut child = tools::spawn_copied(&file, &["30"]).await;
-        remove(&s.env(), &inside, true).await.unwrap();
+        remove(&s.env(), &inside, true, &[]).await.unwrap();
         assert!(!file.exists() && !entry.exists());
         let status = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
@@ -641,7 +704,7 @@ Transaction Summary:
         });
         let p = preview(&s.env(), &a).await;
         assert_eq!(p, RemovePreview::blocked("none", "not-a-package"));
-        assert!(remove(&s.env(), &a, true).await.is_err());
+        assert!(remove(&s.env(), &a, true, &[]).await.is_err());
         assert!(s.f.calls().is_empty());
     }
 }

@@ -194,6 +194,28 @@ pub(crate) async fn listed_app(
         .ok_or_else(|| "this is not an app on this computer".to_string())
 }
 
+/// How a tool tuxhub installed is removed.
+pub(crate) async fn tool_preview(hub: &Hub, id: &str) -> local_remove::RemovePreview {
+    let root = match tools::load(&hub.tools_dir, id) {
+        Ok(inst) => {
+            let dir = Path::new(local_remove::PROTECTED_DIR);
+            tools::root_removal(&hub.programs, &inst, dir).await
+        }
+        Err(_) => None,
+    };
+    root.unwrap_or_else(local_remove::RemovePreview::tool)
+}
+
+#[tauri::command]
+pub(crate) async fn tool_remove_preview(
+    app: AppHandle,
+    id: String,
+) -> Result<local_remove::RemovePreview, String> {
+    let hub = app.state::<Hub>();
+    tools::load(&hub.tools_dir, &id)?;
+    Ok(tool_preview(&hub, &id).await)
+}
+
 pub(crate) async fn remove_preview(
     hub: &Hub,
     app: &local_apps::LocalApp,
@@ -203,8 +225,10 @@ pub(crate) async fn remove_preview(
         programs: &hub.programs,
         home: &home,
         protected_dir: Path::new(local_remove::PROTECTED_DIR),
-        tool: is_tuxhub_tool(hub, app).is_some(),
     };
+    if let Some(id) = is_tuxhub_tool(hub, app) {
+        return tool_preview(hub, &id).await;
+    }
     local_remove::preview(&env, app).await
 }
 
@@ -269,20 +293,20 @@ pub(crate) async fn local_app_remove(
     app: AppHandle,
     desktop_id: String,
     keep_data: bool,
+    packages: Vec<String>,
 ) -> Result<(), String> {
     let hub = app.state::<Hub>();
     let local = listed_app(&hub, &desktop_id).await?;
     if let Some(id) = is_tuxhub_tool(&hub, &local) {
-        tool_uninstall(app.clone(), id).await?;
+        tool_uninstall(app.clone(), id, packages).await?;
     } else {
         let home = local_remove::home();
         let env = local_remove::Env {
             programs: &hub.programs,
             home: &home,
             protected_dir: Path::new(local_remove::PROTECTED_DIR),
-            tool: false,
         };
-        local_remove::remove(&env, &local, keep_data).await?;
+        local_remove::remove(&env, &local, keep_data, &packages).await?;
         // A game is removed by its store later; it stays listed until then.
         if matches!(local.source, local_apps::LocalSource::Game { .. }) {
             return Ok(());

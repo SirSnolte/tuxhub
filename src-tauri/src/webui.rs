@@ -415,7 +415,13 @@ mod tests {
             page.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
             crate::commands::serve::FRAMES_OF_TOOLS
         );
-        for hidden in ["tool://w/.env", "tool://w/.git/config", "tool://w/%2eenv"] {
+        for hidden in [
+            "tool://w/.env",
+            "tool://w/.git/config",
+            "tool://w/%2eenv",
+            "tool://w/%5C%5Chost%5Cshare%5Cx",
+            "tool://w/C:/x",
+        ] {
             assert_eq!(get(hidden).status(), 404, "{hidden}");
         }
         std::fs::remove_dir_all(base).unwrap();

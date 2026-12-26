@@ -77,7 +77,9 @@ pub(crate) fn serve_tool<R: tauri::Runtime>(
         return reply(StatusCode::OK, mime, body.to_vec());
     }
     // A linked folder can be a checkout: never its .git or .env.
-    if path.split(['/', '\\']).any(|part| part.starts_with('.')) {
+    // And nothing Windows takes for another drive or computer: looking it up
+    // alone would already log in there.
+    if !crate::manifest::safe_relative(&path) || path.split('/').any(|part| part.starts_with('.')) {
         return not_found();
     }
     let hub = app.state::<Hub>();
@@ -109,7 +111,7 @@ pub(crate) fn serve_tool<R: tauri::Runtime>(
 pub(crate) fn tool_target(uri: &tauri::http::Uri) -> (String, String) {
     let path = uri.path().trim_start_matches('/');
     match uri.host() {
-        Some(host) if host.ends_with(".localhost") => {
+        Some("tool.localhost") => {
             let (id, rest) = path.split_once('/').unwrap_or((path, ""));
             (percent_decode(id), percent_decode(rest))
         }

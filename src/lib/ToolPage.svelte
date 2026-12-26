@@ -11,9 +11,10 @@
     X,
     Zap,
   } from "@lucide/svelte";
-  import { api, describe, errText, type LiveSchema, type ShortcutStatus, type Tool } from "./api";
+  import { api, describe, errText, type LiveSchema, type RemovePreview, type ShortcutStatus, type Tool } from "./api";
   import { hub, progressText, toast } from "./state.svelte";
   import { t, type Key } from "./i18n.svelte";
+  import { blockedReason } from "./workshop-model";
   import Readme from "./Readme.svelte";
   import SettingsForm from "./SettingsForm.svelte";
   import WebPanel from "./WebPanel.svelte";
@@ -96,6 +97,20 @@
 
   let busy = $state(false);
   let confirming = $state(false);
+  /** What goes when the tool is uninstalled; null while it is checked. */
+  let removal = $state<RemovePreview | null>(null);
+  $effect(() => {
+    if (!confirming) return;
+    removal = null;
+    api.toolRemovePreview(id).then(
+      (p) => (removal = p),
+      (e) => {
+        confirming = false;
+        toast(errText(e));
+      },
+    );
+  });
+  const removalBlocked = $derived(removal?.blocked ? blockedReason(removal.blocked) : null);
 
   // A dismissed notice stays hidden until the tool changes its text.
   const noticeKey = $derived(`notice-dismissed.${id}`);
@@ -296,7 +311,7 @@
 
   function uninstall() {
     confirming = false;
-    run(() => api.uninstall(id), t("tool.removed", { name: tool.entry.name }));
+    run(() => api.uninstall(id, removal?.packages ?? []), t("tool.removed", { name: tool.entry.name }));
   }
 
   /** Removes the tool from tuxhub only; the app stays on the computer. */
@@ -525,15 +540,22 @@
   {#if needsPassword(tool) && !tool.missing && !forgetOnly}
     <p class="muted">{t("tool.passwordHint")}</p>
   {/if}
+  {#if !forgetOnly && removalBlocked}
+    <wa-callout variant="warning">
+      {t("rm.blocked", { name: tool.entry.name, reason: t(removalBlocked.key, removalBlocked.vars) })}
+    </wa-callout>
+  {:else if !forgetOnly && removal?.packages.length}
+    <p>{t("rm.packages", { count: removal.packages.length })}: <code>{removal.packages.join(" ")}</code></p>
+  {/if}
   <div slot="footer" class="dialog-buttons">
     <wa-button appearance="outlined" onclick={() => (confirming = false)}>{t("common.cancel")}</wa-button>
     {#if forgetOnly}
       <wa-button variant="danger" onclick={forget}>{t("tool.forget")}</wa-button>
     {:else if askHow}
       <wa-button appearance="outlined" onclick={forget}>{t("tool.forgetOnly")}</wa-button>
-      <wa-button variant="danger" onclick={uninstall}>{t("tool.uninstallFromPc")}</wa-button>
+      <wa-button variant="danger" disabled={!removal || !!removalBlocked} onclick={uninstall}>{t("tool.uninstallFromPc")}</wa-button>
     {:else}
-      <wa-button variant="danger" onclick={uninstall}>
+      <wa-button variant="danger" disabled={!removal || !!removalBlocked} onclick={uninstall}>
         {isLocal ? t("tool.unlink") : t("tool.uninstall")}
       </wa-button>
     {/if}
