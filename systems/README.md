@@ -55,7 +55,7 @@ for the package scripts of tuxhub.
  tuxhub: System page and Settings › System (ui/ in a frame)    command line
                                 |                                  /
          └── Linux:   $XDG_RUNTIME_DIR/tuxhub/systems.sock (0600)
-             Windows: \\.\pipe\tuxhub-systems (own account only)
+             Windows: \\.\pipe\tuxhub-systems-<account id> (own account only)
                                 |
                    tuxhub-systems daemon (one per user)
 ```

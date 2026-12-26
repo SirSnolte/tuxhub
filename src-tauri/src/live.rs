@@ -1053,10 +1053,20 @@ impl Live {
     /// A busy pipe (all instances connected) is tried again until the timeout.
     #[cfg(windows)]
     async fn dial(&self, id: &str) -> Option<Stream> {
-        let name = pipe_name(id)?;
+        let own = crate::platform::own_sid_string();
+        for name in pipe_names(id, own.as_deref()) {
+            if let Some(client) = self.dial_pipe(&name).await {
+                return Some(client);
+            }
+        }
+        None
+    }
+
+    #[cfg(windows)]
+    async fn dial_pipe(&self, name: &str) -> Option<Stream> {
         let open = async {
             loop {
-                match tokio::net::windows::named_pipe::ClientOptions::new().open(&name) {
+                match tokio::net::windows::named_pipe::ClientOptions::new().open(name) {
                     Ok(client) => return Some(client),
                     Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => {
                         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1272,10 +1282,16 @@ impl Live {
 #[cfg(windows)]
 const PIPE_BUSY: i32 = 231;
 
-/// The named pipe of tool `id`, for valid ids only.
+/// The named pipes of tool `id`, for valid ids only: first the one of the
+/// account `sid`, then the plain one, which all accounts share.
 #[cfg(any(windows, test))]
-pub fn pipe_name(id: &str) -> Option<String> {
-    crate::manifest::valid_id(id).then(|| format!(r"\\.\pipe\tuxhub-{id}"))
+pub fn pipe_names(id: &str, sid: Option<&str>) -> Vec<String> {
+    if !crate::manifest::valid_id(id) {
+        return Vec::new();
+    }
+    let plain = format!(r"\\.\pipe\tuxhub-{id}");
+    let own = sid.map(|s| format!("{plain}-{s}"));
+    own.into_iter().chain([plain]).collect()
 }
 
 /// The socket must be a socket (not a symbolic link) of user `uid`.
@@ -1297,9 +1313,13 @@ mod tests {
 
     #[test]
     fn pipe_names_need_a_valid_tool_id() {
-        assert_eq!(pipe_name("fliq").as_deref(), Some(r"\\.\pipe\tuxhub-fliq"));
+        assert_eq!(pipe_names("fliq", None), [r"\\.\pipe\tuxhub-fliq"]);
+        assert_eq!(
+            pipe_names("fliq", Some("S-1-5-21-1")),
+            [r"\\.\pipe\tuxhub-fliq-S-1-5-21-1", r"\\.\pipe\tuxhub-fliq"]
+        );
         for bad in ["", "../x", r"a\b", "Fliq Clock", "x/y"] {
-            assert_eq!(pipe_name(bad), None, "{bad:?}");
+            assert!(pipe_names(bad, Some("S-1-1")).is_empty(), "{bad:?}");
         }
     }
     use serde_json::json;

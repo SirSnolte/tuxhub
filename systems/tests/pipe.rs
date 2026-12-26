@@ -356,6 +356,16 @@ fn the_helper_checks_users_and_rules() {
         !valid.contains("invalid") && !valid.contains("not allowed"),
         "{valid}"
     );
+    // A client that says nothing is sent away.
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    let start = Instant::now();
+    let silent = std::fs::OpenOptions::new()
+        .access_mode(0x0012_019B)
+        .open(r"\\.\pipe\tuxhub-systems-helper")
+        .unwrap();
+    let _ = (&silent).read_to_end(&mut Vec::new());
+    assert!(start.elapsed() < Duration::from_secs(5));
     std::fs::write(&users, "S-1-5-21-1").unwrap();
     assert!(ask(r#"{"command":"status"}"#).contains("not allowed"));
 }

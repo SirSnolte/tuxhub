@@ -256,7 +256,10 @@ start the application itself (`[run]`).
 - Before it connects, tuxhub checks that the file is a socket (not a
   symbolic link) and belongs to the user running tuxhub.
 - On Windows the application listens on the named pipe
-  `\\.\pipe\tuxhub-<id>` instead, with the same messages. It keeps one
+  `\\.\pipe\tuxhub-<id>-<SID>` instead, with the same messages; `<SID>` is
+  the security identifier of the account, such as `S-1-5-21-…-1001`, because
+  all accounts share the names. tuxhub also tries `\\.\pipe\tuxhub-<id>`,
+  which only one account at a time can use. The application keeps one
   pipe instance waiting for the next client while others are connected.
   tuxhub connects only when the pipe's server runs as the same account as
   tuxhub.

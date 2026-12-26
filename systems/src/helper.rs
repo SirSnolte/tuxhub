@@ -23,10 +23,15 @@ pub fn test_socket() -> Option<PathBuf> {
 fn open() -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     let name = test_socket().unwrap_or_else(|| rules::PIPE.into());
-    std::fs::OpenOptions::new()
+    let pipe = std::fs::OpenOptions::new()
         .access_mode(0x0012_019B)
         .security_qos_flags(0x0001_0000)
-        .open(name)
+        .open(name)?;
+    // While the helper does not run, every account can take the name.
+    if !crate::platform::is_trusted_pipe(&pipe) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(pipe)
 }
 
 fn request(r: &rules::Request) -> Result<Value, String> {
@@ -115,44 +120,73 @@ pub fn apply_net(list: &[(&str, NetMode, &[u32])]) -> Result<(), String> {
 }
 
 /// Program files of each program, seen so far or from its rule.
+/// The files of a program, for its firewall rules.
 #[cfg(windows)]
-static FILES: std::sync::Mutex<
-    std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
-> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+#[derive(Default)]
+struct Files {
+    list: Vec<String>,
+    /// One of them cannot be in a rule.
+    uncovered: Option<String>,
+}
 
 #[cfg(windows)]
-pub fn learn(program: &str, file: &str) {
-    if rules::valid_program(file) {
-        FILES
-            .lock()
-            .unwrap()
-            .entry(program.into())
-            .or_default()
-            .insert(file.into());
+static FILES: std::sync::Mutex<std::collections::BTreeMap<String, Files>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(windows)]
+impl Files {
+    fn add(&mut self, file: &str) {
+        if self.list.iter().any(|f| f == file) {
+            return;
+        }
+        if rules::valid_program(file) && self.list.len() < rules::MAX_FILES {
+            self.list.push(file.into());
+        } else {
+            self.uncovered.get_or_insert_with(|| file.into());
+        }
     }
+}
+
+/// Remembers a file of a program. The one that defines the program comes
+/// first, so what it starts cannot push it out.
+#[cfg(windows)]
+pub fn learn(program: &str, file: &str) {
+    let mut files = FILES.lock().unwrap();
+    files.entry(program.into()).or_default().add(file);
+}
+
+/// Why the rules of a program do not cover all of its files.
+#[cfg(windows)]
+pub fn uncovered(program: &str) -> Option<String> {
+    let files = FILES.lock().unwrap();
+    let file = files.get(program)?.uncovered.as_ref()?;
+    Some(format!("the network rule does not cover {file}"))
 }
 
 #[cfg(windows)]
 pub fn apply_net(list: &[(&str, NetMode, &[u32])]) -> Result<(), String> {
-    let files = FILES.lock().unwrap().clone();
-    let rules = list
-        .iter()
-        .filter_map(|(key, mode, _)| {
-            let mode = match mode {
-                NetMode::Block => rules::Net::Block,
-                NetMode::Lan => rules::Net::Lan,
-                NetMode::Count => return None,
-            };
-            let programs = files.get(*key)?.iter().take(50).cloned().collect();
-            Some(rules::Rule {
-                key: key.to_string(),
-                mode,
-                tcp: vec![],
-                udp: vec![],
-                programs,
+    let rules: Vec<_> = {
+        let files = FILES.lock().unwrap();
+        list.iter()
+            .filter_map(|(key, mode, _)| {
+                let mode = match mode {
+                    NetMode::Block => rules::Net::Block,
+                    NetMode::Lan => rules::Net::Lan,
+                    NetMode::Count => return None,
+                };
+                Some(rules::Rule {
+                    key: key.to_string(),
+                    mode,
+                    tcp: vec![],
+                    udp: vec![],
+                    programs: files.get(*key)?.list.clone(),
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
+    if rules.iter().map(|r| r.programs.len()).sum::<usize>() > rules::MAX_ALL_FILES {
+        return Err("too many programs with a network rule".into());
+    }
     request(&rules::Request::Apply { rules }).map(|_| ())
 }
 
@@ -296,7 +330,8 @@ pub fn remove() -> Result<(), String> {
     if test_socket().is_some() || open().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Ok(());
     }
-    let program = program().ok_or("the helper program is missing next to tuxhub-systems")?;
+    // The installed one: only administrators can change it.
+    let program = crate::platform::installed_helper().ok_or("the installed helper is missing")?;
     crate::elevate::run_windows("remove", json!({}), &program, "uninstall", 60)
 }
 
@@ -588,5 +623,27 @@ mod tests {
         assert!(run("helper"));
         assert_eq!(std::fs::read_to_string(&installed).unwrap(), "helper");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_without_a_rule_are_named_and_the_first_stay() {
+        let mut f = Files::default();
+        f.add(r"C:\game\game.exe");
+        f.add(r"C:\game\game.exe");
+        assert!(f.list.len() == 1 && f.uncovered.is_none());
+        f.add(r"\\server\share\part.exe");
+        assert_eq!(f.uncovered.as_deref(), Some(r"\\server\share\part.exe"));
+        let mut f = Files::default();
+        for i in 0..=rules::MAX_FILES {
+            f.add(&format!(r"C:\game\{i}.exe"));
+        }
+        assert_eq!(f.list.len(), rules::MAX_FILES);
+        assert_eq!(f.list[0], r"C:\game\0.exe");
+        assert_eq!(f.uncovered.as_deref(), Some(r"C:\game\50.exe"));
     }
 }

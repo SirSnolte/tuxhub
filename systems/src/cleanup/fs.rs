@@ -493,18 +493,38 @@ mod windows {
         unsafe { t::SetThreadPriority(t::GetCurrentThread(), t::THREAD_MODE_BACKGROUND_BEGIN) };
     }
 
-    /// Refuses a path with a link in it.
-    fn check_parents(path: &Path) -> io::Result<()> {
-        for p in path.ancestors().skip(1).filter(|p| p.parent().is_some()) {
-            if is_link(&std::fs::symlink_metadata(p)?) {
-                return Err(changed());
-            }
+    /// Refuses a path with a link in it. The folders stay open: meanwhile
+    /// nobody can rename one or turn it into a link.
+    fn pin_parents(path: &Path) -> io::Result<Vec<std::fs::File>> {
+        path.ancestors()
+            .skip(1)
+            .filter(|p| p.parent().is_some())
+            .map(|p| pin_folder(p).map(|(f, _)| f))
+            .collect()
+    }
+
+    /// Opens a folder that is no link. While it is open nobody can rename it,
+    /// and Windows turns only empty folders into links.
+    fn pin_folder(path: &Path) -> io::Result<(std::fs::File, (u64, u64))> {
+        let f = pin(path, READ, w::FILE_SHARE_READ)?;
+        let i = info(&f)?;
+        if i.dwFileAttributes & w::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(changed());
         }
-        Ok(())
+        Ok((f, key(&i)))
+    }
+
+    /// Whether a name stays in its folder. A disk written by another system
+    /// can hold names such as `C:\\x`, which would replace the whole path.
+    pub fn is_plain_name(name: &OsStr) -> bool {
+        let mut parts = Path::new(name).components();
+        matches!(parts.next(), Some(std::path::Component::Normal(n)) if n == name)
+            && parts.next().is_none()
+            && !name.to_string_lossy().contains([':', '/', '\\'])
     }
 
     pub fn delete_file(path: &Path, seen: &Ident) -> io::Result<u64> {
-        check_parents(path)?;
+        let _pinned = pin_parents(path)?;
         let m = std::fs::symlink_metadata(path)?;
         if !m.is_file() || is_placeholder(&m) || ident(path, &m).as_ref() != Some(seen) {
             return Err(changed());
@@ -521,9 +541,10 @@ mod windows {
         stop: &AtomicBool,
         out: &mut Outcome,
     ) {
-        if let Err(e) = check_parents(path) {
-            return out.skip(&e);
-        }
+        let _pinned = match pin_parents(path) {
+            Ok(p) => p,
+            Err(e) => return out.skip(&e),
+        };
         let clean = empty(path, Some(seen), min_age, stop, 0, out);
         if whole
             && clean
@@ -542,10 +563,8 @@ mod windows {
         out: &mut Outcome,
     ) -> bool {
         // Stays open meanwhile, so nobody can swap the folder for a link.
-        let opened = pin(path, READ, w::FILE_SHARE_READ | w::FILE_SHARE_WRITE).and_then(|f| {
-            let i = info(&f)?;
-            let link = i.dwFileAttributes & w::FILE_ATTRIBUTE_REPARSE_POINT != 0;
-            if link || seen.is_some_and(|s| s != key(&i)) {
+        let opened = pin_folder(path).and_then(|(f, id)| {
+            if seen.is_some_and(|s| s != id) {
                 return Err(changed());
             }
             Ok((f, std::fs::read_dir(path)?))
@@ -561,6 +580,11 @@ mod windows {
         for e in entries.flatten() {
             if stop.load(Ordering::Relaxed) {
                 return false;
+            }
+            if !is_plain_name(&e.file_name()) {
+                out.skip(&io::ErrorKind::InvalidFilename.into());
+                clean = false;
+                continue;
             }
             let p = e.path();
             let result = std::fs::symlink_metadata(&p).and_then(|m| {
@@ -603,5 +627,40 @@ mod windows {
             }
         }
         clean
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn names_stay_in_their_folder() {
+            for good in ["a", "a b.txt", ".hidden", "ä"] {
+                assert!(is_plain_name(OsStr::new(good)), "{good}");
+            }
+            for bad in [r"C:\x", "C:", r"\x", r"a\b", "a/b", "..", ".", "", "a:b"] {
+                assert!(!is_plain_name(OsStr::new(bad)), "{bad}");
+            }
+        }
+
+        #[test]
+        fn trees_and_files_go_while_their_folders_are_held() {
+            let root = std::env::temp_dir().join(format!("tuxhub-tree-{}", std::process::id()));
+            std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+            for f in ["one", "a/two", "a/b/c/three"] {
+                std::fs::write(root.join(f), "12345").unwrap();
+            }
+            let one = root.join("one");
+            let seen = ident(&one, &std::fs::symlink_metadata(&one).unwrap()).unwrap();
+            assert_eq!(delete_file(&one, &seen).unwrap(), 5);
+            let tree = root.join("a");
+            let id = ident(&tree, &std::fs::symlink_metadata(&tree).unwrap()).unwrap();
+            let mut out = Outcome::default();
+            let stop = AtomicBool::new(false);
+            delete_tree(&tree, (id.dev, id.ino), true, None, &stop, &mut out);
+            assert_eq!((out.freed, out.skipped), (10, 0), "{:?}", out.reason);
+            assert!(!tree.exists() && !one.exists());
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 }

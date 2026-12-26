@@ -88,6 +88,14 @@ impl Default for Limiter {
                 if !rules.is_empty() || had_net {
                     let result = helper::apply_net(&rules);
                     had_net = !rules.is_empty();
+                    #[cfg(windows)]
+                    for (p, mode, _) in &rules {
+                        if *mode != NetMode::Count
+                            && let Some(e) = helper::uncovered(p)
+                        {
+                            failed.entry(p.to_string()).or_insert(e);
+                        }
+                    }
                     if let Err(e) = result {
                         for (p, ..) in rules {
                             failed.entry(p.to_string()).or_insert_with(|| e.clone());

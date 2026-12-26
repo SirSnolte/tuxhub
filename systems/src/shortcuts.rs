@@ -173,6 +173,16 @@ fn matches(d: &Detection, target: &str) -> bool {
     }
 }
 
+/// Whether a shortcut starts its program as administrator (flag `RunAsUser`
+/// in its header). Such a one is left alone: it would start Systems as
+/// administrator, from a folder the user can write to.
+fn runs_as_admin(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 24];
+    let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head));
+    read.is_ok() && head[21] & 0x20 != 0
+}
+
 fn links(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let (path, ty) = (e.path(), e.file_type());
@@ -233,6 +243,9 @@ pub fn sync(
         .map(|p| (p, false))
         .chain(common.into_iter().map(|p| (p, true)))
     {
+        if runs_as_admin(&path) {
+            continue;
+        }
         let Ok(s) = Shortcut::open(&path) else {
             continue;
         };
@@ -283,4 +296,22 @@ pub fn sync(
         .filter(|p| !now.iter().any(|c| c.program == **p))
         .cloned()
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_that_run_as_administrator_are_known() {
+        let path = std::env::temp_dir().join(format!("tuxhub-{}.lnk", std::process::id()));
+        let cmd = r"C:\windows\system32\cmd.exe";
+        Shortcut::open(&path).unwrap().save(&path, cmd, "").unwrap();
+        assert!(!runs_as_admin(&path));
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[21] |= 0x20;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(runs_as_admin(&path));
+        std::fs::remove_file(path).unwrap();
+    }
 }

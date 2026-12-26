@@ -51,16 +51,23 @@ pub struct Rule {
     pub programs: Vec<String>,
 }
 
+/// Program files in one rule, and in all rules of one user.
+#[cfg(windows)]
+pub const MAX_FILES: usize = 50;
+#[cfg(windows)]
+pub const MAX_ALL_FILES: usize = 500;
+
 /// A full path of a program file without wildcards.
 #[cfg(windows)]
 #[allow(dead_code)]
 pub fn valid_program(p: &str) -> bool {
     let b = p.as_bytes();
     b.len() > 7
+        && p.is_char_boundary(b.len() - 4)
         && b.len() < 1000
         && b[0].is_ascii_alphabetic()
         && &b[1..3] == b":\\"
-        && p.to_ascii_lowercase().ends_with(".exe")
+        && [".exe", ".com", ".scr"].contains(&p[p.len() - 4..].to_ascii_lowercase().as_str())
         && !p[2..].contains(['*', '?', '"', '<', '>', '|', ':', '/', '%'])
         && !p.contains(char::is_control)
 }

@@ -146,6 +146,26 @@ unsafe fn account_of(process: windows_sys::Win32::Foundation::HANDLE) -> Option<
     }
 }
 
+/// The security identifier of the own account as text.
+#[cfg(windows)]
+pub fn own_sid_string() -> Option<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut text = std::ptr::null_mut();
+    // SAFETY: the SID is valid; the text is copied before it is freed.
+    unsafe {
+        let sid = account_of(GetCurrentProcess())?;
+        if ConvertSidToStringSidW(sid.as_ptr().cast_mut().cast(), &mut text) == 0 {
+            return None;
+        }
+        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+        LocalFree(text.cast());
+        Some(sid)
+    }
+}
+
 /// Whether `process` runs as the same account as tuxhub.
 #[cfg(windows)]
 unsafe fn same_user(process: windows_sys::Win32::Foundation::HANDLE) -> bool {

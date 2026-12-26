@@ -20,3 +20,7 @@ cp "$bin"/*.dll "$bin"/*.exe "$bin"/*.config "$out/lhm/"
 curl -fsSL -o "$out/PawnIO_setup.exe" \
   "https://github.com/namazso/PawnIO.Setup/releases/download/$PAWNIO_VERSION/PawnIO_setup.exe"
 echo "$PAWNIO_SHA256  $out/PawnIO_setup.exe" | sha256sum -c
+
+# The helper installs only these files (build.rs).
+(cd "$out" && sha256sum PawnIO_setup.exe lhm/* >SHA256SUMS)
+touch "$systems/build.rs"

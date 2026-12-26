@@ -169,14 +169,14 @@ impl Monitor {
     fn assign(&mut self) {
         let assigned = procs::assign(&self.procs, &self.rules);
         #[cfg(windows)]
-        for (i, exe) in procs::files(&self.procs, &assigned, &self.rules) {
-            crate::helper::learn(&self.programs[i].id, &exe);
-        }
-        #[cfg(windows)]
         for p in &self.programs {
             if let Some(Detection::Exe(exe)) = &p.windows {
                 crate::helper::learn(&p.id, exe);
             }
+        }
+        #[cfg(windows)]
+        for (i, exe) in procs::files(&self.procs, &assigned, &self.rules) {
+            crate::helper::learn(&self.programs[i].id, &exe);
         }
         self.totals = procs::totals(&self.procs, &assigned, self.programs.len());
         self.assigned = assigned;

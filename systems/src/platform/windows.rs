@@ -42,7 +42,6 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-const PIPE_NAME: &str = r"\\.\pipe\tuxhub-systems";
 const MUTEX_NAME: &str = r"Local\tuxhub-systems";
 const BUFFER: u32 = 64 * 1024;
 
@@ -54,9 +53,10 @@ fn last_error() -> io::Error {
     io::Error::last_os_error()
 }
 
-/// Name of the live pipe.
+/// Name of the live pipe. Pipes are shared by all accounts, so the name has
+/// the id of the own one.
 pub fn endpoint() -> io::Result<String> {
-    Ok(PIPE_NAME.to_string())
+    Ok(format!(r"\\.\pipe\tuxhub-systems-{}", own_sid_string()?))
 }
 
 // ------------------------------------------------------------------ Stream
@@ -264,8 +264,19 @@ pub fn own_sid_string() -> io::Result<String> {
     unsafe {
         let sid = account_of(GetCurrentProcess())
             .ok_or_else(|| io::Error::other("cannot read the own account"))?;
+        sid_string(sid.as_ptr() as *mut c_void)
+    }
+}
+
+/// The text form of a security identifier.
+///
+/// # Safety
+/// `sid` points to a valid one.
+unsafe fn sid_string(sid: *mut c_void) -> io::Result<String> {
+    // SAFETY: the caller passes a valid SID; the text is copied, then freed.
+    unsafe {
         let mut out: *mut u16 = std::ptr::null_mut();
-        if ConvertSidToStringSidW(sid.as_ptr() as *mut c_void, &mut out) == 0 {
+        if ConvertSidToStringSidW(sid, &mut out) == 0 {
             return Err(last_error());
         }
         let len = (0..).take_while(|&i| *out.add(i) != 0).count();
@@ -281,6 +292,8 @@ pub fn own_sid_string() -> io::Result<String> {
 unsafe fn owned_by_us(pipe: HANDLE) -> bool {
     /// `S-1-5-32-544`.
     const ADMINISTRATORS: [u8; 16] = [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0];
+    /// `S-1-5-18`.
+    const SYSTEM: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0];
     // SAFETY: the caller passes a valid pipe handle; the owner points into the
     // descriptor, which is freed after the SID was copied.
     unsafe {
@@ -302,8 +315,34 @@ unsafe fn owned_by_us(pipe: HANDLE) -> bool {
         let n = GetLengthSid(owner) as usize;
         let sid = std::slice::from_raw_parts(owner as *const u8, n).to_vec();
         LocalFree(descriptor);
-        sid == ADMINISTRATORS || Some(sid) == account_of(GetCurrentProcess())
+        sid == ADMINISTRATORS || sid == SYSTEM || Some(sid) == account_of(GetCurrentProcess())
     }
+}
+
+/// Whether the pipe of the helper is one of the system, or an own one.
+pub fn is_trusted_pipe(pipe: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the handle is open.
+    unsafe { owned_by_us(pipe.as_raw_handle()) }
+}
+
+/// The helper where its setup put it.
+pub fn installed_helper() -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+    let mut text = std::ptr::null_mut();
+    // SAFETY: the text is NUL-terminated, copied and then freed.
+    let programs = unsafe {
+        let ok = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut text);
+        let programs = (ok >= 0).then(|| {
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
+        });
+        CoTaskMemFree(text.cast());
+        programs?
+    };
+    let file = Path::new(&programs).join(r"tuxhub-systems-helper\tuxhub-systems-helper.exe");
+    file.is_file().then_some(file)
 }
 
 /// Whether the server of a connected pipe runs as the own account. Any
@@ -335,7 +374,11 @@ struct OwnAccountOnly(PSECURITY_DESCRIPTOR);
 impl OwnAccountOnly {
     fn new() -> io::Result<Self> {
         // Protected DACL with a single entry: full access for the own account.
-        let sddl = wide(format!("D:P(A;;GA;;;{})", own_sid_string()?));
+        Self::from_text(&format!("D:P(A;;GA;;;{})", own_sid_string()?))
+    }
+
+    fn from_text(sddl: &str) -> io::Result<Self> {
+        let sddl = wide(sddl);
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: `sddl` is a NUL-terminated string; `sd` is freed in Drop.
         let ok = unsafe {
@@ -372,7 +415,8 @@ pub struct Listener {
 }
 
 fn create_instance(security: &OwnAccountOnly, first: bool) -> io::Result<Stream> {
-    let name = wide(PIPE_NAME);
+    let endpoint = endpoint()?;
+    let name = wide(&endpoint);
     let attributes = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: security.0,
@@ -399,7 +443,7 @@ fn create_instance(security: &OwnAccountOnly, first: bool) -> io::Result<Stream>
     if handle == INVALID_HANDLE_VALUE {
         let e = last_error();
         return Err(if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
-            io::Error::new(io::ErrorKind::AddrInUse, format!("{PIPE_NAME} is in use"))
+            io::Error::new(io::ErrorKind::AddrInUse, format!("{endpoint} is in use"))
         } else {
             e
         });
@@ -420,10 +464,11 @@ pub fn listen() -> io::Result<Listener> {
 pub fn accept(listener: &Listener) -> io::Result<Stream> {
     let pipe = match listener.waiting.lock().unwrap().take() {
         Some(p) => p,
-        None => create_instance(&listener.security, false)?,
+        // Without an own pipe the name is free for everybody.
+        None => create_instance(&listener.security, true)?,
     };
     // SAFETY: the event and OVERLAPPED structure live until the wait ends.
-    unsafe {
+    let connected = unsafe {
         let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
         if event.is_null() {
             return Err(last_error());
@@ -447,11 +492,11 @@ pub fn accept(listener: &Listener) -> io::Result<Stream> {
             }
         };
         CloseHandle(event);
-        connected?;
-    }
-    // The next instance waits before this one is handed out.
+        connected
+    };
+    // The next instance waits before this one is handed out or closed.
     *listener.waiting.lock().unwrap() = Some(create_instance(&listener.security, false)?);
-    Ok(pipe)
+    connected.map(|()| pipe)
 }
 
 /// Pipes disappear with the process.
@@ -459,7 +504,8 @@ pub fn unlisten() {}
 
 /// Connects to the live pipe of the service of the own account.
 pub fn connect() -> io::Result<Stream> {
-    let name = wide(PIPE_NAME);
+    let endpoint = endpoint()?;
+    let name = wide(&endpoint);
     for _ in 0..20 {
         // SAFETY: `name` is NUL-terminated.
         let handle = unsafe {
@@ -478,7 +524,7 @@ pub fn connect() -> io::Result<Stream> {
             if !server_is_own_account(stream.raw()) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    format!("{PIPE_NAME} belongs to another account"),
+                    format!("{endpoint} belongs to another account"),
                 ));
             }
             return Ok(stream);
@@ -715,7 +761,8 @@ pub fn show_in_files(path: &std::path::Path, select: bool) -> Result<(), String>
     let text = path.to_string_lossy();
     let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_string();
     if !select {
-        return open_link(&text);
+        // Without the backslash Windows could start `folder.exe` next to it.
+        return open_link(&format!("{}\\", text.trim_end_matches('\\')));
     }
     // A path cannot contain quotes; Explorer wants them after the comma.
     std::process::Command::new("explorer.exe")
@@ -743,15 +790,128 @@ pub fn prefers_dark() -> Option<bool> {
         .map(|light| light == 0)
 }
 
-/// Whether `dir` is a real folder, not a link to somewhere else. Folders
-/// under the profile of the user are private by default on Windows.
+/// Whether nobody but the own account, the system and administrators may
+/// change what is in `dir`.
+fn only_own_writers(dir: &Path) -> io::Result<bool> {
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
+    };
+    const ACCESS_ALLOWED: u8 = 0;
+    // Write or append data, delete (children), change rights or owner, all.
+    const CHANGE: u32 = 0x2 | 0x4 | 0x40 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x5000_0000;
+    let name = wide(dir.as_os_str());
+    let own = own_sid_string()?;
+    // SAFETY: the pointers into the descriptor are used before it is freed,
+    // and `GetAce` gives only entries inside the list.
+    unsafe {
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        let mut descriptor = std::ptr::null_mut();
+        let e = GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut acl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        );
+        if e != 0 {
+            return Err(io::Error::from_raw_os_error(e as i32));
+        }
+        // Without a list everybody may do everything.
+        let mut fine = !acl.is_null();
+        for i in 0..if fine { u32::from((*acl).AceCount) } else { 0 } {
+            let mut ace = std::ptr::null_mut();
+            if GetAce(acl, i, &mut ace) == 0 {
+                fine = false;
+                break;
+            }
+            if (*ace.cast::<ACE_HEADER>()).AceType != ACCESS_ALLOWED {
+                continue;
+            }
+            let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+            if (*ace).Mask & CHANGE == 0 {
+                continue;
+            }
+            let who = sid_string((&raw mut (*ace).SidStart).cast())?;
+            // System, administrators, and whoever creates a file in it.
+            fine &= who == own || ["S-1-5-18", "S-1-5-32-544", "S-1-3-0"].contains(&who.as_str());
+        }
+        LocalFree(descriptor);
+        Ok(fine)
+    }
+}
+
+/// Whether `dir` is a real folder, not a link to somewhere else, that only
+/// the own account can change.
 pub fn check_private_dir(dir: &Path) -> bool {
     let name = wide(dir.as_os_str());
     // SAFETY: `name` is NUL-terminated.
     let attributes = unsafe { GetFileAttributesW(name.as_ptr()) };
-    dir.is_dir() && attributes != u32::MAX && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    dir.is_dir()
+        && attributes != u32::MAX
+        && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
+        && only_own_writers(dir).unwrap_or(false)
 }
 
+/// Creates a folder for the own account, the system and administrators,
+/// whatever its parent allows.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
-    std::fs::create_dir(dir)
+    let all = |who: &str| format!("(A;OICI;FA;;;{who})");
+    let sddl = format!("D:P{}{}{}", all(&own_sid_string()?), all("SY"), all("BA"));
+    let security = OwnAccountOnly::from_text(&sddl)?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: security.0,
+        bInheritHandle: 0,
+    };
+    let name = wide(dir.as_os_str());
+    // SAFETY: the name is NUL-terminated and the descriptor outlives the call.
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::CreateDirectoryW(name.as_ptr(), &attributes)
+    };
+    if ok == 0 {
+        return Err(last_error());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_folders_are_only_for_the_own_account() {
+        let root = std::env::temp_dir().join(format!("tuxhub-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        create_private_dir(&root).unwrap();
+        assert!(check_private_dir(&root));
+        std::fs::write(root.join("file"), "x").unwrap();
+        assert!(create_private_dir(&root).is_err(), "never an existing one");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!check_private_dir(&root));
+    }
+
+    #[test]
+    fn folders_others_can_change_are_not_private() {
+        let root = std::env::temp_dir().join(format!("tuxhub-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // S-1-1-0: everybody.
+        let security = OwnAccountOnly::from_text("D:P(A;OICI;FA;;;WD)").unwrap();
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: security.0,
+            bInheritHandle: 0,
+        };
+        let name = wide(root.as_os_str());
+        // SAFETY: the name is NUL-terminated and the descriptor is alive.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::CreateDirectoryW(name.as_ptr(), &attributes)
+        };
+        assert_ne!(ok, 0);
+        assert!(!check_private_dir(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

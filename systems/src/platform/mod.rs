@@ -3,7 +3,7 @@
 //!
 //! | | Linux | Windows |
 //! |---|---|---|
-//! | live interface | Unix socket `$XDG_RUNTIME_DIR/tuxhub/systems.sock` (folder 0700, socket 0600) | named pipe `\\.\pipe\tuxhub-systems` (access for the own account only) |
+//! | live interface | Unix socket `$XDG_RUNTIME_DIR/tuxhub/systems.sock` (folder 0700, socket 0600) | named pipe `\\.\pipe\tuxhub-systems-<account id>` (access for the own account only) |
 //! | one service per user | `flock` on `$XDG_RUNTIME_DIR/tuxhub-systems.lock` | named mutex `Local\tuxhub-systems` |
 //! | start at login | systemd user unit | `Run` key of the user |
 //!
