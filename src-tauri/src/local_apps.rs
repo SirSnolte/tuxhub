@@ -1,6 +1,6 @@
 //! Reads the freedesktop `.desktop` entries of apps installed on this PC.
 
-use crate::appstream::AppInfo;
+use crate::appstream::Index;
 use crate::tools::{
     Entry, Installation, PackageFormat, Programs, Source, is_shared_launcher, is_web_app,
 };
@@ -420,14 +420,13 @@ pub fn data_dirs() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".local/share")));
     let system = env("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    home.into_iter()
-        .chain(
-            system
-                .split(':')
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from),
-        )
-        .collect()
+    absolute(home.into_iter().chain(system.split(':').map(PathBuf::from)))
+}
+
+/// Without a drive, "/usr/share" is no absolute path on Windows: any account
+/// could create that folder on the system drive and offer apps in it.
+fn absolute(dirs: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
+    dirs.filter(|d| d.is_absolute()).collect()
 }
 
 /// Largest icon file tuxhub shows.
@@ -1055,18 +1054,20 @@ async fn build_app(
     app: DesktopApp,
     system: bool,
     autostart_dir: &Path,
-    index: &HashMap<String, AppInfo>,
+    index: &Index,
     programs: &Programs,
     data_dirs: &[PathBuf],
 ) -> LocalApp {
     let source = resolve_source(&app, programs).await;
-    let id = app.desktop_id.as_str();
-    let info = app
-        .flatpak_id
-        .as_deref()
-        .and_then(|f| index.get(f))
-        .or_else(|| index.get(id))
-        .or_else(|| index.get(id.strip_suffix(".desktop").unwrap_or(id)));
+    // Only data from where the app comes from.
+    let info = match &source {
+        LocalSource::Flatpak {
+            flatpak_id, origin, ..
+        } => origin
+            .as_deref()
+            .and_then(|remote| index.flatpak(remote, flatpak_id)),
+        _ => index.desktop(&app.desktop_id),
+    };
     let autostart = autostart_matches(&app, autostart_dir);
     LocalApp {
         desktop_file: app.path.clone(),
@@ -1108,7 +1109,7 @@ async fn scan_apps(
     dirs: &[PathBuf],
     desktop: &str,
     autostart_dir: &Path,
-    index: &HashMap<String, AppInfo>,
+    index: &Index,
     programs: &Programs,
 ) -> Vec<LocalApp> {
     let visible: Vec<(DesktopApp, bool)> = apps
@@ -1141,7 +1142,7 @@ async fn list_in(
     dirs: &[PathBuf],
     desktop: &str,
     autostart_dir: &Path,
-    index: &HashMap<String, AppInfo>,
+    index: &Index,
     programs: &Programs,
     catalog: &[Entry],
 ) -> Vec<LocalApp> {
@@ -1208,7 +1209,7 @@ async fn cached_apps(
     dirs: &[PathBuf],
     desktop: &str,
     autostart_dir: &Path,
-    load_index: fn() -> HashMap<String, AppInfo>,
+    load_index: fn() -> Index,
     programs: &Programs,
 ) -> Vec<LocalApp> {
     let stamp = newest_mtime(dirs);
@@ -1235,6 +1236,17 @@ async fn cached_apps(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_data_folders_are_left_out() {
+        let dirs = ["", "share", "/usr/share"].map(PathBuf::from);
+        let kept = absolute(dirs.into_iter());
+        if cfg!(windows) {
+            assert!(kept.is_empty());
+        } else {
+            assert_eq!(kept, [PathBuf::from("/usr/share")]);
+        }
+    }
 
     const FLATPAK: &str = "[Desktop Entry]\nType=Application\nName=StreamController\n\
 X-Flatpak=com.core447.StreamController\n\
@@ -1567,7 +1579,7 @@ Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch.sh com.
             "Steam",
             &steam.display().to_string(),
         );
-        let (none, index) = (f.dir.join("none"), HashMap::new());
+        let (none, index) = (f.dir.join("none"), Index::default());
         let apps = list_in(&[dir], "KDE", &none, &index, &f.programs, &[]).await;
         let game = apps
             .iter()
@@ -1861,7 +1873,7 @@ Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch.sh com.
             &[dir],
             "KDE",
             &f.dir.join("no-autostart"),
-            &HashMap::new(),
+            &Index::default(),
             &f.programs,
             &catalog,
         )
@@ -1905,7 +1917,7 @@ Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch.sh com.
         )
         .unwrap();
         desktop_file(&dir, "g.desktop", "Game", "g");
-        let (none, index) = (f.dir.join("none"), HashMap::new());
+        let (none, index) = (f.dir.join("none"), Index::default());
         let apps = list_in(&[dir], "KDE", &none, &index, &f.programs, &[]).await;
         let listed: Vec<_> = apps
             .iter()
@@ -1999,7 +2011,7 @@ Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch.sh com.
         let dirs = [dir.clone()];
         let cache = std::sync::Mutex::new(None);
         let none = f.dir.join("none");
-        let scan = || cached_apps(&cache, &dirs, "KDE", &none, HashMap::new, &f.programs);
+        let scan = || cached_apps(&cache, &dirs, "KDE", &none, Index::default, &f.programs);
         let first = scan().await;
         assert_eq!(first.len(), 1);
 
@@ -2018,7 +2030,7 @@ Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch.sh com.
         f.flatpak_with(&[Installation::User]);
         let dirs = [flatpak_dir];
         let cache = std::sync::Mutex::new(None);
-        let scan = || cached_apps(&cache, &dirs, "KDE", &none, HashMap::new, &f.programs);
+        let scan = || cached_apps(&cache, &dirs, "KDE", &none, Index::default, &f.programs);
         let apps = scan().await;
         assert_eq!(apply_catalog(apps, &[])[0].name, "StreamController");
         let catalog = [entry(
@@ -2045,7 +2057,7 @@ Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch.sh com.
             std::slice::from_ref(&dir),
             "KDE",
             &f.dir.join("none"),
-            &HashMap::new(),
+            &Index::default(),
             &f.programs,
             &catalog,
         )
@@ -2060,7 +2072,7 @@ Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch.sh com.
             &[dir],
             "KDE",
             &f.dir.join("none"),
-            &HashMap::new(),
+            &Index::default(),
             &f.programs,
             &catalog,
         )
@@ -2083,7 +2095,7 @@ Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch.sh com.
             &[dir],
             "KDE",
             &f.dir.join("none"),
-            &HashMap::new(),
+            &Index::default(),
             &f.programs,
             &[],
         )

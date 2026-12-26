@@ -7,9 +7,18 @@ use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 const MAX_GZ_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_METAINFO_BYTES: u64 = 1024 * 1024;
+/// Limits of one component. Collections come from Flatpak remotes, so their
+/// size must bound the work and the memory they take.
+const MAX_DEPTH: usize = 64;
+const MAX_ATTR_BYTES: usize = 4096;
+const MAX_LAUNCHABLES: usize = 32;
+/// The remote whose texts also describe apps of the distribution.
+const FLATHUB: &str = "flathub";
 const COMPONENT_TYPES: [&str; 3] = ["desktop-application", "desktop", "console-application"];
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -54,8 +63,9 @@ struct Block {
 
 struct Frame {
     name: String,
-    lang: Option<String>,
-    own_lang: Option<String>,
+    /// `xml:lang`, shared with the elements inside.
+    lang: Option<Rc<str>>,
+    own_lang: Option<Rc<str>>,
     attrs: Vec<(String, String)>,
     text: String,
 }
@@ -121,10 +131,11 @@ fn pick_description(docs: &[(Option<String>, Vec<Block>)], cands: &[String]) -> 
     (!text.is_empty()).then_some(text)
 }
 
-fn frame_from(e: &BytesStart, parent_lang: Option<&String>) -> Frame {
+fn frame_from(e: &BytesStart, parent_lang: Option<&Rc<str>>) -> Frame {
     let attrs: Vec<(String, String)> = e
         .attributes()
         .flatten()
+        .filter(|a| a.value.len() <= MAX_ATTR_BYTES)
         .filter_map(|a| {
             Some((
                 a.key.as_ref().to_string(),
@@ -137,7 +148,7 @@ fn frame_from(e: &BytesStart, parent_lang: Option<&String>) -> Frame {
     let own = attrs
         .iter()
         .find(|(k, _)| k == "xml:lang")
-        .map(|(_, v)| v.clone());
+        .map(|(_, v)| Rc::from(v.as_str()));
     Frame {
         name: e.name().as_ref().to_string(),
         lang: own.clone().or_else(|| parent_lang.cloned()),
@@ -166,12 +177,12 @@ impl Parser {
         self.cur.as_mut()?.descriptions.last_mut().map(|(_, b)| b)
     }
 
-    fn open_block(&mut self, kind: BlockKind, own_lang: Option<String>) {
+    fn open_block(&mut self, kind: BlockKind, own_lang: Option<Rc<str>>) {
         let list = self.lists;
         let Some(blocks) = self.description_doc() else {
             return;
         };
-        let lang = own_lang.clone().unwrap_or_default();
+        let lang = own_lang.as_deref().unwrap_or_default().to_string();
         // A block with its own language translates the previous block of its kind.
         if own_lang.is_some()
             && let Some(last) = blocks.last_mut()
@@ -207,7 +218,8 @@ impl Parser {
         if self.cur.is_some() && self.stack.len() == self.comp_depth + 1 && name == "description" {
             let own = self.stack.last().and_then(|f| f.own_lang.clone());
             if let Some(d) = self.cur.as_mut() {
-                d.descriptions.push((own, Vec::new()));
+                d.descriptions
+                    .push((own.map(|l| l.to_string()), Vec::new()));
             }
         } else if self.cur.is_some() && self.stack.len() > self.comp_depth + 1 {
             let own = self.stack.last().and_then(|f| f.own_lang.clone());
@@ -241,8 +253,9 @@ impl Parser {
             };
             let lang = self.stack[self.comp_depth + idx]
                 .own_lang
-                .clone()
-                .unwrap_or_default();
+                .as_deref()
+                .unwrap_or_default()
+                .to_string();
             let Some(buf) = self
                 .description_doc()
                 .and_then(|b| b.last_mut())
@@ -291,7 +304,7 @@ impl Parser {
             return; // only direct children of the component carry data
         }
         let value = frame.text.trim().to_string();
-        let lang = frame.lang.clone().unwrap_or_default();
+        let lang = frame.lang.as_deref().unwrap_or_default().to_string();
         let attr = |k: &str| {
             frame
                 .attrs
@@ -309,7 +322,11 @@ impl Parser {
             }
             "icon" if !value.is_empty() => d.icons.push((attr("type").unwrap_or_default(), value)),
             "url" if !value.is_empty() => d.urls.push((attr("type").unwrap_or_default(), value)),
-            "launchable" if attr("type").as_deref() == Some("desktop-id") && !value.is_empty() => {
+            "launchable"
+                if attr("type").as_deref() == Some("desktop-id")
+                    && !value.is_empty()
+                    && d.launchables.len() < MAX_LAUNCHABLES =>
+            {
                 d.launchables.push(value);
             }
             _ => {}
@@ -356,6 +373,10 @@ fn parse_full(xml: &[u8], lang: &str) -> Vec<(AppInfo, Vec<String>)> {
     // On broken XML the components read so far stay; the broken one is
     // left out (it never reaches `done`).
     loop {
+        // Nothing real nests this deep: the rest of the file is not read.
+        if p.stack.len() > MAX_DEPTH {
+            break;
+        }
         match reader.read_event() {
             Err(_) | Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => p.start(&e),
@@ -429,14 +450,40 @@ fn read_file(path: &Path, gz: bool, max_gz: u64, max_meta: u64) -> Option<Vec<u8
     }
 }
 
-fn build_index(
-    gz: &[PathBuf],
-    meta: &[PathBuf],
-    max_gz: u64,
-    max_meta: u64,
-    lang: &str,
-) -> HashMap<String, AppInfo> {
-    let mut index = HashMap::new();
+/// AppStream data by where it comes from, so a remote only describes its own
+/// apps: the remote's name, or `""` for the metainfo files of the distribution.
+#[derive(Default)]
+pub struct Index(HashMap<String, HashMap<String, Arc<AppInfo>>>);
+
+impl Index {
+    /// The data of a Flatpak from `remote`.
+    pub fn flatpak(&self, remote: &str, id: &str) -> Option<&AppInfo> {
+        self.0.get(remote)?.get(id).map(Arc::as_ref)
+    }
+
+    /// The data of another app, by its desktop file.
+    pub fn desktop(&self, id: &str) -> Option<&AppInfo> {
+        let bare = id.strip_suffix(".desktop").unwrap_or(id);
+        ["", FLATHUB]
+            .iter()
+            .filter_map(|source| self.0.get(*source))
+            .find_map(|apps| apps.get(id).or_else(|| apps.get(bare)))
+            .map(Arc::as_ref)
+    }
+}
+
+/// `<root>/<remote>/<arch>/active/appstream.xml.gz` -> the remote.
+fn remote_of(collection: &Path) -> String {
+    collection
+        .ancestors()
+        .nth(3)
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn build_index(gz: &[PathBuf], meta: &[PathBuf], max_gz: u64, max_meta: u64, lang: &str) -> Index {
+    let mut index = Index::default();
     // The system and the user installation often hold the same Flathub
     // collection: one with the size and change time of another is skipped.
     let mut seen = std::collections::HashSet::new();
@@ -445,17 +492,24 @@ fn build_index(
         .map(|p| (p, true))
         .chain(meta.iter().map(|p| (p, false)));
     for (path, is_gz) in sources {
+        let source = if is_gz {
+            remote_of(path)
+        } else {
+            String::new()
+        };
         if is_gz
             && let Ok(m) = std::fs::metadata(path)
             && let Ok(time) = m.modified()
-            && !seen.insert((m.len(), time))
+            && !seen.insert((source.clone(), m.len(), time))
         {
             continue;
         }
         let Some(xml) = read_file(path, is_gz, max_gz, max_meta) else {
             continue;
         };
+        let apps = index.0.entry(source).or_default();
         for (info, launchables) in parse_full(&xml, lang) {
+            let info = Arc::new(info);
             let bare = info
                 .id
                 .strip_suffix(".desktop")
@@ -465,7 +519,7 @@ fn build_index(
                 .into_iter()
                 .chain(launchables);
             for key in keys {
-                index.entry(key).or_insert_with(|| info.clone());
+                apps.entry(key).or_insert_with(|| info.clone());
             }
         }
     }
@@ -502,7 +556,7 @@ fn flatpak_arch(arch: &str) -> &str {
 
 /// Index of installed apps' AppStream data. Keys are component IDs with and
 /// without `.desktop` plus launchable IDs. Unreadable or oversized files are skipped.
-pub fn load_index() -> HashMap<String, AppInfo> {
+pub fn load_index() -> Index {
     let mut gz = Vec::new();
     let mut roots = vec![PathBuf::from("/var/lib/flatpak/appstream")];
     if let Some(home) = std::env::var_os("HOME") {
@@ -539,6 +593,80 @@ pub fn load_index() -> HashMap<String, AppInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Index {
+        fn contains_key(&self, id: &str) -> bool {
+            self.0.values().any(|apps| apps.contains_key(id))
+        }
+
+        fn is_empty(&self) -> bool {
+            self.0.values().all(HashMap::is_empty)
+        }
+    }
+
+    /// A Flatpak remote's collection file with `xml`.
+    fn collection(root: &Path, remote: &str, xml: &str) -> PathBuf {
+        use std::io::Write;
+        let file = root.join(remote).join("x86_64/active/appstream.xml.gz");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let out = std::fs::File::create(&file).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+        gz.write_all(xml.as_bytes()).unwrap();
+        gz.finish().unwrap();
+        file
+    }
+
+    fn component(id: &str, name: &str, more: &str) -> String {
+        format!("<component type=\"desktop\"><id>{id}</id><name>{name}</name>{more}</component>")
+    }
+
+    #[test]
+    fn a_remote_describes_only_its_own_apps() {
+        let dir = std::env::temp_dir().join(format!("tuxhub-as-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let evil = collection(
+            &dir,
+            "evil",
+            &(component("org.browser", "Fake", "") + &component("org.evil", "Evil", "")),
+        );
+        let hub = collection(&dir, "flathub", &component("org.game", "Game", ""));
+        let idx = build_index(&[evil, hub], &[], MAX_GZ_BYTES, MAX_METAINFO_BYTES, "en");
+        assert!(idx.desktop("org.browser.desktop").is_none());
+        assert!(idx.flatpak("flathub", "org.browser").is_none());
+        assert_eq!(
+            idx.flatpak("evil", "org.evil").unwrap().name.as_deref(),
+            Some("Evil")
+        );
+        assert!(idx.desktop("org.game.desktop").is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The size of a file bounds the work: nesting, long languages and many
+    /// launchables do not multiply it.
+    #[test]
+    fn overloaded_collections_stay_small() {
+        let start = std::time::Instant::now();
+        let good = component("org.good", "Good", "");
+        let deep = component(
+            "org.deep",
+            "Deep",
+            &format!("<description>{}", "<a>".repeat(1_000_000)),
+        );
+        let found = parse(format!("<components>{good}{deep}").as_bytes(), "en");
+        assert_eq!(found.len(), 1, "read up to the overloaded one");
+
+        let lang = "x".repeat(1 << 20);
+        let long = component("org.long", "Long", &format!("<p xml:lang=\"{lang}\"/>"));
+        assert_eq!(parse(long.as_bytes(), "en").len(), 1);
+
+        let many: String = (0..20_000)
+            .map(|i| format!("<launchable type=\"desktop-id\">a{i}.desktop</launchable>"))
+            .collect();
+        let (_, launchables) =
+            &parse_full(component("org.many", "Many", &many).as_bytes(), "en")[0];
+        assert_eq!(launchables.len(), MAX_LAUNCHABLES);
+        assert!(start.elapsed().as_secs() < 20);
+    }
 
     const COLLECTION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <components version="0.16" origin="flathub">
@@ -602,8 +730,14 @@ mod tests {
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].name.as_deref(), Some("Dolphin"));
         let idx = build_index(&[], &[f], MAX_GZ_BYTES, MAX_METAINFO_BYTES, "en");
-        assert_eq!(idx["org.kde.dolphin"].name.as_deref(), Some("Dolphin"));
-        assert_eq!(idx["org.kde.dolphin.desktop"].id, "org.kde.dolphin");
+        assert_eq!(
+            idx.desktop("org.kde.dolphin").unwrap().name.as_deref(),
+            Some("Dolphin")
+        );
+        assert_eq!(
+            idx.desktop("org.kde.dolphin.desktop").unwrap().id,
+            "org.kde.dolphin"
+        );
     }
 
     #[test]
