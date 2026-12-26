@@ -26,6 +26,13 @@ All notable changes to tuxhub are documented in this file. The format follows
   that GitHub names for it.
 - Updated dependencies with known vulnerabilities. The build uses GitHub
   Actions pinned to commits.
+- Reviewed the whole code of tuxhub and Systems and tightened many places:
+  what a backup may restore, what an embedded app or a tool may ask for, and
+  what the programs that run with administrator rights accept.
+- The uninstall dialog always names the packages that go. If the list has
+  changed since, nothing is removed and the dialog has to be opened again.
+- Systems shows programs of other accounts, but no longer changes them.
+- Two accounts on one Windows computer can use Systems at the same time.
 
 ## [0.18.1] - 2026-12-21
 
