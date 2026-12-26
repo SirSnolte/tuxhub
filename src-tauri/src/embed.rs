@@ -120,6 +120,36 @@ fn free_port() -> Result<u16, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Whether the current user listens on `127.0.0.1:port`, by the kernel's
+/// table (`/proc/net/tcp`). Between the choice of a port and xpra's start
+/// another user could take it, and the client would give them the password.
+fn own_listener(table: &str, port: u16, uid: u32) -> bool {
+    let address = format!("0100007F:{port:04X}");
+    table.lines().skip(1).any(|line| {
+        let mut fields = line.split_ascii_whitespace().skip(1);
+        // local address, remote address, state (0A = listening), queues,
+        // timer, retransmits, uid
+        fields.next() == Some(&address)
+            && fields.nth(1) == Some("0A")
+            && fields.nth(3).and_then(|u| u.parse().ok()) == Some(uid)
+    })
+}
+
+/// Whether the session itself answers on `port`.
+async fn session_answers(port: u16) -> bool {
+    let connected = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_ok();
+    #[cfg(target_os = "linux")]
+    if connected {
+        use std::os::unix::fs::MetadataExt;
+        return std::fs::metadata("/proc/self").is_ok_and(|me| {
+            std::fs::read_to_string("/proc/net/tcp").is_ok_and(|t| own_listener(&t, port, me.uid()))
+        });
+    }
+    connected
+}
+
 /// A new random password for one session.
 fn new_password() -> std::io::Result<String> {
     use std::io::Read;
@@ -415,6 +445,9 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
         .arg("--daemon=no")
         .args(access)
         .arg("--html=off")
+        // Only an X server of its own: one that is already there belongs to
+        // somebody else, who would see the app and its input.
+        .arg("--use-display=no")
         .arg(format!("--start-child={}", run_sh.display()))
         .args([
             "--exit-with-children=yes",
@@ -452,10 +485,7 @@ async fn open<R: Runtime>(app: &AppHandle<R>, id: &str) -> Result<EmbedInfo, Str
     // Wait until the session accepts connections.
     let mut ready = false;
     for _ in 0..80 {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
+        if session_answers(port).await {
             ready = true;
             break;
         }
@@ -583,6 +613,27 @@ async fn shutdown(mut s: Session) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_listener_of_the_own_user_is_the_session() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+            \x20  0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1 0 100 0 0 10 0\n\
+            \x20  1: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1001        0 2 1 0 100 0 0 10 0\n\
+            \x20  2: 0100007F:1F92 0100007F:C000 01 00000000:00000000 00:00000000 00000000  1000        0 3 1 0 100 0 0 10 0\n";
+        assert!(own_listener(table, 8080, 1000));
+        assert!(!own_listener(table, 8081, 1000), "of another user");
+        assert!(!own_listener(table, 8082, 1000), "not listening");
+        assert!(!own_listener(table, 8083, 1000), "nobody");
+    }
+
+    #[tokio::test]
+    async fn an_own_listener_answers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(session_answers(port).await);
+        drop(listener);
+        assert!(!session_answers(port).await);
+    }
 
     fn lc(flatpak: bool) -> tools::LaunchCmd {
         if flatpak {
