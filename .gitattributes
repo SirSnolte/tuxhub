@@ -1,0 +1,3 @@
+# The same line endings on Windows: scripts are built into the programs, and the
+# build looks for exact lines in static/xpra.
+* text=auto eol=lf
