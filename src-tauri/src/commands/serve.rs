@@ -107,11 +107,12 @@ pub(crate) fn serve_tool<R: tauri::Runtime>(
 
 /// The tool and the file a tool URL names: `tool://<id>/<path>`, or on
 /// Windows, where the system's web view serves the scheme as
-/// `http://tool.localhost/…`, `http://tool.localhost/<id>/<path>`.
+/// `http://tool.localhost/…`, `http://tool.localhost/<id>/<path>`. Elsewhere
+/// that host names no tool: all tools would share its origin.
 pub(crate) fn tool_target(uri: &tauri::http::Uri) -> (String, String) {
     let path = uri.path().trim_start_matches('/');
     match uri.host() {
-        Some("tool.localhost") => {
+        Some("tool.localhost") if cfg!(windows) => {
             let (id, rest) = path.split_once('/').unwrap_or((path, ""));
             (percent_decode(id), percent_decode(rest))
         }

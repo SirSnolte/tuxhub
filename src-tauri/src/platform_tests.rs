@@ -54,16 +54,26 @@ fn tool_interfaces_get_the_bridge_web_awesome_and_the_theme_from_the_hub() {
     }
 }
 
+fn tool_target_at(url: &str) -> (String, String) {
+    let uri: tauri::http::Uri = url.parse().unwrap();
+    tool_target(&uri)
+}
+
 #[test]
-fn tool_urls_name_the_tool_in_the_host_or_on_windows_in_the_path() {
-    let at = |s: &str| {
-        let uri: tauri::http::Uri = s.parse().unwrap();
-        tool_target(&uri)
-    };
+fn tool_urls_name_the_tool_in_the_host() {
+    let at = tool_target_at;
     assert_eq!(
         at("tool://fliq/ui/index.html"),
         ("fliq".into(), "ui/index.html".into())
     );
+    // Another host cannot name a tool in its path.
+    assert_eq!(at("http://x.localhost/fliq/ui").0, "x.localhost");
+}
+
+#[cfg(windows)]
+#[test]
+fn tool_urls_name_the_tool_in_the_path_on_windows() {
+    let at = tool_target_at;
     assert_eq!(
         at("http://tool.localhost/fliq/ui/a%20b.png"),
         ("fliq".into(), "ui/a b.png".into())
@@ -73,8 +83,23 @@ fn tool_urls_name_the_tool_in_the_host_or_on_windows_in_the_path() {
         ("fliq".into(), String::new())
     );
     assert_eq!(at("http://tool.localhost/"), (String::new(), String::new()));
-    // Only that host: another one cannot name a tool in its path.
-    assert_eq!(at("http://x.localhost/fliq/ui").0, "x.localhost");
+}
+
+/// Two tools under one host would share an origin, and so read each other's
+/// files and storage.
+#[cfg(not(windows))]
+#[test]
+fn no_host_serves_several_tools_outside_windows() {
+    for url in [
+        "tool://tool.localhost/fliq/ui/index.html",
+        "http://tool.localhost/fliq/ui/index.html",
+    ] {
+        assert_eq!(
+            tool_target_at(url),
+            ("tool.localhost".into(), "fliq/ui/index.html".into()),
+            "{url}"
+        );
+    }
 }
 
 #[test]
