@@ -8,7 +8,7 @@
 //! The test needs a display (Wayland or X11), like the hub itself.
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 
@@ -16,8 +16,18 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 
 const THREADS: usize = 8;
 const ROUNDS: usize = 200_000;
+/// Calls waiting for the main thread at once. Windows queues at most 10,000
+/// messages for a thread and refuses more, as if the event loop were gone.
+const WAITING: usize = 1_000;
 
 fn main() -> ExitCode {
+    // A panic on another thread would leave the event loop running forever.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        std::process::exit(101);
+    }));
+
     let app = tauri::Builder::default()
         .build(tauri::generate_context!())
         .expect("the test app could not be built");
@@ -25,21 +35,29 @@ fn main() -> ExitCode {
     let done = Arc::new(AtomicBool::new(false));
 
     // The main thread keeps cloning too, as it does for every IPC request.
-    {
+    let feeder = {
         let handle = handle.clone();
         let done = done.clone();
+        let waiting = Arc::new(AtomicUsize::new(0));
         thread::spawn(move || {
             while !done.load(Ordering::Relaxed) {
-                let h = handle.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    for _ in 0..1_000 {
-                        drop(h.clone());
-                    }
-                });
+                if waiting.load(Ordering::Relaxed) < WAITING {
+                    waiting.fetch_add(1, Ordering::Relaxed);
+                    let h = handle.clone();
+                    let waiting = waiting.clone();
+                    handle
+                        .run_on_main_thread(move || {
+                            for _ in 0..1_000 {
+                                drop(h.clone());
+                            }
+                            waiting.fetch_sub(1, Ordering::Relaxed);
+                        })
+                        .expect("the main thread takes no calls");
+                }
                 thread::yield_now();
             }
-        });
-    }
+        })
+    };
 
     let workers: Vec<_> = (0..THREADS)
         .map(|_| {
@@ -59,6 +77,7 @@ fn main() -> ExitCode {
                 w.join().expect("a worker thread panicked");
             }
             done.store(true, Ordering::Relaxed);
+            feeder.join().expect("the feeding thread panicked");
             // Wait until the main thread has run and dropped every queued clone.
             let (tx, rx) = mpsc::channel();
             handle
