@@ -439,8 +439,7 @@ fn hub_with_service(name: &str, script: &str) -> (Hub, PathBuf) {
         }),
     );
     let exe = tool.join("service");
-    std::fs::write(&exe, script).unwrap();
-    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    tools::write_program(&exe, script);
     (hub, base)
 }
 
@@ -2556,12 +2555,10 @@ async fn an_app_outside_the_sidebar_starts_with_its_command() {
     let (hub, f) = hub_with_fakes("launch-local");
     let marker = f.dir.join("started");
     let script = f.dir.join("app.sh");
-    std::fs::write(
+    tools::write_program(
         &script,
-        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        &format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    );
     let app = installed_program("a.desktop", script.to_str().unwrap());
     launch_local(&hub, &app).await.unwrap();
     for _ in 0..100 {

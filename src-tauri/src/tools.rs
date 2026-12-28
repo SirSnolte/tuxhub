@@ -2699,6 +2699,27 @@ pub(crate) struct Fakes {
     pub programs: Programs,
 }
 
+/// Writes a program the test starts. A child process writes it: a file this
+/// process held open for writing would be inherited by other tests' forks and
+/// fail with "Text file busy".
+#[cfg(all(test, unix))]
+pub(crate) fn write_program(path: &Path, text: &str) {
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 #[cfg(all(test, unix))]
 impl Fakes {
     pub fn new(name: &str) -> Self {
@@ -2723,33 +2744,17 @@ impl Fakes {
         Self { dir, programs }
     }
 
-    /// Makes `program` run `body` after logging its arguments. The file is
-    /// written by a child process: a file this process held open for writing
-    /// would be inherited by other tests' forks and fail with "Text file busy".
+    /// Makes `program` run `body` after logging its arguments.
     pub fn set(&self, program: &str, body: &str) {
         let script = format!(
             "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> '{}'\n{body}\n",
             self.dir.join("calls").display()
         );
-        let path = self.dir.join(program);
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
-            .arg(&path)
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        use std::io::Write;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(script.as_bytes())
-            .unwrap();
-        assert!(child.wait().unwrap().success());
+        write_program(&self.dir.join(program), &script);
     }
 
     /// Copies the program `source` to `dest`, executable, also by a child
-    /// process (see [`Fakes::set`]).
+    /// process (see [`write_program`]).
     pub fn set_from(&self, dest: &Path, source: PathBuf) {
         let status = std::process::Command::new("install")
             .args(["-m", "755"])

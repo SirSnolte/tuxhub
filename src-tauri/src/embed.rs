@@ -638,7 +638,19 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         assert!(session_answers(port).await);
         drop(listener);
-        assert!(!session_answers(port).await);
+        // A program another test starts right now holds a copy of the socket
+        // for the moment between fork and exec.
+        let closed = async {
+            while session_answers(port).await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), closed)
+                .await
+                .is_ok(),
+            "a closed port still answers"
+        );
     }
 
     fn lc(flatpak: bool) -> tools::LaunchCmd {
