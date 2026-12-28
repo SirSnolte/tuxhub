@@ -1318,7 +1318,7 @@ async fn download_release<R: Runtime>(
                 stage: "downloading",
                 detail: Some(&asset.name),
                 bytes: Some(done),
-                fraction: (size > 0).then(|| done as f64 / size as f64),
+                fraction: (size > 0).then_some(done as f64 / size as f64),
             },
         );
     })
