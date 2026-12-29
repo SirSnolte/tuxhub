@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "build": {
-    "beforeBuildCommand": "npm run build && cargo build --profile systems -p tuxhub-systems"
+    "beforeBuildCommand": "npm run build && cargo build --release -p tuxhub-verify && cargo build --profile systems -p tuxhub-systems"
   },
   "bundle": {
     "resources": {

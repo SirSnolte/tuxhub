@@ -1,27 +1,31 @@
 #!/bin/sh
-# Installs a tuxhub update. Usage: self-update rpm|deb < package
+# Installs a tuxhub update.
+# Usage: self-update rpm|deb SIGNATURE < package
 #
-# Only a package named tuxhub is installed. tuxhub verified the package
-# against its update signing key before; the release packages carry no GPG
-# signature, so RPM's own check is skipped.
+# SIGNATURE is the content of the release's .sig file. Only a newer tuxhub
+# signed with its update key is installed (see crates/verify). The packages
+# carry no GPG signature, so RPM's own check is skipped.
 set -u
 . "${0%/*}/lib.sh"
 
-[ $# -eq 1 ] || fail "usage: self-update rpm|deb < package"
+[ $# -eq 2 ] || fail "usage: self-update rpm|deb SIGNATURE < package"
+read_package "$1"
+signature=$(printf %s "$2" | base64 -d 2>/dev/null) ||
+    fail "the signature of the update is not readable"
+signed=$("${0%/*}/tuxhub-verify" "$1" "$PACKAGE" "$signature") ||
+    fail "the update was not installed"
 case $1 in
 rpm)
-    read_package rpm
-    name=$("$BIN/rpm" -qp --nosignature --queryformat '%{NAME}' "$PACKAGE") ||
+    found=$("$BIN/rpm" -qp --nosignature --queryformat '%{NAME} %{VERSION}' "$PACKAGE") ||
         fail "could not read the package"
-    [ "$name" = tuxhub ] || fail "the package is not tuxhub"
-    run "$BIN/rpm" -U --nosignature "$PACKAGE"
     ;;
 deb)
-    read_package deb
-    name=$("$BIN/dpkg-deb" --field "$PACKAGE" Package) ||
+    found=$("$BIN/dpkg-deb" --show --showformat='${Package} ${Version}' "$PACKAGE") ||
         fail "could not read the package"
-    [ "$name" = tuxhub ] || fail "the package is not tuxhub"
-    run "$BIN/dpkg" -i "$PACKAGE"
     ;;
-*) fail "unsupported package type: $1" ;;
+esac
+[ "$found" = "tuxhub $signed" ] || fail "the package is not tuxhub $signed"
+case $1 in
+rpm) run "$BIN/rpm" -U --nosignature "$PACKAGE" ;;
+deb) run "$BIN/dpkg" -i "$PACKAGE" ;;
 esac

@@ -408,7 +408,7 @@ on Debian `/usr/lib/tuxhub/`) that pkexec runs:
 
 | Action | Helper | What it does |
 |---|---|---|
-| `io.github.sirsnolte.tuxhub.self-update` | `self-update` | installs a tuxhub update, only a package named `tuxhub` |
+| `io.github.sirsnolte.tuxhub.self-update` | `self-update` | installs a tuxhub update, only a newer version signed with the update key |
 | `io.github.sirsnolte.tuxhub.packages-install` | `packages-install` | installs an app's package from the store |
 | `io.github.sirsnolte.tuxhub.packages-update` | `packages-update` | installs updates of installed packages |
 | `io.github.sirsnolte.tuxhub.packages-remove` | `packages-remove` | removes packages |
@@ -417,9 +417,14 @@ on Debian `/usr/lib/tuxhub/`) that pkexec runs:
 Each helper accepts only fixed words and package names, runs the package
 manager by its full path and never passes an argument to a shell. Packages
 arrive on standard input and are checked in a folder only root can read.
+For a tuxhub update, root itself checks the signature with the small program
+`tuxhub-verify` (`crates/verify`) and refuses anything not signed for a newer
+tuxhub. App packages from the store carry no signature root could check; the
+password prompt says so.
 Every action requires an administrator's password each time. Without the
 policy (AppImage, development build) tuxhub runs the package manager
-through pkexec directly, with the same note in the app.
+through pkexec directly, with the same note in the app. The AppImage updates
+itself as your user, without root.
 
 System sets up its own helper for network rules and fans only when you ask
 for it, with its own polkit actions below `/usr/local/libexec/tuxhub-systems`.

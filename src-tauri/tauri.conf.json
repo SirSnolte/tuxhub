@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "tuxhub",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "identifier": "io.github.sirsnolte.tuxhub",
   "build": {
     "beforeDevCommand": "cargo build -p tuxhub-systems && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && cargo build --release -p tuxhub-verify",
     "frontendDist": "../build"
   },
   "app": {
@@ -67,6 +67,7 @@
         "files": {
           "/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.policy": "polkit/io.github.sirsnolte.tuxhub.policy",
           "/usr/libexec/tuxhub/self-update": "polkit/helpers/self-update",
+          "/usr/libexec/tuxhub/tuxhub-verify": "../target/release/tuxhub-verify",
           "/usr/libexec/tuxhub/packages-install": "polkit/helpers/packages-install",
           "/usr/libexec/tuxhub/packages-update": "polkit/helpers/packages-update",
           "/usr/libexec/tuxhub/packages-remove": "polkit/helpers/packages-remove",
@@ -79,6 +80,7 @@
         "files": {
           "/usr/share/polkit-1/actions/io.github.sirsnolte.tuxhub.policy": "polkit/deb/io.github.sirsnolte.tuxhub.policy",
           "/usr/lib/tuxhub/self-update": "polkit/helpers/self-update",
+          "/usr/lib/tuxhub/tuxhub-verify": "../target/release/tuxhub-verify",
           "/usr/lib/tuxhub/packages-install": "polkit/helpers/packages-install",
           "/usr/lib/tuxhub/packages-update": "polkit/helpers/packages-update",
           "/usr/lib/tuxhub/packages-remove": "polkit/helpers/packages-remove",
@@ -91,6 +93,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY5NzVDODAyMEUzQkIwRDIKUldUU3NEc09Bc2gxK1hlL3l4NDNxczhvUWNUaXo1NitjTkczN2JYZG0wMjh2L2w3Q1dib1BVTEUK",
+      "requireSignedVersion": true,
       "endpoints": [
         "https://github.com/SirSnolte/tuxhub/releases/latest/download/latest.json"
       ]

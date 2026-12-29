@@ -684,38 +684,63 @@ pub(crate) mod tests {
         assert!(!Path::new(tmp).exists());
     }
 
+    /// The fake `tuxhub-verify` accepts the package `PKG` with the signature
+    /// `signed` as version 0.20.0; the real one has its own tests.
+    pub(crate) fn fake_verify(f: &Fakes) {
+        f.set(
+            "libexec/tuxhub-verify",
+            "[ \"$(cat \"$2\")\" = PKG ] && [ \"$3\" = signed ] && echo 0.20.0",
+        );
+    }
+
+    /// `signed`, as the updater hands signatures on.
+    pub(crate) const SIGNED: &str = "c2lnbmVk";
+
     #[tokio::test]
-    async fn self_update_helper_installs_only_tuxhub() {
+    async fn self_update_helper_installs_only_a_signed_tuxhub() {
         let f = Fakes::new("admin-self");
         install_helpers(&f);
-        f.set("rpm", "case $1 in -qp) printf %s \"$NAME\";; esac");
-        f.set("dpkg-deb", "echo \"$NAME\"");
+        fake_verify(&f);
+        // The package tools report what `package` says.
+        let package = f.dir.join("package");
+        let tell = format!("cat '{}'", package.display());
+        f.set("rpm", &format!("case $1 in -qp) {tell};; esac"));
+        f.set("dpkg-deb", &tell);
         f.set("dpkg", "exit 0");
-        // The fake package tools report the package name `NAME` (the fake
-        // pkexec keeps the environment; the real one clears it).
-        let run = |name: &'static str, kind: &'static str| {
-            let f = &f;
-            async move {
-                let helper = helper(&f.programs, Purpose::SelfUpdate).unwrap();
-                let out = tokio::process::Command::new(&f.programs.pkexec)
-                    .arg(&helper)
-                    .arg(kind)
-                    .env("NAME", name)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                let mut out = out;
-                out.stdin.take().unwrap().write_all(b"PKG").await.unwrap();
-                out.wait_with_output().await.unwrap().status.code()
-            }
+        let run = async |name: &str, args: &[&str], input: &[u8]| {
+            std::fs::write(&package, name).unwrap();
+            helper_run(&f, Purpose::SelfUpdate, args, input).await
         };
-        assert_eq!(run("tuxhub", "rpm").await, Some(0));
-        assert_eq!(run("tuxhub", "deb").await, Some(0));
-        assert_eq!(run("evil", "rpm").await, Some(2));
-        assert_eq!(run("tuxhub-extra", "deb").await, Some(2));
-        assert_eq!(run("tuxhub", "tar").await, Some(2));
+        run("tuxhub 0.20.0", &["rpm", SIGNED], b"PKG")
+            .await
+            .unwrap();
+        run("tuxhub 0.20.0", &["deb", SIGNED], b"PKG")
+            .await
+            .unwrap();
+        for (name, args, input) in [
+            ("evil 0.20.0", &["rpm", SIGNED][..], &b"PKG"[..]),
+            ("tuxhub-extra 0.20.0", &["deb", SIGNED], b"PKG"),
+            // Not the version that was signed.
+            ("tuxhub 0.18.0", &["rpm", SIGNED], b"PKG"),
+            ("tuxhub 0.18.0", &["deb", SIGNED], b"PKG"),
+            ("tuxhub 0.20.0", &["rpm", SIGNED], b"another package"),
+            ("tuxhub 0.20.0", &["rpm", "b3RoZXI="], b"PKG"),
+            ("tuxhub 0.20.0", &["rpm", "no base64!"], b"PKG"),
+            ("tuxhub 0.20.0", &["rpm", ""], b"PKG"),
+            ("tuxhub 0.20.0", &["rpm"], b"PKG"),
+            ("tuxhub 0.20.0", &["tar", SIGNED], b"PKG"),
+        ] {
+            let r = run(name, args, input).await;
+            assert!(r.is_err(), "{name} {args:?} was installed");
+            assert_ne!(r, Err(CANCELLED.to_string()));
+        }
+        // Without the program that checks, nothing is installed.
+        std::fs::remove_file(f.dir.join("libexec/tuxhub-verify")).unwrap();
+        assert!(
+            run("tuxhub 0.20.0", &["rpm", SIGNED], b"PKG")
+                .await
+                .is_err()
+        );
         let installs: Vec<_> = calls(&f)
             .into_iter()
             .filter(|c| c.starts_with("rpm -U") || c.starts_with("dpkg -i"))

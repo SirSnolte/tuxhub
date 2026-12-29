@@ -1,0 +1,12 @@
+[package]
+name = "tuxhub-verify"
+version.workspace = true
+edition.workspace = true
+description = "Checks the signature of a tuxhub update before root installs it"
+license.workspace = true
+authors.workspace = true
+repository = "https://github.com/SirSnolte/tuxhub"
+publish = false
+
+[dependencies]
+minisign-verify = "0.3"
