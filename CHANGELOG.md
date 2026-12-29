@@ -4,6 +4,18 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.20.0] - 2026-12-29
+
+### Security
+
+- Updates of the `.rpm` and `.deb` packages: the helper that installs them with
+  administrator rights checks tuxhub's signature itself. It installs only a
+  newer version that is signed with tuxhub's update key. This protects every
+  update after this one; this version is still installed by the old helper.
+- The updater accepts only updates that are signed for the version they claim.
+- An update is no longer installed another way when the helper is missing.
+  tuxhub then points to the releases page.
+
 ## [0.19.0] - 2026-12-29
 
 ### Changed
@@ -609,6 +621,8 @@ First public release.
 - System tray, autostart and single-instance behavior.
 - English and German user interface.
 
+[0.20.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.20.0
+[0.19.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.19.0
 [0.18.1]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.18.1
 [0.18.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.18.0
 [0.17.0]: https://github.com/SirSnolte/tuxhub/releases/tag/v0.17.0
