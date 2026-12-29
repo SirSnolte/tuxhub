@@ -1233,7 +1233,12 @@ mod tests {
             let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
             std::fs::set_permissions(dir.join(name), mode).unwrap();
         }
-        let text = os::script().replace("PATH=", &format!("PATH={}:", dir.display()));
+        // Not the system's own version: other systems than Fedora count differently.
+        let version = dir.join("os-release");
+        std::fs::write(&version, "VERSION_ID=45\n").unwrap();
+        let text = os::script()
+            .replace("PATH=", &format!("PATH={}:", dir.display()))
+            .replace("/etc/os-release", &version.display().to_string());
         let run = |what: &str, name: &str| {
             std::fs::write(&log, "").unwrap();
             let out = std::process::Command::new("/bin/sh")
@@ -1265,6 +1270,7 @@ mod tests {
             ("reinstall", "own.rpm", "reinstall"),
             ("remove", "old-0:1-1.x86_64 sudo", "remove"),
             ("release", "1", "download"),
+            ("release", "45", "download"),
             ("release", "rawhide", "download"),
         ] {
             let calls = run(what, name);
