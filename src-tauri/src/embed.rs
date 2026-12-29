@@ -123,7 +123,7 @@ fn free_port() -> Result<u16, String> {
 /// Whether the current user listens on `127.0.0.1:port`, by the kernel's
 /// table (`/proc/net/tcp`). Between the choice of a port and xpra's start
 /// another user could take it, and the client would give them the password.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn own_listener(table: &str, port: u16, uid: u32) -> bool {
     let address = format!("0100007F:{port:04X}");
     table.lines().skip(1).any(|line| {
