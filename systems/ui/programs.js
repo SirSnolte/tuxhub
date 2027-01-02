@@ -1,5 +1,5 @@
-// Programs pages: what runs now and what is watched, "Add program", dropped files and the page of a
-// program with graph, runs and details.
+// Programs: the busiest ones of the overview, "Add program", dropped files and the page of a program
+// with graph, runs and details. tuxhub shows the list of all programs itself (Programs.svelte).
 
 "use strict";
 
@@ -12,7 +12,8 @@ const prog = {
   list: null,
   active: null,
   activeAt: 0,
-  sort: "cpu",
+  // The order the list of tuxhub opens with, once.
+  sort: null,
   // The open program page: { id, data, item, metric, range, chart, … }.
   detail: null,
   icons: new Map(),
@@ -56,10 +57,11 @@ function allPrograms() {
   return [...active, ...(prog.list ?? []).filter((p) => !active.some((a) => a.id === p.id))];
 }
 
-const sortValue = { cpu: (v) => v.cpu, ram: (v) => v.ram, gpu: (v) => v.gpu ?? 0, net: (v) => (v.rx ?? 0) + (v.tx ?? 0) };
+
+const sortValue = { cpu: (v) => v.cpu, ram: (v) => v.ram };
 
 // Watched services count as programs: someone wants to see them.
-function runningApps(by = prog.sort) {
+function runningApps(by = "cpu") {
   return (prog.active ?? []).filter((p) => p.app || p.watched).sort((a, b) => sortValue[by](b.values) - sortValue[by](a.values) || a.name.localeCompare(b.name));
 }
 
@@ -120,7 +122,7 @@ const rowKind = (p) => `${p.state} ${p.watched} ${p.name} ${locale}`;
 function fillCells(row, p) {
   for (const c of row.querySelectorAll("[data-col]")) {
     setValue(c, COLUMNS[c.dataset.col](p.values));
-    c.classList.toggle("sorted", c.dataset.col === prog.sort);
+    c.classList.toggle("sorted", c.dataset.col === "cpu");
   }
 }
 
@@ -142,45 +144,9 @@ function fillList(box, programs) {
   if (next.length !== box.children.length || next.some((n, i) => n !== box.children[i])) morph(box, () => box.replaceChildren(...next));
 }
 
-// The names of the columns sort the list.
-function renderColumns() {
-  const buttons = columns().map((c) => {
-    const b = el("button", { type: "button", className: `cell col-${c}`, title: `${t("overview.top.by")}: ${t(`sort.${c}`)}`, textContent: t(`sort.${c}`) });
-    b.setAttribute("aria-pressed", String(c === prog.sort));
-    b.dataset.sort = c;
-    b.addEventListener("click", () => {
-      prog.sort = c;
-      renderPrograms();
-      $("sort-by").querySelector(`[data-sort="${c}"]`).focus();
-    });
-    return b;
-  });
-  const key = `${prog.sort} ${locale} ${buttons.length}`;
-  if ($("sort-by").dataset.key === key) return;
-  $("sort-by").dataset.key = key;
-  $("sort-by").replaceChildren(el("span", { className: "muted small", textContent: t("field.program") }), ...buttons);
-}
-
-function renderPrograms() {
-  if (!prog.active || !prog.list) return;
-  const apps = runningApps();
-  const background = prog.active.filter((p) => !p.app && !p.watched).sort((a, b) => a.name.localeCompare(b.name));
-  const waiting = prog.list.filter((p) => p.watched && !prog.active.some((a) => a.id === p.id));
-  setValue($("running-title"), t("programs.running", { n: apps.length }));
-  setValue($("background-title"), t("programs.background", { n: background.length }));
-  renderColumns();
-  fillList($("running-list"), apps);
-  if ($("background").open) fillList($("background-list"), background);
-  fillList($("watched-list"), waiting);
-  $("watched-empty").hidden = waiting.length > 0;
-  $("watched-empty").textContent = t(prog.list.some((p) => p.watched) ? "programs.watched.running" : "programs.watched.none");
-}
-
-$("background").addEventListener("wa-show", () => queueMicrotask(renderPrograms));
-
 // The busiest programs on the overview.
 function renderTop() {
-  fillList($("top"), runningApps("cpu").slice(0, 3));
+  fillList($("top"), runningApps().slice(0, 3));
 }
 
 async function loadActive() {
@@ -249,17 +215,24 @@ async function addCandidate(c) {
   }
 }
 
+// `#programs/+add`, a page of its own: the list below the frame leaves no
+// room for a dialog. No program has such an id.
+const ADD = "+add";
+
 function openAddDialog() {
   $("add-search").value = "";
   $("add-dialog").open = true;
   loadCandidates();
 }
 
+$("add-dialog").addEventListener("wa-after-hide", (e) => {
+  if (e.target === $("add-dialog") && route()[1] === ADD) location.hash = "#programs";
+});
+
 $("add-search").addEventListener("input", () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(loadCandidates, 250);
 });
-for (const b of document.querySelectorAll("[data-add-program]")) b.addEventListener("click", openAddDialog);
 
 // ----------------------------------------------------------- Dropped files
 
@@ -533,28 +506,24 @@ async function loadProgram(id) {
 
 async function loadPrograms(sub) {
   await loadActive();
-  renderPrograms();
-  if (sub) await loadProgram(sub);
+  if (sub && sub !== ADD) await loadProgram(sub);
   else {
+    $("program-detail").replaceChildren();
+    if (sub) openAddDialog();
     if (prog.detail) closeGraph();
     prog.detail = null;
   }
 }
 
-// Live values of the open page, and every two seconds what runs.
+// Live values of the open page, and every two seconds what runs (for the overview).
 function onProgramSamples(s) {
   for (const node of document.querySelectorAll("#program-net [data-flow]")) {
     const v = s.values?.[prog.detail?.item?.subject]?.[node.dataset.flow];
     setValue(node, fmtMetric(node.dataset.flow, v ?? 0));
   }
-  const [page, sub] = route();
-  if (sub || !["overview", "programs"].includes(page) || Date.now() - prog.activeAt < 1900) return;
-  loadActive()
-    .then(() => {
-      if (page === "overview") renderOverview();
-      else renderPrograms();
-    })
-    .catch(() => {});
+  const page = currentPage();
+  if (page !== "overview" || Date.now() - prog.activeAt < 1900) return;
+  loadActive().then(renderOverview).catch(() => {});
 }
 
 tuxhub.on("programs-changed", () => {

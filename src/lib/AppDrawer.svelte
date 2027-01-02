@@ -2,9 +2,9 @@
   // Details of an app or family in a drawer: the page stays visible behind
   // it. Open, update, sidebar, members, integration, area, details, and at the
   // bottom, apart from the rest, uninstall.
-  import { AppWindow, ArrowUp, Download, Pin, Play, Plug, SquareArrowOutUpRight, Trash } from "@lucide/svelte";
+  import { Activity, AppWindow, ArrowUp, Download, FolderInput, FolderOpen, Pin, Play, Plug, SquareArrowOutUpRight, Trash, X } from "@lucide/svelte";
   import { api, errText, type WindowMode } from "./api";
-  import { t } from "./i18n.svelte";
+  import { i18n, t } from "./i18n.svelte";
   import { workshopAction } from "./install-state";
   import { labels } from "./apps.svelte";
   import { canToggleWindow } from "./apps/integration";
@@ -14,7 +14,8 @@
   import ToolIcon from "./ToolIcon.svelte";
   import LevelMeter from "./LevelMeter.svelte";
   import Readme from "./Readme.svelte";
-  import { AREAS, areaOf, foreignKey, type Level, type Member, type WEntry } from "./workshop-model";
+  import { AREAS, areaOf, foreignKey, moveWay, type Level, type Member, type WEntry } from "./workshop-model";
+  import { LOADS, loadText, type Running } from "./running-model";
 
   let {
     entry,
@@ -26,6 +27,11 @@
     oninstall,
     onuninstall,
     onarea,
+    running,
+    onmove,
+    onstop,
+    onfolder,
+    ondetails,
   }: {
     entry: WEntry | null;
     busy?: boolean;
@@ -37,6 +43,12 @@
     oninstall: (e: WEntry) => void;
     onuninstall: (e: WEntry) => void;
     onarea: (desktopId: string, area: string | null) => void;
+    /** What runs of it now, with its load. */
+    running?: Running;
+    onmove: (e: WEntry) => void;
+    onstop?: (p: Running) => void;
+    onfolder?: (p: Running) => void;
+    ondetails?: (p: Running) => void;
   } = $props();
 
   const LEVELS: { level: Level; key: "integration.standalone" | "integration.embedded" | "integration.socket"; icon: typeof Plug }[] = [
@@ -53,6 +65,15 @@
   const store = $derived(lead?.view?.app.source.kind === "game" ? (lead.view.app.source as { store: string }).store : null);
   const storeName = $derived(store ? store.charAt(0).toUpperCase() + store.slice(1) : "");
   const tool = $derived(lead?.tool);
+
+  const way = $derived(entry ? moveWay(entry) : null);
+
+  /** Other dialogs and pages open without the drawer in front of them. The
+   * program is passed along: closing the drawer empties it. */
+  function leave<T>(then: ((what: T) => void) | undefined, what: T) {
+    onclose();
+    then?.(what);
+  }
 
   function updatesVia(m: Member): string {
     if (m.source === "game") return t("ws.via.store", { store: storeName });
@@ -133,6 +154,34 @@
         </wa-button>
       {/if}
     </div>
+
+    {#if running}
+      {@const p = running}
+      <section>
+        <h3>{t("prog.load")}</h3>
+        <dl class="loads">
+          {#each LOADS as l (l)}
+            <div>
+              <dt>{t(`prog.load.${l}`)}</dt>
+              <dd>{loadText(p, l, i18n.locale)}</dd>
+            </div>
+          {/each}
+        </dl>
+        <div class="more">
+          <wa-button size="s" appearance="outlined" onclick={() => leave(ondetails, p)}>
+            <span slot="start"><Activity size={16} aria-hidden="true" /></span>{t("prog.details")}
+          </wa-button>
+          <wa-button size="s" appearance="outlined" onclick={() => onfolder?.(p)}>
+            <span slot="start"><FolderOpen size={16} aria-hidden="true" /></span>{t("prog.showFolder")}
+          </wa-button>
+          {#if p.mine}
+            <wa-button size="s" appearance="outlined" onclick={() => leave(onstop, p)}>
+              <span slot="start"><X size={16} aria-hidden="true" /></span>{t("prog.closeNow")}
+            </wa-button>
+          {/if}
+        </div>
+      </section>
+    {/if}
 
     {#if lead.item && workshopAction(lead.item) === "adopt"}
       <p class="small muted">{t("workshop.presentHint", { name: entry.name })}</p>
@@ -231,6 +280,17 @@
     {/if}
 
     {#if entry.installed}
+      <section>
+        <h3>{t("mv.place")}</h3>
+        {#if way}
+          <p class="small muted">{t(way === "steam" ? "mv.steamHint" : "mv.hint")}</p>
+          <wa-button size="s" appearance="outlined" onclick={() => leave(onmove, entry)}>
+            <span slot="start"><FolderInput size={16} aria-hidden="true" /></span>{t(way === "steam" ? "mv.inSteam" : "mv.open")}
+          </wa-button>
+        {:else}
+          <p class="small muted">{t("mv.fixed")}</p>
+        {/if}
+      </section>
       <div class="danger">
         <wa-button variant="danger" appearance="outlined" onclick={() => onuninstall(entry)}>
           <span slot="start"><Trash size={16} aria-hidden="true" /></span>
@@ -255,6 +315,26 @@
   }
   .title p {
     margin: 0;
+  }
+  .loads {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--wa-space-xs) var(--wa-space-l);
+    margin: 0 0 var(--wa-space-s);
+    font-variant-numeric: tabular-nums;
+  }
+  .loads dt {
+    color: var(--wa-color-text-quiet);
+    font-size: var(--wa-font-size-s);
+  }
+  .loads dd {
+    margin: 0;
+    font-weight: var(--wa-font-weight-semibold);
+  }
+  .more {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--wa-space-xs);
   }
   .tags {
     display: flex;

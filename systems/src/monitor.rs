@@ -642,7 +642,7 @@ impl Monitor {
             "processes": g.pids.len(),
             "foreign": self.procs.iter().filter(mine).any(|p| !p.own),
             "mine": self.procs.iter().filter(mine).any(|p| p.own),
-            "command": g.command,
+            "command": g.command, "menu": g.menu,
             "values": self.group_values(g),
         });
         out[if cfg!(windows) { "windows" } else { "linux" }] = json!(g.rule);

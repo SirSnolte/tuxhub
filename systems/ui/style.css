@@ -59,6 +59,18 @@ main {
   padding: var(--wa-space-l) var(--wa-space-2xs) var(--wa-space-2xs);
   gap: var(--tuxhub-card-gap);
 }
+/* tuxhub shows the page below the frame (app.js): only messages are left. */
+[data-hosted] .content {
+  overflow: hidden;
+}
+[data-hosted] main {
+  /* Room for the line below the tabs. */
+  padding-block: 4px 0;
+  gap: 0;
+}
+[data-hosted] main > :is(section, .footer) {
+  display: none;
+}
 section {
   display: flex;
   flex-direction: column;
@@ -285,17 +297,13 @@ wa-icon.app-icon {
   color: var(--wa-color-text-quiet);
   font-weight: var(--wa-font-weight-body);
 }
-#background {
-  margin-bottom: var(--wa-space-m);
-}
 .row-value {
   flex: none;
   font-variant-numeric: tabular-nums;
 }
 
 /* Programs: a table whose rows are links; the header has the same columns. */
-.program-row,
-.program-head-row {
+.program-row {
   --actions: 6.5rem;
   display: flex;
   align-items: center;
@@ -363,48 +371,12 @@ wa-icon.app-icon {
   width: 44px;
   padding: 0;
 }
-.program-head-row {
-  gap: var(--wa-space-s);
-  margin-block: calc(-1 * var(--wa-space-s));
-  padding-inline: var(--wa-space-m) calc(var(--actions) + var(--wa-border-width-s));
-}
-.program-head-row > span {
-  flex: 1;
-}
-.program-head-row button {
-  min-height: 44px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--wa-color-text-quiet);
-  font: inherit;
-  font-size: var(--wa-font-size-s);
-  text-align: end;
-  cursor: pointer;
-}
-.program-head-row button:hover {
-  color: var(--wa-color-text-normal);
-}
-.program-head-row button[aria-pressed="true"] {
-  color: var(--wa-color-brand-on-quiet);
-  font-weight: var(--wa-font-weight-semibold);
-}
-.program-head-row button[aria-pressed="true"]::before {
-  content: "↓ ";
-}
 .lead {
   flex: 1 1 24rem;
   max-width: 60ch;
 }
 #log-files::part(content),
-#background::part(content) {
-  padding: 0;
-}
 #log-files .list,
-#background .list {
-  border-width: var(--wa-border-width-s) 0 0;
-  border-radius: 0;
-}
 .quick-rule {
   display: flex;
   align-items: center;
@@ -424,11 +396,6 @@ wa-icon.app-icon {
   font-size: 32px;
   object-fit: contain;
   color: var(--wa-color-text-quiet);
-}
-.drop-hint {
-  display: flex;
-  align-items: center;
-  gap: var(--wa-space-xs);
 }
 .candidates {
   max-height: 60vh;

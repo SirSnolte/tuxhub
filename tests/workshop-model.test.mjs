@@ -12,7 +12,10 @@ import {
   chipFilter,
   entries,
   insertAt,
+  isAt,
   matches,
+  moveReason,
+  moveWay,
   pinId,
   sidebarDrop,
   sortGroups,
@@ -377,4 +380,26 @@ test("apps of another system are hidden unless all systems are shown", () => {
 test("an installed app of another system stays visible", () => {
   const catalog = [item("old", { type: "github-release", asset: "*.tar.gz" }, { supported: false, platforms: ["linux"], installed: true })];
   assert.equal(build([], catalog).length, 1);
+});
+
+test("the store shows what is not installed, the programs page the rest", () => {
+  const list = build([view("kate.desktop", rpm("kate"))], [item("fliq", { type: "github" }), item("deck", { type: "github" }, { installed: true })]);
+  const at = (place) => list.filter((e) => isAt(e, place)).map((e) => e.name).sort();
+  assert.deepEqual(at("store"), ["fliq"]);
+  assert.deepEqual(at("programs"), ["deck", "kate"]);
+});
+
+test("only AppImages and Steam games can be moved", () => {
+  const way = (source) => moveWay(build([view("x.desktop", source)])[0]);
+  assert.equal(way({ kind: "appimage", path: "/home/u/x.AppImage" }), "file");
+  assert.equal(way(game("620")), "steam");
+  assert.equal(way({ kind: "game", store: "heroic", game: "x" }), null);
+  assert.equal(way(rpm("x")), null);
+  assert.equal(way(flatpak("org.x")), null);
+  assert.equal(moveWay(build([], [item("fliq", { type: "github" })])[0]), null);
+});
+
+test("reasons for not moving have texts, others show themselves", () => {
+  assert.deepEqual(moveReason("no-exec"), { key: "mv.why.no-exec", detail: "no-exec" });
+  assert.deepEqual(moveReason("io:No space left on device"), { key: "mv.why.other", detail: "No space left on device" });
 });

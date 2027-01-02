@@ -4,6 +4,7 @@
 
 use crate::admin::{self, Purpose};
 use crate::local_apps::{LocalApp, LocalSource};
+use crate::local_move;
 use crate::tools::{self, Installation, Programs};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -243,14 +244,26 @@ pub fn confirmed(preview: &RemovePreview, shown: &[String], name: &str) -> Resul
 }
 
 /// The file of an AppImage and its desktop entry, both inside the home
-/// folder after following links; `None` otherwise.
-fn appimage_files(app: &LocalApp, path: &str, home: &Path) -> Option<(PathBuf, PathBuf)> {
+/// folder after following links; `None` otherwise. The file may also be where
+/// tuxhub moved it, for example to another drive.
+pub(crate) fn appimage_files(
+    app: &LocalApp,
+    path: &str,
+    home: &Path,
+) -> Option<(PathBuf, PathBuf)> {
     let home = home.canonicalize().ok()?;
     let inside = |p: &Path| {
         let real = p.canonicalize().ok()?;
         (real.starts_with(&home) && real.is_file()).then_some(real)
     };
-    Some((inside(Path::new(path))?, inside(&app.desktop_file)?))
+    let entry = inside(&app.desktop_file)?;
+    let moved = || {
+        let real = Path::new(path).canonicalize().ok()?;
+        (real == Path::new(path) && real.is_file() && local_move::moved_to(&entry, &real))
+            .then_some(real)
+    };
+    let file = inside(Path::new(path)).or_else(moved)?;
+    Some((file, entry))
 }
 
 /// How `app` would be removed.
@@ -283,12 +296,12 @@ pub async fn preview(env: &Env<'_>, app: &LocalApp) -> RemovePreview {
 }
 
 /// A Steam app id: digits only, at most 12.
-fn steam_app_id(game: &str) -> Option<&str> {
+pub(crate) fn steam_app_id(game: &str) -> Option<&str> {
     (!game.is_empty() && game.len() <= 12 && game.chars().all(|c| c.is_ascii_digit()))
         .then_some(game)
 }
 
-async fn run(program: &Path, args: &[&str]) -> Result<(), String> {
+pub(crate) async fn run(program: &Path, args: &[&str]) -> Result<(), String> {
     let out = Command::new(program)
         .args(args)
         .stdin(Stdio::null())

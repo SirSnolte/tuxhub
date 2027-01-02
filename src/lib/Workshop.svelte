@@ -1,9 +1,11 @@
 <script lang="ts">
-  // tuxhub's main page: every app once. The curated tuxhub tools on top, all
-  // other apps of this computer by area, start menu entries of one program as
-  // one family. One sticky toolbar (search, quick views, view, sort), an update
-  // bar for everything, details in a drawer, apps dragged into the sidebar.
-  import { onMount } from "svelte";
+  // The store and the programs of the System page (`place`), every app once.
+  // The store offers the curated tuxhub tools that are not installed yet. The
+  // programs are all that is installed: tuxhub tools on top, the others by
+  // area, start menu entries of one program as one family. One sticky toolbar
+  // (search, quick views, view, sort), an update bar for everything, details
+  // in a drawer, apps dragged into the sidebar.
+  import { onMount, type Snippet } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { ArrowUp, Check, ChevronDown, Funnel, LayoutGrid, List, Search } from "@lucide/svelte";
   import { api, errText, type LocalUpdateProgress } from "./api";
@@ -19,24 +21,59 @@
   import AppTile from "./AppTile.svelte";
   import AppDrawer from "./AppDrawer.svelte";
   import RemoveDialog from "./RemoveDialog.svelte";
+  import MoveDialog from "./MoveDialog.svelte";
+  import type { Running } from "./running-model";
   import LevelMeter from "./LevelMeter.svelte";
   import ToolIcon from "./ToolIcon.svelte";
   import {
     CHIPS,
     chipCounts,
     chipFilter,
+    isAt,
     matches,
+    moveReason,
+    moveWay,
     pinId,
     sidebarDrop,
     sortGroups,
     type Area,
     type Chip,
     type Member,
+    type Place,
     type Sort,
     type WEntry,
   } from "./workshop-model";
 
-  let { onopen, onchanged }: { onopen: (id: string) => void; onchanged: () => Promise<void> } = $props();
+  let {
+    place,
+    running = new Map(),
+    tools,
+    before,
+    after,
+    onopen,
+    onchanged,
+    onprograms,
+    onstop,
+    onfolder,
+    ondetails,
+  }: {
+    place: Place;
+    /** What runs now, by the key of its entry. */
+    running?: Map<string, Running>;
+    /** Buttons at the end of the toolbar. */
+    tools?: Snippet;
+    /** Sections above and below the groups; hidden while searching. */
+    before?: Snippet;
+    after?: Snippet;
+    onopen: (id: string) => void;
+    onchanged: () => Promise<void>;
+    /** Opens the installed programs (from the store). */
+    onprograms?: () => void;
+    onstop?: (p: Running) => void;
+    onfolder?: (p: Running) => void;
+    /** Opens load, history and rules of a running program. */
+    ondetails?: (p: Running) => void;
+  } = $props();
 
   let query = $state("");
   let chip = $state<Chip>("all");
@@ -54,11 +91,16 @@
   let justUpdated = $state(0);
   /** Entries waiting for the uninstall dialog, one after the other. */
   let removeQueue = $state<WEntry[]>([]);
+  let moving = $state<WEntry | null>(null);
   let scrolled = $state(false);
   let search = $state<HTMLElement & { focus: () => void }>();
   let sentinel = $state<HTMLElement>();
 
-  const list = $derived(allEntries());
+  const list = $derived(
+    allEntries()
+      .filter((e) => isAt(e, place))
+      .map((e) => (running.has(e.key) ? { ...e, running: true } : e)),
+  );
   const counts = $derived(chipCounts(list));
   const q = $derived(query.trim());
   const shown = $derived(list.filter((e) => matches(e, q, labels) && chipFilter(chip)(e)));
@@ -183,6 +225,21 @@
     }
   }
 
+  async function move(e: WEntry) {
+    if (moveWay(e) === "file") {
+      moving = e;
+      return;
+    }
+    // Steam moves its games itself.
+    try {
+      await api.localAppMove(e.lead.desktopId!, null);
+      toast(t("mv.steamOpened", { name: e.name }), "info");
+    } catch (err) {
+      const why = moveReason(errText(err));
+      toast(`${e.name}: ${t(why.key, { detail: why.detail })}`);
+    }
+  }
+
   async function install(e: WEntry) {
     const id = e.lead.toolId;
     busy = [...busy, id];
@@ -274,7 +331,7 @@
   // ------------------------------------------------------------- Keyboard
 
   function overlayOpen(): boolean {
-    return detailKey !== null || ask !== null || removeQueue.length > 0 || !!document.querySelector("wa-dialog[open], wa-drawer[open], wa-dropdown[open]");
+    return detailKey !== null || ask !== null || moving !== null || removeQueue.length > 0 || !!document.querySelector("wa-dialog[open], wa-drawer[open], wa-dropdown[open]");
   }
 
   function onkey(e: KeyboardEvent) {
@@ -319,7 +376,7 @@
 
 <svelte:window onkeydown={onkey} />
 
-<div class="workshop">
+<div class="workshop" class:below={place === "programs"}>
   <div class="sentinel" bind:this={sentinel}></div>
   <header class="head" class:scrolled>
     <wa-input
@@ -337,44 +394,47 @@
       <span slot="start"><Search size={16} aria-hidden="true" /></span>
       <kbd slot="end" aria-hidden="true">/</kbd>
     </wa-input>
-    <wa-dropdown placement="bottom-end" onwa-select={(e: CustomEvent<{ item: { value: string } }>) => (chip = e.detail.item.value as Chip)}>
-      <wa-button slot="trigger" class="filter" class:active={chip !== "all"} variant={chip !== "all" ? "brand" : "neutral"} appearance="outlined" with-caret>
-        <span slot="start"><Funnel size={16} aria-hidden="true" /></span>
-        <span class="flabel">{chip !== "all" ? `${CHIP_LABELS[chip]} (${counts[chip]})` : t("ws.filter")}</span>
-        <span class="wa-visually-hidden">{chip !== "all" ? "" : t("ws.filter")}</span>
-      </wa-button>
-      {#each CHIPS as c (c)}
-        {#if c === "l3"}<wa-divider></wa-divider>{/if}
-        <wa-dropdown-item type="checkbox" value={c} checked={chip === c}>
-          {#if c.startsWith("l")}<span slot="icon"><LevelMeter level={Number(c[1]) as 1 | 2 | 3} /></span>{/if}
-          {CHIP_LABELS[c]}
-          <span slot="details" class="fcount">{counts[c]}</span>
-        </wa-dropdown-item>
-      {/each}
-    </wa-dropdown>
-    <wa-radio-group
-      class="view"
-      orientation="horizontal"
-      value={view}
-      aria-label={t("ws.view")}
-      onchange={(e: Event) => savePrefs(valueOf(e) as "grid" | "list", [...collapsed])}
-    >
-      <wa-radio appearance="button" value="grid" title={t("ws.view.grid")}>
-        <LayoutGrid size={16} aria-hidden="true" /><span class="wa-visually-hidden">{t("ws.view.grid")}</span>
-      </wa-radio>
-      <wa-radio appearance="button" value="list" title={t("ws.view.list")}>
-        <List size={16} aria-hidden="true" /><span class="wa-visually-hidden">{t("ws.view.list")}</span>
-      </wa-radio>
-    </wa-radio-group>
-    <wa-select class="sort" value={sort} aria-label={t("ws.sort")} onchange={(e: Event) => (sort = valueOf(e) as Sort)}>
-      <wa-option value="area">{t("ws.sort.area")}</wa-option>
-      <wa-option value="name">{t("ws.sort.name")}</wa-option>
-      <wa-option value="level">{t("ws.sort.level")}</wa-option>
-      <wa-option value="source">{t("ws.sort.source")}</wa-option>
-    </wa-select>
+    {#if place === "programs"}
+      <wa-dropdown placement="bottom-end" onwa-select={(e: CustomEvent<{ item: { value: string } }>) => (chip = e.detail.item.value as Chip)}>
+        <wa-button slot="trigger" class="filter" class:active={chip !== "all"} variant={chip !== "all" ? "brand" : "neutral"} appearance="outlined" with-caret>
+          <span slot="start"><Funnel size={16} aria-hidden="true" /></span>
+          <span class="flabel">{chip !== "all" ? `${CHIP_LABELS[chip]} (${counts[chip]})` : t("ws.filter")}</span>
+          <span class="wa-visually-hidden">{chip !== "all" ? "" : t("ws.filter")}</span>
+        </wa-button>
+        {#each CHIPS as c (c)}
+          {#if c === "l3"}<wa-divider></wa-divider>{/if}
+          <wa-dropdown-item type="checkbox" value={c} checked={chip === c}>
+            {#if c.startsWith("l")}<span slot="icon"><LevelMeter level={Number(c[1]) as 1 | 2 | 3} /></span>{/if}
+            {CHIP_LABELS[c]}
+            <span slot="details" class="fcount">{counts[c]}</span>
+          </wa-dropdown-item>
+        {/each}
+      </wa-dropdown>
+      <wa-radio-group
+        class="view"
+        orientation="horizontal"
+        value={view}
+        aria-label={t("ws.view")}
+        onchange={(e: Event) => savePrefs(valueOf(e) as "grid" | "list", [...collapsed])}
+      >
+        <wa-radio appearance="button" value="grid" title={t("ws.view.grid")}>
+          <LayoutGrid size={16} aria-hidden="true" /><span class="wa-visually-hidden">{t("ws.view.grid")}</span>
+        </wa-radio>
+        <wa-radio appearance="button" value="list" title={t("ws.view.list")}>
+          <List size={16} aria-hidden="true" /><span class="wa-visually-hidden">{t("ws.view.list")}</span>
+        </wa-radio>
+      </wa-radio-group>
+      <wa-select class="sort" value={sort} aria-label={t("ws.sort")} onchange={(e: Event) => (sort = valueOf(e) as Sort)}>
+        <wa-option value="area">{t("ws.sort.area")}</wa-option>
+        <wa-option value="name">{t("ws.sort.name")}</wa-option>
+        <wa-option value="level">{t("ws.sort.level")}</wa-option>
+        <wa-option value="source">{t("ws.sort.source")}</wa-option>
+      </wa-select>
+    {/if}
+    {@render tools?.()}
   </header>
 
-  {#if updates.length || justUpdated}
+  {#if place === "programs" && (updates.length || justUpdated)}
     <section class="updates" class:done={!updates.length}>
       {#if updates.length}
         <span class="utitle">{updates.length === 1 ? t("ws.updateOne") : t("ws.updates", { count: updates.length })}</span>
@@ -431,6 +491,7 @@
       <span class="wa-visually-hidden">{t("ws.loading")}</span>
     </section>
   {:else if loaded}
+    {#if !q && chip === "all"}{@render before?.()}{/if}
     {#if featured.length}
       <section class="group">
         <div class="ghead">
@@ -499,8 +560,20 @@
 
     {#if !featured.length && !groups.length}
       <div class="empty">
-        <p>{q ? t("ws.empty", { query: q }) : t("ws.emptyView")}</p>
-        {#if q}<p class="small">{t("ws.emptyHint")}</p>{/if}
+        {#if place === "store" && !list.length}
+          <p>{t("ws.storeEmpty")}</p>
+        {:else}
+          <p>{q ? t("ws.empty", { query: q }) : t("ws.emptyView")}</p>
+          {#if q && place === "programs"}<p class="small">{t("ws.emptyHint")}</p>{/if}
+        {/if}
+      </div>
+    {/if}
+    {#if !q && chip === "all"}{@render after?.()}{/if}
+    {#if onprograms}
+      <!-- What is installed is not here any more: say where it went. -->
+      <div class="elsewhere">
+        <span class="small muted">{t("ws.installedElsewhere")}</span>
+        <wa-button size="s" appearance="outlined" onclick={onprograms}>{t("ws.openPrograms")}</wa-button>
       </div>
     {/if}
   {/if}
@@ -526,6 +599,23 @@
   oninstall={install}
   onuninstall={(e) => (removeQueue = [e])}
   onarea={setArea}
+  running={detail ? running.get(detail.key) : undefined}
+  onmove={move}
+  {onstop}
+  {onfolder}
+  {ondetails}
+/>
+
+<MoveDialog
+  entry={moving}
+  running={moving ? list.some((e) => e.key === moving?.key && e.running) : false}
+  onclose={async (moved) => {
+    moving = null;
+    if (moved) {
+      await onchanged();
+      await reloadApps();
+    }
+  }}
 />
 
 <RemoveDialog
@@ -567,6 +657,18 @@
     max-width: calc(960px - 2 * var(--wa-space-2xs) + 2 * var(--tuxhub-page-margin));
     margin-inline: auto;
     padding: 0 var(--tuxhub-page-margin) var(--wa-space-4xl);
+  }
+  /* Below the tabs of Systems, which have the margin of the page. */
+  .workshop.below .head {
+    padding-top: var(--wa-space-s);
+  }
+  .elsewhere {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--wa-space-s);
+    margin-top: var(--wa-space-2xl);
   }
   .sentinel {
     height: 1px;
@@ -821,6 +923,13 @@
     }
     .flabel {
       display: none;
+    }
+    /* The programs have more buttons: the search gets a row of its own. */
+    .below .head {
+      flex-wrap: wrap;
+    }
+    .below .search {
+      flex-basis: 100%;
     }
     .sort {
       width: 150px;

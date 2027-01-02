@@ -33,6 +33,27 @@ function currentPage() {
 
 let shownPage = null;
 
+// tuxhub shows the list of programs itself, below this frame: every installed
+// program with its actions. Here only the tabs and messages are left, and
+// tuxhub is told how much room they need.
+let hosted = false;
+
+function tellPage() {
+  const end = document.querySelector(".content > main").getBoundingClientRect().bottom;
+  tuxhub.page(hosted ? { page: "programs", height: Math.ceil(end), sort: prog.sort } : { page: shownPage.split("/")[0] });
+  prog.sort = null;
+}
+const heights = new ResizeObserver(() => hosted && tellPage());
+for (const n of document.querySelectorAll(".topbar, .content > main")) heights.observe(n);
+
+tuxhub.on("open-page", ({ hash }) => (location.hash = `#${hash}`));
+
+// The logs belong to "Optimize", which has no tab of its own for them.
+function shownTab() {
+  const page = currentPage();
+  return page === "logs" ? "cleanup" : page;
+}
+
 function showPage() {
   const query = $("search").value?.trim() ?? "";
   const [page, sub] = route();
@@ -42,16 +63,17 @@ function showPage() {
   $("hw-detail").hidden = !(page === "hardware" && sub);
   $("log-list").hidden = page === "logs" && Boolean(sub);
   $("log-detail").hidden = !(page === "logs" && sub);
-  $("programs-page").hidden = page === "programs" && Boolean(sub);
   $("program-detail").hidden = !(page === "programs" && sub);
   $("automations-page").hidden = page === "automations" && Boolean(sub);
   $("automation-detail").hidden = !(page === "automations" && sub);
-  // The logs belong to "Optimize", which has no tab of its own for them.
-  $("tabs").active = page === "logs" ? "cleanup" : page;
+  $("tabs").active = shownTab();
   // A new page fades in; drawing the same one again does not.
   const shown = `${visible}/${query ? "" : sub ?? ""}`;
   if (shownPage !== shown && shownPage !== null) fadeIn(document.querySelector(`main > [data-section="${visible}"]`));
   shownPage = shown;
+  hosted = visible === "programs" && !sub;
+  document.documentElement.toggleAttribute("data-hosted", hosted);
+  tellPage();
   if (query) renderResults(query);
   renderPrompt();
 }
@@ -102,13 +124,17 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-$("tabs").addEventListener("click", (e) => {
-  // Also leads from a detail page back to the start of its area.
+// Also leads from a detail page back to the start of its area.
+function openTab(e) {
   const tab = e.target.closest("wa-tab");
   if (tab) location.hash = `#${tab.panel}`;
-});
+}
+$("tabs").addEventListener("click", openTab);
+$("tabs").addEventListener("keydown", (e) => ["Enter", " "].includes(e.key) && openTab(e));
+// While loading, the tabs still report the first one after the page changed:
+// they follow the page, never the other way round.
 $("tabs").addEventListener("wa-tab-show", (e) => {
-  if (e.detail.name !== currentPage()) location.hash = `#${e.detail.name}`;
+  if (e.detail.name !== shownTab()) $("tabs").active = shownTab();
 });
 
 window.addEventListener("hashchange", () => {
@@ -229,7 +255,6 @@ function render() {
   if (logs.id && route()[0] === "logs" && route()[1]) renderLog();
   if (hw.detail) renderDetail();
   if (cl.result && currentPage() === "cleanup") renderCleanup();
-  renderPrograms();
   renderAutomationList();
   if (auto.edit && currentPage() === "automations") renderEditor();
   if (prog.detail && currentPage() === "programs") renderProgram();

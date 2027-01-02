@@ -18,7 +18,9 @@
     ui,
     query = "",
     live = false,
+    height = null,
     onchanged = () => {},
+    onpage,
   }: {
     /** The tool. */
     id: string;
@@ -30,6 +32,10 @@
     query?: string;
     /** The tool has a live service; its notifications reach the page. */
     live?: boolean;
+    /** Only this high, in pixels; null fills the room there is. */
+    height?: number | null;
+    /** The page tells which of its pages it shows (`tuxhub.page`). */
+    onpage?: (shown: { page: string; height: number | null; sort: string | null }) => void;
     /** Something the page did may change what tuxhub lists. */
     onchanged?: () => void;
   } = $props();
@@ -42,6 +48,11 @@
 
   function post(msg: Record<string, unknown>) {
     frame?.contentWindow?.postMessage({ tuxhub: 1, ...msg }, toolOrigin(platform.os, id));
+  }
+
+  /** Opens a page inside the frame, such as `programs/steam`. */
+  export function openPage(hash: string) {
+    post({ event: "open-page", params: { hash } });
   }
 
   /** Files dropped on the tool's page go to the page as `files-dropped` (only regular files
@@ -68,6 +79,15 @@
       post({ event: "theme", params: { dark: matchMedia("(prefers-color-scheme: dark)").matches } });
       post({ event: "locale", params: { locale: i18n.locale } });
       if (status) post({ event: "status", params: status });
+      return;
+    }
+    if (msg.op === "page") {
+      const needs = Number(msg.height);
+      onpage?.({
+        page: String(msg.page),
+        height: msg.height != null && Number.isFinite(needs) ? Math.max(0, needs) : null,
+        sort: typeof msg.sort === "string" ? msg.sort : null,
+      });
       return;
     }
     if (msg.op === "hold") {
@@ -129,6 +149,8 @@
   bind:this={frame}
   class="tool-ui"
   class:loading={!frameLoaded}
+  class:fixed={height !== null}
+  style:height={height === null ? undefined : `${height}px`}
   {title}
   src={toolUrl(platform.os, id, ui) + query}
   onload={() => (frameLoaded = true)}
@@ -146,6 +168,10 @@
     width: calc(100% + 2 * var(--wa-space-2xs));
     border: 0;
     background: transparent;
+  }
+  .tool-ui.fixed {
+    flex: none;
+    min-height: 0;
   }
   /* Until the page has applied its styles and theme, WebKitGTK paints the
      frame with a light default background. */

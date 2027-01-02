@@ -9,6 +9,7 @@ mod guard;
 mod hub_apps;
 mod live;
 mod local_apps;
+mod local_move;
 mod local_remove;
 mod local_updates;
 mod manifest;
@@ -342,6 +343,8 @@ pub fn run() {
             commands::installed::local_app_remove_preview,
             commands::installed::tool_remove_preview,
             commands::installed::local_app_remove,
+            commands::installed::local_app_move,
+            commands::installed::local_app_move_folder,
             commands::installed::local_app_launch,
             commands::hub_settings::app_area_set,
             commands::hub_settings::workshop_prefs_set,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { fly } from "svelte/transition";
   import { ArrowUp, CircleAlert, CircleCheck, PinOff, Settings, Store, X } from "@lucide/svelte";
@@ -45,6 +45,7 @@
   const currentId = $derived(view.kind === "tool" ? view.id : null);
   const current = $derived(tools.find((tool) => tool.entry.id === currentId));
   let page = $state<ToolPage>();
+  let systemPage = $state<SystemPage>();
   let nav = $state<HTMLElement>();
   let pinList = $state<HTMLElement>();
 
@@ -115,6 +116,12 @@
   function open(id: string) {
     if (clickSuppressed()) return;
     view = { kind: "tool", id };
+  }
+
+  async function openPrograms() {
+    view = { kind: "system" };
+    await tick();
+    systemPage?.openPage("programs");
   }
 
   /** The open tool's menu, with taking it out of the sidebar before the
@@ -210,6 +217,11 @@
     >
       <img src={systemIcon} alt="" width="28" height="28" />
       <span class="wordmark">{t("nav.system")}</span>
+      {#if updateCount > 0}
+        <span class="count" title={t("nav.updates", { count: updateCount })}>
+          {updateCount}<span class="wa-visually-hidden"> {t("nav.updates", { count: updateCount })}</span>
+        </span>
+      {/if}
     </button>
 
     <ol class="pins" bind:this={pinList} aria-label={t("nav.pins")} class:dragging={drag.active} class:settling={drag.settling}>
@@ -275,11 +287,6 @@
     >
       <Store size={18} strokeWidth={1.75} aria-hidden="true" />
       <span class="label">{t("nav.store")}</span>
-      {#if updateCount > 0}
-        <span class="count" title={t("nav.updates", { count: updateCount })}>
-          {updateCount}<span class="wa-visually-hidden"> {t("nav.updates", { count: updateCount })}</span>
-        </span>
-      {/if}
     </button>
     <button
       class="bare nav settings"
@@ -295,9 +302,9 @@
   <main>
     <SelfUpdate />
     {#if view.kind === "system"}
-      <SystemPage onchanged={refresh} />
+      <SystemPage bind:this={systemPage} onopen={open} onchanged={refresh} />
     {:else if view.kind === "workshop"}
-      <Workshop onopen={open} onchanged={refresh} />
+      <Workshop place="store" onopen={open} onchanged={refresh} onprograms={openPrograms} />
     {:else if view.kind === "settings"}
       <HubSettings {shortcuts} onopen={open} onchanged={refresh} onrestore={() => (view = { kind: "restore", file: null })} />
     {:else if view.kind === "welcome"}

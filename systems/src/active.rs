@@ -52,6 +52,9 @@ pub struct Group {
     /// Finds the program again; `None` if nothing tells it apart.
     pub rule: Option<Detection>,
     pub command: Vec<String>,
+    /// Id of its menu entry, if it has one: tuxhub finds the installed
+    /// program by it.
+    pub menu: Option<String>,
     pub pids: Vec<u32>,
 }
 
@@ -287,6 +290,10 @@ fn describe(key: Key, list: &[&Proc], programs: &[Program], menu: &[MenuApp]) ->
                 app: !(tool && own.all(|p| p.cmd.ends_with(" daemon"))),
                 rule: p.detection().cloned(),
                 command: p.command.clone(),
+                menu: p.menu_entry().or_else(|| {
+                    let same = |m: &&MenuApp| p.detection() == Some(&m.rule);
+                    menu.iter().find(same).map(|m| m.id.clone())
+                }),
                 pids,
             }
         }
@@ -305,6 +312,7 @@ fn describe(key: Key, list: &[&Proc], programs: &[Program], menu: &[MenuApp]) ->
                 app: true,
                 rule: Some(rule),
                 command: entry.map_or_else(|| vec!["steam".into(), link], |m| m.command.clone()),
+                menu: entry.map(|m| m.id.clone()),
                 pids,
             }
         }
@@ -340,12 +348,14 @@ fn describe(key: Key, list: &[&Proc], programs: &[Program], menu: &[MenuApp]) ->
                 app: !m.hidden,
                 rule: if direct { Some(m.rule.clone()) } else { exe() },
                 command: m.command.clone(),
+                menu: Some(m.id.clone()),
                 pids,
             }
         }
         Key::Flatpak(id) => Group {
             name: id.rsplit('.').next().unwrap_or(&id).to_string(),
             id: live("flatpak", &id),
+            menu: Some(id.clone()),
             rule: Some(Detection::Flatpak(id)),
             pids,
             ..Group::default()
@@ -408,6 +418,18 @@ mod tests {
     fn named<'a>(groups: &'a [Group], name: &str) -> &'a Group {
         let found = groups.iter().find(|g| g.name == name);
         found.unwrap_or_else(|| panic!("no {name} in {groups:#?}"))
+    }
+
+    #[test]
+    fn a_running_program_names_its_menu_entry() {
+        let menu = [entry("org.kde.kate", "Kate", exe("/usr/bin/kate"))];
+        let list = [
+            proc(10, 1, "/usr/bin/kate", "/usr/bin/kate"),
+            proc(11, 1, "/usr/libexec/daemon", "/usr/libexec/daemon"),
+        ];
+        let groups = run(&list, &menu);
+        assert_eq!(named(&groups, "Kate").menu.as_deref(), Some("org.kde.kate"));
+        assert_eq!(named(&groups, "daemon").menu, None);
     }
 
     #[test]

@@ -43,10 +43,10 @@ and tuxhub's start page, watches and controls your whole PC.
 <table>
   <tr>
     <td width="33%" valign="top">
-      <h3>🧩 One store</h3>
-      Curated tuxhub tools on top, every other app of your system below,
-      grouped by area. One click to install from GitHub releases,
-      distribution packages or Flathub.
+      <h3>🧩 Store and programs</h3>
+      One click installs the curated tuxhub tools from GitHub releases,
+      distribution packages or Flathub. Everything installed is on one page:
+      open, update, move, close and uninstall it there.
     </td>
     <td width="33%" valign="top">
       <h3>🔄 Always current</h3>
@@ -173,11 +173,15 @@ prompt changes nothing and is not reported as an error.
   programs or blocks their internet access and runs automations when a
   program starts. It comes with every package of tuxhub; its background
   service keeps working while tuxhub is closed.
-- **One store for every app:** the curated tuxhub tools on top, every
-  other app of the start menu below, grouped by area (gaming tools, games,
-  communication, media, office, graphics, tools, development, system). Start
-  menu entries of one program, such as LibreOffice or Wine, show as one
-  family. Apps already on the computer are never installed a second time.
+- **All your programs in one place:** *System → Programs* lists every
+  installed app, the tuxhub tools on top and the others grouped by area
+  (gaming tools, games, communication, media, office, graphics, tools,
+  development, system). Open, update, move and uninstall them there, see what
+  runs now with its load, close it, or clean up the computer. Start menu
+  entries of one program, such as LibreOffice or Wine, show as one family.
+- **A store for the rest:** it offers the curated tuxhub tools that are not
+  installed yet. Apps already on the computer are never installed a second
+  time.
 - **Your sidebar:** drag any app into the sidebar and reorder it there, with
   undo. Without a mouse: the pin button, the `P` key and `Alt`+arrow keys.
 - **Updates for everything:** tuxhub tools, every Flatpak and every

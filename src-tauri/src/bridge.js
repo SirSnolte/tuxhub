@@ -13,6 +13,9 @@
 //                                           // unload it while its window is hidden. Typing into
 //                                           // a text field does this by itself, until the page
 //                                           // is left or its #hash changes
+//   tuxhub.page({ page, height })           // System only: the page shown, and the height it needs
+//                                           // when tuxhub shows the rest of it below the frame
+//   tuxhub.on("open-page", ({ hash }) => …) // System only: tuxhub asks for a page
 //   tuxhub.on("status", (params) => …)      // notifications from the process
 //   tuxhub.on("theme", ({ dark }) => …)     // light or dark appearance of tuxhub
 //   tuxhub.on("locale", ({ locale }) => …)  // user interface language, for example "en" or "de"
@@ -58,6 +61,7 @@
 
   window.tuxhub = {
     hold,
+    page: (page) => window.parent.postMessage({ tuxhub: 1, op: "page", ...page }, "*"),
     call: (method, params = {}) => request("call", { method, params }),
     action: (action) => request("action", { action }),
     getSettings: () => request("getSettings", {}),

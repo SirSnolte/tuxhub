@@ -75,7 +75,7 @@ for the package scripts of tuxhub.
   reads the SMBIOS tables, the registry and performance counters; values
   Windows cannot give yet (temperatures, drive health) show as not
   available, never as 0.
-- Active programs: processes are grouped by what started them (Steam game,
+- Programs: processes are grouped by what started them (Steam game,
   Flatpak, menu entry, systemd unit of the desktop), so a browser is one
   program. Everything else is listed as background.
 - Watched programs keep a history and can have rules. Any app, service,

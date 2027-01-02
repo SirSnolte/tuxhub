@@ -4,6 +4,31 @@ All notable changes to tuxhub are documented in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Programs can be moved to another folder or drive, on Linux. tuxhub moves an
+  AppImage itself; its start menu entry, autostart and place in the sidebar
+  follow. For a Steam game it opens the page of Steam that moves it. Packages
+  and Flatpaks have a fixed place.
+- The details of a program show its load while it runs and lead to its history
+  and rules, to its folder, and close it.
+- "Clean up" on the Programs page opens "Optimize".
+
+### Changed
+
+- "Active programs" on the System page is now called "Programs". Besides what
+  runs now, it holds every installed program with everything the store could do
+  with it: open, update, pin, group and uninstall.
+- The store shows only what is not installed yet. The number of available
+  updates moved from the store to System in the sidebar.
+
+### Fixed
+
+- A page of System that is opened while the page still loads stays open
+  instead of falling back to the overview.
+
 ## [0.20.0] - 2026-12-29
 
 ### Security

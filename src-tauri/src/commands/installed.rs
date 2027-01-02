@@ -324,3 +324,83 @@ pub(crate) async fn local_app_remove(
     let _ = app.emit("tools-changed", ());
     Ok(())
 }
+
+/// Lets the user choose the folder a program is moved to; `None` when they
+/// closed the dialog.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub(crate) async fn local_app_move_folder(title: String) -> Result<Option<String>, String> {
+    use ashpd::desktop::ResponseError;
+    use ashpd::desktop::file_chooser::SelectedFiles;
+    let answer = SelectedFiles::open_file()
+        .title(title.as_str())
+        .directory(true)
+        .modal(true)
+        .send()
+        .await
+        .and_then(|request| request.response());
+    match answer {
+        Ok(files) => Ok(files
+            .uris()
+            .first()
+            .and_then(|uri| tauri::Url::parse(uri.as_str()).ok()?.to_file_path().ok())
+            .map(|path| path.to_string_lossy().into_owned())),
+        Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// There are no AppImages to move on other systems.
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub(crate) async fn local_app_move_folder(title: String) -> Result<Option<String>, String> {
+    let _ = title;
+    Ok(None)
+}
+
+/// Moves an AppImage into `folder`, for example on another drive. Steam moves
+/// its games itself: tuxhub opens the game's properties there. Fails with a
+/// code of [`local_move`] the interface words.
+#[tauri::command]
+pub(crate) async fn local_app_move(
+    app: AppHandle,
+    desktop_id: String,
+    folder: Option<String>,
+) -> Result<(), String> {
+    let hub = app.state::<Hub>();
+    let local = listed_app(&hub, &desktop_id).await?;
+    let path = match &local.source {
+        local_apps::LocalSource::Game { store, game } if store == "steam" => {
+            return local_move::open_in_steam(&hub.programs, game).await;
+        }
+        local_apps::LocalSource::Appimage { path } if is_tuxhub_tool(&hub, &local).is_none() => {
+            path.clone()
+        }
+        _ => return Err(local_move::NOT_MOVABLE.into()),
+    };
+    let folder = folder.ok_or(local_move::BAD_FOLDER)?;
+    let record = record_of(&hub, &local);
+    if let Some(r) = &record {
+        hub.runtime.stop(r.id()).await;
+        embed::stop(&app, r.id()).await;
+    }
+    let target = local_move::move_appimage(
+        &local,
+        &path,
+        Path::new(&folder),
+        &local_remove::home(),
+        &local_apps::autostart_dir(),
+    )
+    .await?;
+    // The sidebar starts it by the command it was added with.
+    if let Some(mut r) = record
+        && let Source::Launcher { command, .. } = &mut r.entry.source
+        && let Some(program) = command.iter_mut().find(|c| **c == path)
+    {
+        *program = target.to_string_lossy().into_owned();
+        tools::save(&hub.tools_dir, &r)?;
+    }
+    *hub.local_apps.lock().unwrap() = None;
+    let _ = app.emit("tools-changed", ());
+    Ok(())
+}

@@ -382,6 +382,28 @@ export function matches(e: WEntry, query: string, labels: Labels): boolean {
   return text.join("\n").toLowerCase().includes(q);
 }
 
+/** Where an entry is shown: the store offers what is not installed yet, the
+ * programs of the System page are everything that is. */
+export type Place = "store" | "programs";
+export const isAt = (e: Pick<WEntry, "installed">, place: Place): boolean => e.installed === (place === "programs");
+
+/** How a program can be moved to another drive: tuxhub moves AppImages and
+ * Steam its games. Packages and Flatpaks have a fixed place. */
+export function moveWay(e: Pick<WEntry, "lead" | "members">): "file" | "steam" | null {
+  const source = e.lead.view?.app.source;
+  if (e.members.length > 1 || !source) return null;
+  if (source.kind === "appimage") return "file";
+  return source.kind === "game" && source.store === "steam" ? "steam" : null;
+}
+
+const MOVE_REASONS = ["not-movable", "bad-folder", "same-folder", "exists", "no-exec", "entry"] as const;
+
+/** The text key for a code `local_app_move` fails with, else its own text. */
+export function moveReason(code: string): { key: `mv.why.${(typeof MOVE_REASONS)[number] | "other"}`; detail: string } {
+  const known = MOVE_REASONS.find((r) => r === code);
+  return { key: `mv.why.${known ?? "other"}`, detail: code.replace(/^io:/, "") };
+}
+
 export const CHIPS = ["all", "pinned", "running", "updates", "l3", "l2", "l1"] as const;
 export type Chip = (typeof CHIPS)[number];
 

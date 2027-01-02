@@ -310,6 +310,10 @@ export const api = {
   /** Uninstalls a start menu app; the backend checks the preview again. */
   localAppRemove: (desktopId: string, keepData: boolean, packages: string[]) =>
     invoke<void>("local_app_remove", { desktopId, keepData, packages }),
+  /** Lets the user choose a folder; null when they closed the dialog. */
+  localAppMoveFolder: (title: string) => invoke<string | null>("local_app_move_folder", { title }),
+  /** Moves an AppImage into `folder`; for a Steam game it opens Steam, which moves it. */
+  localAppMove: (desktopId: string, folder: string | null) => invoke<void>("local_app_move", { desktopId, folder }),
   toolRemovePreview: (id: string) => invoke<RemovePreview>("tool_remove_preview", { id }),
   /** Saves a new order of the pinned tools (each of them once). */
   sidebarSetOrder: (order: string[]) => invoke<void>("sidebar_set_order", { order }),
